@@ -105,6 +105,7 @@ export interface SrmCombo {
   legs: SrmLeg[];
   raw_harville_odds: number;
   haircut_factor: number;
+  min_odds_gate?: number;
   estimated_odds: number;
   unit_stake: number;
   skipped?: boolean;
@@ -122,6 +123,7 @@ export interface ExoticTicket {
   structure?: string;
   est_anchor_div?: number | null;
   est_anchor_return?: number | null;
+  min_official_div?: number | null;
   skipped?: boolean;
   skip_reason?: string | null;
 }
@@ -174,7 +176,7 @@ export interface MeetingDoc {
   name: string;
   display_name: string;
   state: string;
-  tier: 'Metro' | 'Provincial' | 'Country';
+  tier: 'Metro' | 'Provincial' | 'Country Feature' | 'Country';
   track_condition: string;
   track_condition_band: string;
   rail_position: string;
@@ -199,7 +201,7 @@ export interface RaceDoc {
   meeting_slug: string;
   meeting_name: string;
   state: string;
-  tier: 'Metro' | 'Provincial' | 'Country';
+  tier: 'Metro' | 'Provincial' | 'Country Feature' | 'Country';
   race_number: number;
   name: string;
   status: string;
@@ -302,7 +304,7 @@ export interface SettlementDoc {
   date: string;
   meeting_slug: string;
   meeting_name: string;
-  tier: 'Metro' | 'Provincial' | 'Country';
+  tier: 'Metro' | 'Provincial' | 'Country Feature' | 'Country';
   race_number?: number;
   race_name?: string;
   track_condition: string;

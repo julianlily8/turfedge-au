@@ -116,12 +116,21 @@ export function computeCoverageAudit(
   };
 }
 
+export type RollingWindow = 'all' | '50' | '25';
+
 export interface ProfitabilityFilters {
   state: string;          // 'All' | 'NSW' | 'VIC' | 'QLD' | 'SA' | 'WA' | 'TAS'
   trackCondition: string; // 'All' | 'Firm' | 'Good' | 'Soft' | 'Heavy'
   distanceBand: string;   // 'All' | 'Sprint' | 'Middle' | 'Staying'
   flucDirection: string;  // 'All' | 'Firmer' | 'Steady' | 'Drifter'
-  tier: string;           // 'All' | 'Metro' | 'Provincial'
+  tier: string;           // 'All' | 'Metro' | 'Provincial' | 'Country Feature'
+}
+
+export interface StateBetMetric {
+  bets: number;
+  wins: number;
+  netProfit: number;
+  potPct: number;
 }
 
 export interface StateCoverageRow {
@@ -130,9 +139,15 @@ export interface StateCoverageRow {
   avgLiveFactors: number;
   totalFactors: number;
   hasTrialsAndStewards: boolean;
-  winAll: { bets: number; wins: number; netProfit: number; potPct: number };
-  winOverlay: { bets: number; wins: number; netProfit: number; potPct: number };
-  exacta: { bets: number; wins: number; netProfit: number; potPct: number };
+  winAll: StateBetMetric;
+  winOverlay: StateBetMetric;
+  exacta: StateBetMetric;
+  srm2: StateBetMetric;
+  srm3: StateBetMetric;
+  srm4: StateBetMetric;
+  trifecta: StateBetMetric;
+  first4: StateBetMetric;
+  quaddie: StateBetMetric;
 }
 
 export interface BetCategoryMetrics {
@@ -194,6 +209,14 @@ const SHORT_VENUE_MAP: Record<string, string> = {
   'gold coast': 'GCst',
   hobart: 'Hob',
   canberra: 'Canb',
+  warrnambool: 'Warrn',
+  wodonga: 'Wod',
+  traralgon: 'Trar',
+  queanbeyan: 'Qbyn',
+  albury: 'Alb',
+  wagga: 'Wagga',
+  scone: 'Scone',
+  grafton: 'Graf',
 };
 
 export function formatShortVenue(meetingName: string): string {
@@ -249,6 +272,7 @@ export interface FactorDiagnostic {
   label: string;
   category: string;
   sampleCount: number;
+  coveragePct: number;
   hasLiveData: boolean;
   avgWinScore: number;
   avgLossScore: number;
@@ -365,7 +389,7 @@ export function getLedgerBetDetails(
       overrideKey: oKey,
       hasOverride: ov !== undefined,
       comboText: (srm.legs || []).map((l) => `#${l.runner_number} ${l.name} (${l.market})`).join(' + '),
-      subText: `0.75x est. $${srm.settled_odds.toFixed(2)} (raw Harville $${srm.raw_harville_odds.toFixed(2)})`,
+      subText: `${(srm.haircut_factor ?? 0.75).toFixed(2)}x est. $${srm.settled_odds.toFixed(2)} (raw Harville $${srm.raw_harville_odds.toFixed(2)})`,
     });
   });
 
@@ -492,6 +516,22 @@ const FALLBACK_VENUE_STATE: Record<string, string> = {
   morphettville: 'SA',
   ascot: 'WA',
   belmont: 'WA',
+  warrnambool: 'VIC',
+  wodonga: 'VIC',
+  traralgon: 'VIC',
+  queanbeyan: 'NSW',
+  albury: 'NSW',
+  wagga: 'NSW',
+  scone: 'NSW',
+  grafton: 'NSW',
+  'coffs harbour': 'NSW',
+  tamworth: 'NSW',
+  dubbo: 'NSW',
+  mudgee: 'NSW',
+  rockhampton: 'QLD',
+  townsville: 'QLD',
+  kalgoorlie: 'WA',
+  devonport: 'TAS',
 };
 
 export function buildStateLookup(
@@ -559,6 +599,29 @@ export function filterSettlements(
   });
 }
 
+export function applyRollingWindow(
+  settlements: SettlementDoc[],
+  window: RollingWindow
+): SettlementDoc[] {
+  if (window === 'all') return settlements;
+  const limit = window === '25' ? 25 : 50;
+  const raceDocs = settlements
+    .filter((s) => s.kind === 'race')
+    .sort(
+      (a, b) =>
+        (a.date || '').localeCompare(b.date || '') ||
+        (a.meeting_slug || '').localeCompare(b.meeting_slug || '') ||
+        (a.race_number || 0) - (b.race_number || 0)
+    );
+  const slicedRaces = raceDocs.slice(-limit);
+  const includedRaceIds = new Set(slicedRaces.map((r) => r.settlement_id));
+  const includedMeetingDates = new Set(slicedRaces.map((r) => `${r.date}_${r.meeting_slug}`));
+  return settlements.filter((s) => {
+    if (s.kind === 'race') return includedRaceIds.has(s.settlement_id);
+    return includedMeetingDates.has(`${s.date}_${s.meeting_slug}`);
+  });
+}
+
 function effectiveReturn(
   won: boolean,
   stake: number,
@@ -594,8 +657,8 @@ export function computeProfitability(
     win_all: { label: 'Win (All)', bets: 0, wins: 0, staked: 0, ret: 0 },
     win_overlay: { label: 'Win (Value Overlays Only)', bets: 0, wins: 0, staked: 0, ret: 0 },
     srm_2leg: { label: 'Same Race Multi (2-Leg · 0.75x)', bets: 0, wins: 0, staked: 0, ret: 0 },
-    srm_3leg: { label: 'Same Race Multi (3-Leg · 0.75x)', bets: 0, wins: 0, staked: 0, ret: 0 },
-    srm_4leg: { label: 'Same Race Multi (4-Leg · 0.75x)', bets: 0, wins: 0, staked: 0, ret: 0 },
+    srm_3leg: { label: 'Same Race Multi (3-Leg · 0.68x)', bets: 0, wins: 0, staked: 0, ret: 0 },
+    srm_4leg: { label: 'Same Race Multi (4-Leg · 0.62x)', bets: 0, wins: 0, staked: 0, ret: 0 },
     exacta: { label: 'Exacta ($10 Flexi)', bets: 0, wins: 0, staked: 0, ret: 0 },
     trifecta: { label: 'Trifecta ($10 Flexi)', bets: 0, wins: 0, staked: 0, ret: 0 },
     first4: { label: 'First 4 ($10 Flexi)', bets: 0, wins: 0, staked: 0, ret: 0 },
@@ -626,9 +689,10 @@ export function computeProfitability(
   let first4Cum = 0;
   let quaddieCum = 0;
   let totalWinCount = 0;
+  let eligibleFactorRaces = 0;
   const cumulative: CumulativePoint[] = [];
 
-  // Factor attribution accumulators
+  // Factor attribution accumulators (strictly LIVE non-neutral scores != 5.0)
   const factorStats: Record<
     string,
     { winScores: number[]; lossScores: number[]; highStaked: number; highRet: number }
@@ -654,11 +718,14 @@ export function computeProfitability(
       winAllCum = Math.round((winAllCum + ret - s.win_all.stake) * 100) / 100;
       if (s.win_all.won) totalWinCount += 1;
 
-      // Factor attribution on non-void #1 Win selections
+      // Factor attribution on non-void #1 Win selections:
+      // Strictly filter to LIVE non-neutral scores (!= 5.0 neutral fallback) so flat 5.0s never dilute Win vs Loss averages
       if (s.top_runner_factor_scores) {
+        eligibleFactorRaces += 1;
         Object.entries(s.top_runner_factor_scores).forEach(([fk, score]) => {
           const st = factorStats[fk];
-          if (!st) return;
+          if (!st || typeof score !== 'number' || Number.isNaN(score)) return;
+          if (Math.abs(score - 5.0) <= 1e-6) return;
           if (s.win_all!.won) st.winScores.push(score);
           else st.lossScores.push(score);
           if (score >= 6.8) {
@@ -767,10 +834,12 @@ export function computeProfitability(
 
   // Strict delta threshold + 100-win minimum sample-size guard:
   // Force 'Low Sample' whenever total settled wins < 100 so small-sample noise never shows Boost/Keep/Trim.
-  // Always return ALL 24 factors with an explicit hasLiveData flag (never silently dropping neutral 5.0 factors).
+  // Always return ALL 25 factors with coveragePct and explicit hasLiveData (strictly != 5.0 neutral fallback).
   const factorDiagnostics: FactorDiagnostic[] = FACTOR_DEFINITIONS.map((f) => {
     const st = factorStats[f.key];
     const sampleCount = st.winScores.length + st.lossScores.length;
+    const coveragePct =
+      eligibleFactorRaces > 0 ? Math.round((sampleCount / eligibleFactorRaces) * 1000) / 10 : 0;
     const hasLiveData = sampleCount > 0;
     const avgWin = st.winScores.length
       ? st.winScores.reduce((a, b) => a + b, 0) / st.winScores.length
@@ -782,7 +851,10 @@ export function computeProfitability(
       : hasLiveData
       ? 0
       : 5.0;
-    const edgeDelta = hasLiveData ? Math.round((avgWin - avgLoss) * 100) / 100 : 0;
+    const edgeDelta =
+      st.winScores.length > 0 && st.lossScores.length > 0
+        ? Math.round((avgWin - avgLoss) * 100) / 100
+        : 0;
     const highScorePotPct =
       st.highStaked > 0 ? Math.round(((st.highRet - st.highStaked) / st.highStaked) * 1000) / 10 : null;
 
@@ -807,6 +879,7 @@ export function computeProfitability(
       label: f.label,
       category: f.category,
       sampleCount,
+      coveragePct,
       hasLiveData,
       avgWinScore: Math.round(avgWin * 100) / 100,
       avgLossScore: Math.round(avgLoss * 100) / 100,
@@ -838,14 +911,30 @@ export function computeStateCoverageBreakdown(
   const raceById = new Map<string, RaceDoc>();
   auditRaces.forEach((r) => raceById.set(r.race_id, r));
 
+  type RawBucket = { bets: number; wins: number; staked: number; ret: number };
+  const mkBucket = (): RawBucket => ({ bets: 0, wins: 0, staked: 0, ret: 0 });
+  const pushBucket = (b: RawBucket, stake: number, won: boolean, ret: number) => {
+    if (stake <= 0) return;
+    b.bets += 1;
+    if (won) b.wins += 1;
+    b.staked += stake;
+    b.ret += ret;
+  };
+
   interface Acc {
     raceCount: number;
     liveFactorSum: number;
     liveFactorSamples: number;
     hasTrialsAndStewards: boolean;
-    winAll: { bets: number; wins: number; staked: number; ret: number };
-    winOverlay: { bets: number; wins: number; staked: number; ret: number };
-    exacta: { bets: number; wins: number; staked: number; ret: number };
+    winAll: RawBucket;
+    winOverlay: RawBucket;
+    exacta: RawBucket;
+    srm2: RawBucket;
+    srm3: RawBucket;
+    srm4: RawBucket;
+    trifecta: RawBucket;
+    first4: RawBucket;
+    quaddie: RawBucket;
   }
 
   const byState = new Map<string, Acc>();
@@ -857,9 +946,15 @@ export function computeStateCoverageBreakdown(
         liveFactorSum: 0,
         liveFactorSamples: 0,
         hasTrialsAndStewards: st === 'NSW',
-        winAll: { bets: 0, wins: 0, staked: 0, ret: 0 },
-        winOverlay: { bets: 0, wins: 0, staked: 0, ret: 0 },
-        exacta: { bets: 0, wins: 0, staked: 0, ret: 0 },
+        winAll: mkBucket(),
+        winOverlay: mkBucket(),
+        exacta: mkBucket(),
+        srm2: mkBucket(),
+        srm3: mkBucket(),
+        srm4: mkBucket(),
+        trifecta: mkBucket(),
+        first4: mkBucket(),
+        quaddie: mkBucket(),
       };
       byState.set(st, acc);
     }
@@ -867,9 +962,25 @@ export function computeStateCoverageBreakdown(
   };
 
   settlements.forEach((s) => {
-    if (s.kind !== 'race') return;
     const st = resolveSettlementState(s, stateLookup);
     const acc = getAcc(st);
+
+    if (s.kind === 'quaddie') {
+      if (s.quaddie && !s.quaddie.void && s.quaddie.stake > 0) {
+        const ov = overrides[overrideKey(s.settlement_id, 'quaddie')];
+        const ret = effectiveReturn(
+          s.quaddie.won,
+          s.quaddie.stake,
+          s.quaddie.return,
+          ov,
+          s.quaddie.flexi_pct
+        );
+        pushBucket(acc.quaddie, s.quaddie.stake, s.quaddie.won, ret);
+      }
+      return;
+    }
+
+    if (s.kind !== 'race') return;
     acc.raceCount += 1;
 
     const rDoc = s.race_id ? raceById.get(s.race_id) : undefined;
@@ -905,36 +1016,34 @@ export function computeStateCoverageBreakdown(
     if (s.win_all && !winVoid) {
       const ov = overrides[overrideKey(s.settlement_id, 'win_all')];
       const ret = effectiveReturn(s.win_all.won, s.win_all.stake, s.win_all.return, ov);
-      acc.winAll.bets += 1;
-      if (s.win_all.won) acc.winAll.wins += 1;
-      acc.winAll.staked += s.win_all.stake;
-      acc.winAll.ret += ret;
+      pushBucket(acc.winAll, s.win_all.stake, s.win_all.won, ret);
     }
     if (s.win_overlay && !winVoid && !s.win_overlay.void && s.win_overlay.stake > 0) {
       const ov = overrides[overrideKey(s.settlement_id, 'win_all')];
       const ret = effectiveReturn(s.win_overlay.won, s.win_overlay.stake, s.win_overlay.return, ov);
-      acc.winOverlay.bets += 1;
-      if (s.win_overlay.won) acc.winOverlay.wins += 1;
-      acc.winOverlay.staked += s.win_overlay.stake;
-      acc.winOverlay.ret += ret;
+      pushBucket(acc.winOverlay, s.win_overlay.stake, s.win_overlay.won, ret);
     }
-    if (s.exacta && !s.exacta.void && !s.exacta.skipped && s.exacta.stake > 0) {
-      const ov = overrides[overrideKey(s.settlement_id, 'exacta')];
-      const ret = effectiveReturn(
-        s.exacta.won,
-        s.exacta.stake,
-        s.exacta.return,
-        ov,
-        s.exacta.flexi_pct
-      );
-      acc.exacta.bets += 1;
-      if (s.exacta.won) acc.exacta.wins += 1;
-      acc.exacta.staked += s.exacta.stake;
-      acc.exacta.ret += ret;
-    }
+
+    (s.srm || []).forEach((srm) => {
+      if (srm.void || srm.skipped || srm.stake <= 0) return;
+      const key = `srm_${srm.leg_count}leg`;
+      const ov = overrides[overrideKey(s.settlement_id, key)];
+      const ret = effectiveReturn(srm.won, srm.stake, srm.return, ov);
+      if (srm.leg_count === 2) pushBucket(acc.srm2, srm.stake, srm.won, ret);
+      else if (srm.leg_count === 3) pushBucket(acc.srm3, srm.stake, srm.won, ret);
+      else if (srm.leg_count === 4) pushBucket(acc.srm4, srm.stake, srm.won, ret);
+    });
+
+    (['exacta', 'trifecta', 'first4'] as const).forEach((exKey) => {
+      const bet = s[exKey];
+      if (!bet || bet.void || bet.skipped || bet.stake <= 0) return;
+      const ov = overrides[overrideKey(s.settlement_id, exKey)];
+      const ret = effectiveReturn(bet.won, bet.stake, bet.return, ov, bet.flexi_pct);
+      pushBucket(acc[exKey], bet.stake, bet.won, ret);
+    });
   });
 
-  const finishBucket = (b: { bets: number; wins: number; staked: number; ret: number }) => {
+  const finishBucket = (b: RawBucket): StateBetMetric => {
     const netProfit = Math.round((b.ret - b.staked) * 100) / 100;
     const potPct = b.staked > 0 ? Math.round((netProfit / b.staked) * 1000) / 10 : 0;
     return { bets: b.bets, wins: b.wins, netProfit, potPct };
@@ -953,6 +1062,12 @@ export function computeStateCoverageBreakdown(
       winAll: finishBucket(acc.winAll),
       winOverlay: finishBucket(acc.winOverlay),
       exacta: finishBucket(acc.exacta),
+      srm2: finishBucket(acc.srm2),
+      srm3: finishBucket(acc.srm3),
+      srm4: finishBucket(acc.srm4),
+      trifecta: finishBucket(acc.trifecta),
+      first4: finishBucket(acc.first4),
+      quaddie: finishBucket(acc.quaddie),
     }))
     .sort((a, b) => b.raceCount - a.raceCount || a.state.localeCompare(b.state));
 }

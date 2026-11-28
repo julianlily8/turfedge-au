@@ -48,6 +48,7 @@ class GeminiBatchAnalyzer:
         meeting_bias: Dict[str, Any],
         races: List[Dict[str, Any]],
         youtube_transcript: str = "",
+        news_intel: str = "",
     ) -> str:
         compact_races = []
         for race in races:
@@ -94,15 +95,17 @@ class GeminiBatchAnalyzer:
             )
 
         transcript_excerpt = youtube_transcript[:5000] if youtube_transcript else "NONE PROVIDED"
+        news_excerpt = news_intel[:4200] if news_intel else "NONE PROVIDED"
 
         return (
             "You are an Australian thoroughbred racing quantitative analyst.\n"
             "STRICT RULES (MANDATORY):\n"
-            "1. NEVER fabricate stewards reports, jumpout/trial results, vet/injury history, or trainer/jockey quotes.\n"
-            "2. If a runner has NO stewards_notes, NO vet_notes, NO form_comment/race_comment mention, NO trials, or NO YouTube mention, "
+            "1. NEVER fabricate stewards reports, jumpout/trial results, vet/injury history, turf press quotes, or trainer/jockey quotes.\n"
+            "2. If a runner has NO stewards_notes, NO vet_notes, NO form_comment/race_comment mention, NO trials, NO YouTube mention, and NO turf press RSS mention, "
             "you MUST leave those factors at score 5.0 with reason 'No data available'.\n"
-            "3. Only adjust qualitative/contextual factors grounded strictly in the provided JSON and transcript below.\n"
-            "4. Return valid JSON ONLY matching this exact schema:\n"
+            "3. Only adjust qualitative/contextual factors grounded strictly in the provided JSON, YouTube transcript, and pre-race TURF_PRESS_RSS_INTEL below.\n"
+            "4. For non-NSW runners with neutral 5.0 gaps in recent_trials, gear_changes, or injury_history, if TURF_PRESS_RSS_INTEL explicitly reports a grounded pre-race trial/jumpout, gear addition/removal, or vet/injury update for that runner, you MAY score that factor and cite the article.\n"
+            "5. Return valid JSON ONLY matching this exact schema:\n"
             '{"races": [{"race_id": "string", "race_summary": "1-2 sentence synthesis", "runners": [{'
             '"runner_number": 1, "summary_note": "1 concise sentence", '
             '"factor_overrides": {"pedigree_suitability": {"score": 6.5, "reason": "..."}, '
@@ -112,11 +115,13 @@ class GeminiBatchAnalyzer:
             '"recent_trials": {"score": 5.0, "reason": "No data available"}, '
             '"gear_changes": {"score": 5.5, "reason": "..."}, '
             '"target_race_prep": {"score": 6.0, "reason": "..."}, '
-            '"youtube_transcripts": {"score": 5.0, "reason": "No data available"}}}]}]}\n\n'
+            '"youtube_transcripts": {"score": 5.0, "reason": "No data available"}, '
+            '"turf_press_intel": {"score": 5.0, "reason": "No data available"}}}]}]}\n\n'
             f"MEETING: {meeting_name}\n"
             f"WEATHER: {json.dumps(weather)}\n"
             f"MEETING_BIAS: {json.dumps(meeting_bias)}\n"
             f"YOUTUBE_TRANSCRIPT: {transcript_excerpt}\n"
+            f"TURF_PRESS_RSS_INTEL: {news_excerpt}\n"
             f"RACES_DATA: {json.dumps(compact_races)}"
         )
 
@@ -127,10 +132,11 @@ class GeminiBatchAnalyzer:
         meeting_bias: Dict[str, Any],
         races: List[Dict[str, Any]],
         youtube_transcript: str = "",
+        news_intel: str = "",
     ) -> Dict[str, Any]:
         """Batch-analyze all provided races in a meeting via Gemini 3.1 Flash Lite (chunks of <=5 races to stay well under TPM)."""
         if not self.is_configured or not races:
-            logger.info("Gemini API key not configured or no races to analyze; keeping deterministic 23-point scores.")
+            logger.info("Gemini API key not configured or no races to analyze; keeping deterministic 25-point scores.")
             return {"used_gemini": False, "model": None, "races_updated": 0}
 
         try:
@@ -147,7 +153,14 @@ class GeminiBatchAnalyzer:
 
         for i in range(0, len(races), chunk_size):
             chunk = races[i : i + chunk_size]
-            prompt = self._build_meeting_prompt(meeting_name, weather, meeting_bias, chunk, youtube_transcript)
+            prompt = self._build_meeting_prompt(
+                meeting_name,
+                weather,
+                meeting_bias,
+                chunk,
+                youtube_transcript=youtube_transcript,
+                news_intel=news_intel,
+            )
             parsed = self._call_gemini_with_retry(client, types, prompt)
             if not parsed:
                 continue
@@ -159,7 +172,7 @@ class GeminiBatchAnalyzer:
                     continue
                 race["ai_summary"] = (ai_r.get("race_summary") or "").strip()
                 race["ai_model"] = used_model
-                self._apply_validated_overrides(race, ai_r, youtube_transcript)
+                self._apply_validated_overrides(race, ai_r, youtube_transcript, news_intel=news_intel)
                 updated_count += 1
 
         return {"used_gemini": updated_count > 0, "model": used_model if updated_count else None, "races_updated": updated_count}
@@ -198,8 +211,18 @@ class GeminiBatchAnalyzer:
                     time.sleep(10.0)
         return None
 
-    def _apply_validated_overrides(self, race: Dict[str, Any], ai_race: Dict[str, Any], youtube_transcript: str) -> None:
-        """Merge Gemini qualitative adjustments while strictly blocking fabricated data on missing text fields."""
+    def _apply_validated_overrides(
+        self,
+        race: Dict[str, Any],
+        ai_race: Dict[str, Any],
+        youtube_transcript: str,
+        news_intel: str = "",
+    ) -> None:
+        """
+        Merge Gemini qualitative adjustments while strictly blocking fabricated data on missing text fields.
+        Allows grounded pre-race turf press RSS articles to fill neutral 5.0 gaps in recent_trials (#8),
+        gear_changes (#11), and injury_history (#20) for non-NSW runners when runner & domain cues appear in news_intel.
+        """
         ai_runners = {int(r.get("runner_number") or 0): r for r in (ai_race.get("runners") or []) if isinstance(r, dict)}
         total_weight = sum(float(f["weight"]) for f in self.weights_cfg["factors"]) or 100.0
         allowed_override_keys = {
@@ -211,7 +234,14 @@ class GeminiBatchAnalyzer:
             "gear_changes",
             "target_race_prep",
             "youtube_transcripts",
+            "turf_press_intel",
         }
+        rss_gap_fill_keywords = {
+            "recent_trials": ("trial", "jumpout", "jump-out", "gallop", "trackwork", "hitout", "hit-out"),
+            "gear_changes": ("blinker", "visor", "winker", "gear", "tongue", "ear muff", "lugger", "gelded", "pacifier", "nose roll"),
+            "injury_history": ("vet", "injury", "lame", "bleed", "surgery", "tendon", "sore", "cleared", "wind", "throat", "fitness", "spell", "recovery"),
+        }
+        news_lower = (news_intel or "").lower()
 
         for runner in race.get("scored_runners", []):
             ai_r = ai_runners.get(int(runner["runner_number"]))
@@ -222,26 +252,63 @@ class GeminiBatchAnalyzer:
             if not isinstance(overrides, dict):
                 continue
 
+            runner_name_l = str(runner.get("name") or "").strip().lower()
+            runner_in_news = bool(news_lower and runner_name_l and runner_name_l in news_lower)
+
             composite = 0.0
             for item in runner.get("audit_23pt", []):
                 key = item["key"]
-                # Anti-hallucination hard guard: never let Gemini override a missing text field!
-                if key in STRICT_TEXT_FACTORS and not item.get("has_data"):
+                ov = overrides.get(key) if isinstance(overrides.get(key), dict) else None
+
+                # Grounded pre-race RSS gap filling for non-NSW neutral 5.0 gaps in trials, gear, and vet history
+                can_rss_gap_fill = (
+                    key in rss_gap_fill_keywords
+                    and not item.get("has_data")
+                    and runner_in_news
+                    and ov is not None
+                    and any(kw in news_lower for kw in rss_gap_fill_keywords[key])
+                )
+
+                # Anti-hallucination hard guard: never let Gemini override a missing text field without grounded source!
+                if key in STRICT_TEXT_FACTORS and not item.get("has_data") and not can_rss_gap_fill:
                     item["score"] = NEUTRAL_SCORE
                     item["reason"] = NO_DATA_LABEL
-                elif key in allowed_override_keys and key in overrides and isinstance(overrides[key], dict):
-                    ov = overrides[key]
+                elif can_rss_gap_fill and ov is not None:
+                    ov_reason = str(ov.get("reason") or "").strip()
+                    if ov_reason and ov_reason.lower() != NO_DATA_LABEL.lower():
+                        try:
+                            new_sc = clamp(float(ov.get("score", item["score"])))
+                            item["score"] = clamp(0.6 * new_sc + 0.4 * float(item["score"]))
+                            item["has_data"] = True
+                            item["reason"] = f"Turf Press RSS: {ov_reason[:145]}"
+                        except (TypeError, ValueError):
+                            pass
+                elif key in allowed_override_keys and ov is not None:
                     if key == "youtube_transcripts":
                         runner_mentioned = bool(
                             youtube_transcript
-                            and runner.get("name")
-                            and str(runner["name"]).lower() in youtube_transcript.lower()
+                            and runner_name_l
+                            and runner_name_l in youtube_transcript.lower()
                         )
                         if not youtube_transcript:
                             item["score"] = NEUTRAL_SCORE
                             item["reason"] = NO_DATA_LABEL
                         elif not runner_mentioned:
-                            # Keep audited meeting-level neutral 5.0 strictly protected against hallucination
+                            item["score"] = NEUTRAL_SCORE
+                        else:
+                            try:
+                                new_sc = clamp(float(ov.get("score", item["score"])))
+                                item["score"] = clamp(0.6 * new_sc + 0.4 * float(item["score"]))
+                            except (TypeError, ValueError):
+                                pass
+                            ov_reason = str(ov.get("reason") or "").strip()
+                            if ov_reason:
+                                item["reason"] = ov_reason[:160]
+                    elif key == "turf_press_intel":
+                        if not news_intel:
+                            item["score"] = NEUTRAL_SCORE
+                            item["reason"] = NO_DATA_LABEL
+                        elif not runner_in_news:
                             item["score"] = NEUTRAL_SCORE
                         else:
                             try:

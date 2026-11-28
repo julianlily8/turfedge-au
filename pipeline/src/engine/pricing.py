@@ -8,20 +8,50 @@ from typing import Any, Dict, List, Optional
 from pipeline.src.engine.scorer_23pt import load_factor_weights
 
 SRM_CORRELATION_HAIRCUT = 0.75
+SRM_HAIRCUT_BY_LEGS = {
+    2: 0.75,
+    3: 0.68,
+    4: 0.62,
+}
+SRM_MIN_ODDS_BY_LEGS = {
+    2: 2.20,
+    3: 3.20,
+    4: 5.50,
+}
 MIN_SRM_FIELD_SIZE = 5
 MIN_SRM_TOP4_FIELD_SIZE = 6
-MIN_SRM_ODDS = 1.80
+MIN_SRM_ODDS = SRM_MIN_ODDS_BY_LEGS[2]
 UNIT_STAKE = 10.0
 SHORT_FAV_ODDS_THRESHOLD = 2.30
 TAB_EXOTIC_POOL_FACTOR = 0.79
 
-# Tiered minimum anchor return floors by exotic type (field-size mins remain 6 / 7 / 8)
-MIN_EXOTIC_RETURN = {
-    "exacta": 12.50,
-    "trifecta": 10.00,
-    "first4": 8.00,
+# Minimum estimated $1 official dividend gates by exotic type (field-size mins remain 6 / 7 / 8)
+MIN_EXOTIC_DIVIDEND = {
+    "exacta": 10.00,
+    "trifecta": 35.00,
+    "first4": 80.00,
 }
-MIN_EXOTIC_PROJECTED_RETURN = MIN_EXOTIC_RETURN["exacta"]
+# Legacy alias retained for backward compatibility
+MIN_EXOTIC_RETURN = MIN_EXOTIC_DIVIDEND
+MIN_EXOTIC_PROJECTED_RETURN = MIN_EXOTIC_DIVIDEND["exacta"]
+
+
+def get_srm_haircut(leg_count: int, weights_cfg: Optional[Dict[str, Any]] = None) -> float:
+    """Return progressive correlation haircut (2-Leg: 0.75x, 3-Leg: 0.68x, 4-Leg: 0.62x)."""
+    if isinstance(weights_cfg, dict):
+        cfg_map = weights_cfg.get("srm_haircuts")
+        if isinstance(cfg_map, dict) and str(leg_count) in cfg_map:
+            return float(cfg_map[str(leg_count)])
+    return float(SRM_HAIRCUT_BY_LEGS.get(int(leg_count), 0.62 if int(leg_count) >= 4 else SRM_CORRELATION_HAIRCUT))
+
+
+def get_srm_min_odds(leg_count: int, weights_cfg: Optional[Dict[str, Any]] = None) -> float:
+    """Return tiered post-haircut minimum SRM odds (2-Leg: $2.20, 3-Leg: $3.20, 4-Leg: $5.50)."""
+    if isinstance(weights_cfg, dict):
+        cfg_map = weights_cfg.get("srm_min_odds")
+        if isinstance(cfg_map, dict) and str(leg_count) in cfg_map:
+            return float(cfg_map[str(leg_count)])
+    return float(SRM_MIN_ODDS_BY_LEGS.get(int(leg_count), 5.50 if int(leg_count) >= 4 else MIN_SRM_ODDS))
 
 # Two-tier market ceiling for $31+ outsiders (relative-to-field threshold for compressed maidens)
 OUTSIDER_ODDS_THRESHOLD = 31.0
@@ -265,8 +295,8 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
         for r in runners[:10]
     ]
 
-    # Suggested Same Race Multi combinations (2-leg, 3-leg, 4-leg) with 0.75x correlation haircut
-    srm_combos = _build_srm_combos(runners, haircut)
+    # Suggested Same Race Multi combinations (2-leg 0.75x, 3-leg 0.68x, 4-leg 0.62x)
+    srm_combos = _build_srm_combos(runners, weights_cfg=weights_cfg)
 
     # Suggested Exacta, Trifecta, First 4 combinations sized to $10 unit flexi stake
     exotics = _build_exotics(runners)
@@ -287,16 +317,18 @@ def _make_srm_combo(
     discounted_odds: float,
     haircut: float,
     active_runners: int,
+    min_odds: Optional[float] = None,
 ) -> Dict[str, Any]:
     """
-    Apply Sportsbet SRM field-size & place-cap rules strictly BEFORE the $1.80 min odds gate:
+    Apply Sportsbet SRM field-size & place-cap rules strictly BEFORE tiered minimum odds gates:
       Step 1 (active_runners < 5): skip all SRMs -> SKIP · MIN FIELD 5
       Step 2 (active_runners == 5 and leg_count >= 3): skip 3-Leg/4-Leg -> SKIP · MIN FIELD 6
-      Step 3 (discounted_odds < $1.80): skip low payout -> SKIP · LOW ODDS
+      Step 3 (discounted_odds < tiered min_odds: 2L=$2.20, 3L=$3.20, 4L=$5.50): skip -> SKIP · LOW ODDS
     """
     is_skipped = False
     skip_reason: Optional[str] = None
     skip_badge: Optional[str] = None
+    eff_min_odds = float(min_odds if min_odds is not None else get_srm_min_odds(leg_count))
 
     if active_runners < MIN_SRM_FIELD_SIZE:
         is_skipped = True
@@ -306,9 +338,9 @@ def _make_srm_combo(
         is_skipped = True
         skip_reason = "Skipped: Top 4 SRM requires 6+ runners"
         skip_badge = "SKIP · MIN FIELD 6"
-    elif discounted_odds < MIN_SRM_ODDS:
+    elif discounted_odds < eff_min_odds:
         is_skipped = True
-        skip_reason = f"Skipped: Est. odds ${discounted_odds:.2f} < ${MIN_SRM_ODDS:.2f} min (low payout)"
+        skip_reason = f"Skipped: Est. odds ${discounted_odds:.2f} < ${eff_min_odds:.2f} min (low payout)"
         skip_badge = "SKIP · LOW ODDS"
 
     return {
@@ -317,6 +349,7 @@ def _make_srm_combo(
         "legs": legs,
         "raw_harville_odds": round(fair_mult, 2),
         "haircut_factor": haircut,
+        "min_odds_gate": eff_min_odds,
         "estimated_odds": discounted_odds,
         "unit_stake": 0.0 if is_skipped else UNIT_STAKE,
         "skipped": is_skipped,
@@ -325,16 +358,22 @@ def _make_srm_combo(
     }
 
 
-def _build_srm_combos(runners: List[Dict[str, Any]], haircut: float) -> List[Dict[str, Any]]:
+def _build_srm_combos(
+    runners: List[Dict[str, Any]],
+    haircut: Optional[float] = None,
+    weights_cfg: Optional[Dict[str, Any]] = None,
+) -> List[Dict[str, Any]]:
     combos: List[Dict[str, Any]] = []
     n = len(runners)
 
-    # 2-leg SRM: #1 Top 2 + #2 Top 3
+    # 2-leg SRM: #1 Top 2 + #2 Top 3 (0.75x haircut, >= $2.20 min)
     if n >= 2:
         r1, r2 = runners[0], runners[1]
+        h2 = get_srm_haircut(2, weights_cfg)
+        min2 = get_srm_min_odds(2, weights_cfg)
         raw_prob = max(0.01, r1["probabilities"]["top2"] * r2["probabilities"]["top3"])
         fair_mult = 1.0 / raw_prob
-        discounted_odds = round(max(1.25, fair_mult * haircut), 2)
+        discounted_odds = round(max(1.25, fair_mult * h2), 2)
         combos.append(
             _make_srm_combo(
                 leg_count=2,
@@ -345,17 +384,20 @@ def _build_srm_combos(runners: List[Dict[str, Any]], haircut: float) -> List[Dic
                 ],
                 fair_mult=fair_mult,
                 discounted_odds=discounted_odds,
-                haircut=haircut,
+                haircut=h2,
                 active_runners=n,
+                min_odds=min2,
             )
         )
 
-    # 3-leg SRM: #1 Top 2 + #2 Top 3 + #3 Top 4
+    # 3-leg SRM: #1 Top 2 + #2 Top 3 + #3 Top 4 (0.68x haircut, >= $3.20 min)
     if n >= 3:
         r1, r2, r3 = runners[0], runners[1], runners[2]
+        h3 = get_srm_haircut(3, weights_cfg)
+        min3 = get_srm_min_odds(3, weights_cfg)
         raw_prob = max(0.005, r1["probabilities"]["top2"] * r2["probabilities"]["top3"] * r3["probabilities"]["top4"])
         fair_mult = 1.0 / raw_prob
-        discounted_odds = round(max(1.50, fair_mult * haircut), 2)
+        discounted_odds = round(max(1.50, fair_mult * h3), 2)
         combos.append(
             _make_srm_combo(
                 leg_count=3,
@@ -367,14 +409,17 @@ def _build_srm_combos(runners: List[Dict[str, Any]], haircut: float) -> List[Dic
                 ],
                 fair_mult=fair_mult,
                 discounted_odds=discounted_odds,
-                haircut=haircut,
+                haircut=h3,
                 active_runners=n,
+                min_odds=min3,
             )
         )
 
-    # 4-leg SRM: #1 Top 2 + #2 Top 3 + #3 Top 4 + #4 Top 4
+    # 4-leg SRM: #1 Top 2 + #2 Top 3 + #3 Top 4 + #4 Top 4 (0.62x haircut, >= $5.50 min)
     if n >= 4:
         r1, r2, r3, r4 = runners[0], runners[1], runners[2], runners[3]
+        h4 = get_srm_haircut(4, weights_cfg)
+        min4 = get_srm_min_odds(4, weights_cfg)
         raw_prob = max(
             0.002,
             r1["probabilities"]["top2"]
@@ -383,7 +428,7 @@ def _build_srm_combos(runners: List[Dict[str, Any]], haircut: float) -> List[Dic
             * r4["probabilities"]["top4"],
         )
         fair_mult = 1.0 / raw_prob
-        discounted_odds = round(max(1.50, fair_mult * haircut), 2)
+        discounted_odds = round(max(1.50, fair_mult * h4), 2)
         combos.append(
             _make_srm_combo(
                 leg_count=4,
@@ -396,8 +441,9 @@ def _build_srm_combos(runners: List[Dict[str, Any]], haircut: float) -> List[Dic
                 ],
                 fair_mult=fair_mult,
                 discounted_odds=discounted_odds,
-                haircut=haircut,
+                haircut=h4,
                 active_runners=n,
+                min_odds=min4,
             )
         )
 
@@ -465,8 +511,8 @@ def _build_single_exotic(
     est_anchor_return = round(est_anchor_div * (UNIT_STAKE / max(combos_count, 1)), 2)
     flexi_pct = round((UNIT_STAKE / max(combos_count, 1)) * 100.0, 2)
 
-    min_return = MIN_EXOTIC_RETURN[ex_key]
-    if est_anchor_return < min_return:
+    min_div = MIN_EXOTIC_DIVIDEND[ex_key]
+    if est_anchor_div < min_div:
         fav_tag = "short fav / " if is_short_fav else ""
         return {
             "type": label,
@@ -478,9 +524,10 @@ def _build_single_exotic(
             "structure": structure,
             "est_anchor_div": est_anchor_div,
             "est_anchor_return": est_anchor_return,
+            "min_official_div": min_div,
             "skipped": True,
             "skip_reason": (
-                f"Skipped: Est. return ${est_anchor_return:.2f} < ${min_return:.2f} min "
+                f"Skipped: Est. $1 div ${est_anchor_div:.2f} < ${min_div:.2f} min "
                 f"({fav_tag}{combos_count} combos)"
             ),
         }
@@ -495,6 +542,7 @@ def _build_single_exotic(
         "structure": structure,
         "est_anchor_div": est_anchor_div,
         "est_anchor_return": est_anchor_return,
+        "min_official_div": min_div,
         "skipped": False,
         "skip_reason": None,
     }

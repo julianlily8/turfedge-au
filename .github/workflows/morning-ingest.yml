@@ -1,12 +1,13 @@
-name: Morning Race Ingestion (8:30 AM AEDT/AEST)
+name: Morning Ingestion & Pre-Evening Refresh
 
 on:
   schedule:
     # Off-peak minutes to avoid top-of-hour GitHub Actions queue congestion.
     # 21:27 UTC = 8:27 AM AEDT (primary); 22:17 UTC = 9:17 AM AEDT backup (also 8:17 AM AEST).
-    # Python script checks Firestore first and exits in seconds if today is already ingested & analyzed.
+    # 05:30 UTC = 4:30 PM AEDT (3:30 PM AEST) pre-evening refresh for night meetings (skips already-started races).
     - cron: '27 21 * * *'
     - cron: '17 22 * * *'
+    - cron: '30 5 * * *'
   workflow_dispatch:
     inputs:
       date:
@@ -48,4 +49,5 @@ jobs:
           LADBROKES_FROM_EMAIL: ${{ secrets.LADBROKES_FROM_EMAIL }}
           FORCE_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.force || 'false' }}
           TARGET_DATE: ${{ github.event.inputs.date || '' }}
+          EVENT_SCHEDULE: ${{ github.event.schedule || '' }}
         run: python -m pipeline.src.jobs.morning_ingest

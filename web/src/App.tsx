@@ -164,7 +164,7 @@ export default function App() {
                 <h1 className="text-base font-extrabold tracking-tight text-white">TurfEdge AU</h1>
               </div>
               <p className="text-[11px] text-slate-400">
-                24-Point Rating Engine · Market Flucs · Sectionals · POT% Tracker
+                25-Point Rating Engine · Market Flucs · Sectionals · POT% Tracker
               </p>
             </div>
           </div>

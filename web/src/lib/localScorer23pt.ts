@@ -1,6 +1,9 @@
 import type { AuditFactor, RaceDoc, ScoredRunner, SrmCombo, Top10Entry } from './types';
 
 export const SRM_CORRELATION_HAIRCUT = 0.75;
+export const SRM_HAIRCUT_BY_LEGS: Record<number, number> = { 2: 0.75, 3: 0.68, 4: 0.62 };
+export const SRM_MIN_ODDS_BY_LEGS: Record<number, number> = { 2: 2.2, 3: 3.2, 4: 5.5 };
+export const MIN_EXOTIC_OFFICIAL_DIV: Record<string, number> = { Exacta: 10.0, Trifecta: 35.0, 'First 4': 80.0 };
 export const NEUTRAL_SCORE = 5.0;
 export const NO_DATA_LABEL = 'No data available';
 
@@ -11,16 +14,16 @@ export const FACTOR_DEFINITIONS: { key: string; label: string; weight: number; c
   { key: 'current_meeting_bias', label: 'Current Meeting Track Bias', weight: 5.0, category: 'Track & Conditions' },
   { key: 'historical_track_bias', label: 'Historical Race & Track Bias', weight: 3.5, category: 'Track & Conditions' },
   { key: 'barrier_geometry', label: 'Barrier Draw & Track Geometry', weight: 4.0, category: 'Track & Conditions' },
-  { key: 'adjusted_sectionals', label: 'Adjusted Sectionals', weight: 8.0, category: 'Performance & Speed' },
+  { key: 'adjusted_sectionals', label: 'Adjusted Sectionals', weight: 7.5, category: 'Performance & Speed' },
   { key: 'recent_trials', label: 'Recent Trials & Jumpouts', weight: 4.0, category: 'Performance & Speed' },
-  { key: 'speedmap_pace', label: 'Speedmap & Pace Position', weight: 7.0, category: 'Performance & Speed' },
+  { key: 'speedmap_pace', label: 'Speedmap & Pace Position', weight: 6.5, category: 'Performance & Speed' },
   { key: 'days_since_run', label: 'Days Since Last Run / Trial', weight: 4.0, category: 'Profile & Fitness' },
   { key: 'gear_changes', label: 'Gear Changes', weight: 3.0, category: 'Profile & Fitness' },
   { key: 'weight_claims', label: 'Weight & Apprentice Claims', weight: 3.5, category: 'Profile & Fitness' },
-  { key: 'jockey_form', label: 'Jockey Recent Form', weight: 5.0, category: 'Connections' },
+  { key: 'jockey_form', label: 'Jockey Recent Form', weight: 4.5, category: 'Connections' },
   { key: 'jockey_horse_affinity', label: 'Jockey–Horse Affinity', weight: 2.5, category: 'Connections' },
   { key: 'jockey_course_record', label: 'Jockey Course & Track Record', weight: 2.5, category: 'Connections' },
-  { key: 'trainer_form', label: 'Trainer Recent Form', weight: 5.0, category: 'Connections' },
+  { key: 'trainer_form', label: 'Trainer Recent Form', weight: 4.5, category: 'Connections' },
   { key: 'pedigree_suitability', label: 'Pedigree & Sire/Dam Suitability', weight: 3.0, category: 'Profile & Fitness' },
   { key: 'target_race_prep', label: 'Target-Race Preparation Weighting', weight: 4.0, category: 'Profile & Fitness' },
   { key: 'class_track_distance', label: 'Class, Track & Distance Record', weight: 5.0, category: 'Performance & Speed' },
@@ -28,7 +31,8 @@ export const FACTOR_DEFINITIONS: { key: string; label: string; weight: number; c
   { key: 'stewards_comments', label: 'Stewards Comments', weight: 3.5, category: 'Qualitative & Intel' },
   { key: 'trainer_jockey_commentary', label: 'Trainer & Jockey Commentary', weight: 3.0, category: 'Qualitative & Intel' },
   { key: 'youtube_transcripts', label: 'YouTube Preview Transcripts', weight: 2.5, category: 'Qualitative & Intel' },
-  { key: 'market_fluc', label: 'Live Market Firming / Drifting %', weight: 8.5, category: 'Market' },
+  { key: 'turf_press_intel', label: 'Reputable Turf Press & Trackwork Intel', weight: 2.5, category: 'Qualitative & Intel' },
+  { key: 'market_fluc', label: 'Live Market Firming / Drifting %', weight: 8.0, category: 'Market' },
 ];
 
 export interface ManualRunnerInput {
@@ -198,6 +202,7 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
         : { score: NEUTRAL_SCORE, has_data: false, reason: NO_DATA_LABEL },
       target_race_prep: { score: 5.5, has_data: true, reason: 'Standard target prep.' },
       youtube_transcripts: { score: NEUTRAL_SCORE, has_data: false, reason: NO_DATA_LABEL },
+      turf_press_intel: { score: NEUTRAL_SCORE, has_data: false, reason: NO_DATA_LABEL },
       market_fluc: {
         score: clamp(5.5 + fluc.fluc_pct / 8),
         has_data: open > 1 && live > 1,
@@ -311,38 +316,79 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
     probabilities: r.probabilities,
   }));
 
+  const makeLocalSrm = (
+    legCount: number,
+    label: string,
+    legs: { runner_number: number; name: string; market: string; prob: number }[],
+    raw: number,
+    floor: number
+  ): SrmCombo => {
+    const haircut = SRM_HAIRCUT_BY_LEGS[legCount] ?? 0.62;
+    const minOdds = SRM_MIN_ODDS_BY_LEGS[legCount] ?? 5.5;
+    const est = Math.round(Math.max(floor, raw * haircut) * 100) / 100;
+    let skipped = false;
+    let skip_reason: string | null = null;
+    let skip_badge: string | null = null;
+    if (fieldSize < 5) {
+      skipped = true;
+      skip_reason = 'Skipped: Field size < 5 min for SRM';
+      skip_badge = 'SKIP · MIN FIELD 5';
+    } else if (fieldSize < 6 && legCount >= 3) {
+      skipped = true;
+      skip_reason = 'Skipped: Top 4 SRM requires 6+ runners';
+      skip_badge = 'SKIP · MIN FIELD 6';
+    } else if (est < minOdds) {
+      skipped = true;
+      skip_reason = `Skipped: Est. odds $${est.toFixed(2)} < $${minOdds.toFixed(2)} min (low payout)`;
+      skip_badge = 'SKIP · LOW ODDS';
+    }
+    return {
+      leg_count: legCount,
+      label,
+      legs,
+      raw_harville_odds: Math.round(raw * 100) / 100,
+      haircut_factor: haircut,
+      min_odds_gate: minOdds,
+      estimated_odds: est,
+      unit_stake: skipped ? 0 : 10,
+      skipped,
+      skip_reason,
+      skip_badge,
+    };
+  };
+
   const srm_combos: SrmCombo[] = [];
   if (scored.length >= 2) {
     const raw = 1 / Math.max(0.01, scored[0].probabilities.top2 * scored[1].probabilities.top3);
-    srm_combos.push({
-      leg_count: 2,
-      label: '2-Leg SRM',
-      legs: [
-        { runner_number: scored[0].runner_number, name: scored[0].name, market: 'Top 2', prob: scored[0].probabilities.top2 },
-        { runner_number: scored[1].runner_number, name: scored[1].name, market: 'Top 3', prob: scored[1].probabilities.top3 },
-      ],
-      raw_harville_odds: Math.round(raw * 100) / 100,
-      haircut_factor: SRM_CORRELATION_HAIRCUT,
-      estimated_odds: Math.round(Math.max(1.25, raw * SRM_CORRELATION_HAIRCUT) * 100) / 100,
-      unit_stake: 10,
-    });
+    srm_combos.push(
+      makeLocalSrm(
+        2,
+        '2-Leg SRM',
+        [
+          { runner_number: scored[0].runner_number, name: scored[0].name, market: 'Top 2', prob: scored[0].probabilities.top2 },
+          { runner_number: scored[1].runner_number, name: scored[1].name, market: 'Top 3', prob: scored[1].probabilities.top3 },
+        ],
+        raw,
+        1.25
+      )
+    );
   }
   if (scored.length >= 3) {
     const raw =
       1 / Math.max(0.005, scored[0].probabilities.top2 * scored[1].probabilities.top3 * scored[2].probabilities.top4);
-    srm_combos.push({
-      leg_count: 3,
-      label: '3-Leg SRM',
-      legs: [
-        { runner_number: scored[0].runner_number, name: scored[0].name, market: 'Top 2', prob: scored[0].probabilities.top2 },
-        { runner_number: scored[1].runner_number, name: scored[1].name, market: 'Top 3', prob: scored[1].probabilities.top3 },
-        { runner_number: scored[2].runner_number, name: scored[2].name, market: 'Top 4', prob: scored[2].probabilities.top4 },
-      ],
-      raw_harville_odds: Math.round(raw * 100) / 100,
-      haircut_factor: SRM_CORRELATION_HAIRCUT,
-      estimated_odds: Math.round(Math.max(1.5, raw * SRM_CORRELATION_HAIRCUT) * 100) / 100,
-      unit_stake: 10,
-    });
+    srm_combos.push(
+      makeLocalSrm(
+        3,
+        '3-Leg SRM',
+        [
+          { runner_number: scored[0].runner_number, name: scored[0].name, market: 'Top 2', prob: scored[0].probabilities.top2 },
+          { runner_number: scored[1].runner_number, name: scored[1].name, market: 'Top 3', prob: scored[1].probabilities.top3 },
+          { runner_number: scored[2].runner_number, name: scored[2].name, market: 'Top 4', prob: scored[2].probabilities.top4 },
+        ],
+        raw,
+        1.5
+      )
+    );
   }
   if (scored.length >= 4) {
     const raw =
@@ -354,20 +400,20 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
           scored[2].probabilities.top4 *
           scored[3].probabilities.top4
       );
-    srm_combos.push({
-      leg_count: 4,
-      label: '4-Leg SRM',
-      legs: [
-        { runner_number: scored[0].runner_number, name: scored[0].name, market: 'Top 2', prob: scored[0].probabilities.top2 },
-        { runner_number: scored[1].runner_number, name: scored[1].name, market: 'Top 3', prob: scored[1].probabilities.top3 },
-        { runner_number: scored[2].runner_number, name: scored[2].name, market: 'Top 4', prob: scored[2].probabilities.top4 },
-        { runner_number: scored[3].runner_number, name: scored[3].name, market: 'Top 4', prob: scored[3].probabilities.top4 },
-      ],
-      raw_harville_odds: Math.round(raw * 100) / 100,
-      haircut_factor: SRM_CORRELATION_HAIRCUT,
-      estimated_odds: Math.round(Math.max(2.0, raw * SRM_CORRELATION_HAIRCUT) * 100) / 100,
-      unit_stake: 10,
-    });
+    srm_combos.push(
+      makeLocalSrm(
+        4,
+        '4-Leg SRM',
+        [
+          { runner_number: scored[0].runner_number, name: scored[0].name, market: 'Top 2', prob: scored[0].probabilities.top2 },
+          { runner_number: scored[1].runner_number, name: scored[1].name, market: 'Top 3', prob: scored[1].probabilities.top3 },
+          { runner_number: scored[2].runner_number, name: scored[2].name, market: 'Top 4', prob: scored[2].probabilities.top4 },
+          { runner_number: scored[3].runner_number, name: scored[3].name, market: 'Top 4', prob: scored[3].probabilities.top4 },
+        ],
+        raw,
+        1.5
+      )
+    );
   }
 
   const nums = scored.map((r) => r.runner_number);
@@ -420,7 +466,8 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
     const estDiv = Math.round((0.79 / harvilleOrderProb(anchor)) * 100) / 100;
     const estRet = Math.round(estDiv * (10 / Math.max(combosCount, 1)) * 100) / 100;
     const flexiPct = Math.round((10 / Math.max(combosCount, 1)) * 10000) / 100;
-    if (estRet < 12.5) {
+    const minDiv = MIN_EXOTIC_OFFICIAL_DIV[type] ?? 10.0;
+    if (estDiv < minDiv) {
       return {
         type,
         legs,
@@ -431,8 +478,9 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
         structure,
         est_anchor_div: estDiv,
         est_anchor_return: estRet,
+        min_official_div: minDiv,
         skipped: true,
-        skip_reason: `Skipped: Est. return $${estRet.toFixed(2)} < $12.50 min (${isShortFav ? 'short fav / ' : ''}${combosCount} combos)`,
+        skip_reason: `Skipped: Est. $1 div $${estDiv.toFixed(2)} < $${minDiv.toFixed(2)} min (${isShortFav ? 'short fav / ' : ''}${combosCount} combos)`,
       };
     }
     return {

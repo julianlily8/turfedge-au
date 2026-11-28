@@ -27,6 +27,7 @@ import type { MeetingDoc, RaceDoc, SettlementDoc } from '../lib/types';
 import {
   COMBINED_CATEGORY_OPTIONS,
   MIN_SAMPLE_WINS_FOR_TUNING,
+  applyRollingWindow,
   buildStateLookup,
   computeCoverageAudit,
   computeProfitability,
@@ -38,6 +39,8 @@ import {
   saveOddsOverrides,
   type OddsOverrideMap,
   type ProfitabilityFilters,
+  type RollingWindow,
+  type StateBetMetric,
 } from '../lib/profitability';
 
 interface Props {
@@ -77,6 +80,35 @@ const BREAKDOWN_SECTIONS: { title: string; keys: string[] }[] = [
   { title: 'Exotics & Quaddies', keys: ['exacta', 'trifecta', 'first4', 'quaddie'] },
 ];
 
+type StateBetView = 'straight' | 'srm' | 'exotics';
+
+const STATE_BET_VIEW_TABS: { key: StateBetView; label: string }[] = [
+  { key: 'straight', label: 'Straight & Exacta' },
+  { key: 'srm', label: 'Same Race Multis' },
+  { key: 'exotics', label: 'Deep Exotics' },
+];
+
+const ROLLING_WINDOW_OPTIONS: { key: RollingWindow; label: string }[] = [
+  { key: '25', label: 'Last 25' },
+  { key: '50', label: 'Last 50' },
+  { key: 'all', label: 'All-Time' },
+];
+
+function renderStateMetricCell(metric: StateBetMetric) {
+  if (metric.bets <= 0) {
+    return <span className="text-slate-500">—</span>;
+  }
+  return (
+    <span className={`font-bold ${metric.potPct >= 0 ? 'text-emerald-400' : 'text-rose-400'}`}>
+      {metric.potPct >= 0 ? '+' : ''}
+      {metric.potPct.toFixed(1)}%{' '}
+      <span className="font-normal text-slate-500">
+        ({metric.wins}/{metric.bets})
+      </span>
+    </span>
+  );
+}
+
 export function TabProfitability({
   settlements,
   auditMeetings = [],
@@ -97,6 +129,8 @@ export function TabProfitability({
   const [wonOnly, setWonOnly] = useState<boolean>(false);
   const [expandedRowId, setExpandedRowId] = useState<string | null>(null);
   const [auditScope, setAuditScope] = useState<'overall' | 'selected'>('overall');
+  const [rollingWindow, setRollingWindow] = useState<RollingWindow>('all');
+  const [stateBetView, setStateBetView] = useState<StateBetView>('straight');
 
   const overallAudit = useMemo(
     () => computeCoverageAudit(auditMeetings, auditRaces, settlements),
@@ -120,9 +154,13 @@ export function TabProfitability({
     [auditMeetings, auditRaces]
   );
 
-  const filtered = useMemo(
+  const filteredBase = useMemo(
     () => filterSettlements(settlements, filters, stateLookup),
     [settlements, filters, stateLookup]
+  );
+  const filtered = useMemo(
+    () => applyRollingWindow(filteredBase, rollingWindow),
+    [filteredBase, rollingWindow]
   );
   const stats = useMemo(
     () => computeProfitability(filtered, overrides, selectedCombinedKeys),
@@ -177,7 +215,7 @@ export function TabProfitability({
       <div className="rounded-2xl border border-slate-800 bg-slate-900/60 p-10 text-center">
         <h2 className="text-base font-bold text-white">No Settled Races in Firestore Yet</h2>
         <p className="mx-auto mt-2 max-w-md text-xs text-slate-400">
-          Only races with locked 24-Point selections are settled here. Once races finish,{' '}
+          Only races with locked 25-Point selections are settled here. Once races finish,{' '}
           <code>post-race-settle.yml</code> automatically records official tote dividends and Betfair BSPs every 45 minutes.
         </p>
       </div>
@@ -267,9 +305,28 @@ export function TabProfitability({
               Standardized $10 Unit Profitability &amp; Weight-Tuning Filters
             </h2>
           </div>
-          <span className="text-xs text-slate-400">
-            Showing <strong className="text-slate-100">{filtered.length}</strong> settled record(s) · SRM includes 0.75x correlation haircut
-          </span>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-[11px]">
+              <span className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Window</span>
+              {ROLLING_WINDOW_OPTIONS.map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  onClick={() => setRollingWindow(opt.key)}
+                  className={`rounded-md px-2.5 py-0.5 font-semibold transition ${
+                    rollingWindow === opt.key
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+            <span className="text-xs text-slate-400">
+              Showing <strong className="text-slate-100">{filtered.length}</strong> settled record(s) · SRM haircuts 0.75x/0.68x/0.62x
+            </span>
+          </div>
         </div>
 
         <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
@@ -331,7 +388,7 @@ export function TabProfitability({
               onChange={(e) => setFilters({ ...filters, tier: e.target.value })}
               className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
             >
-              {['All', 'Metro', 'Provincial'].map((o) => (
+              {['All', 'Metro', 'Provincial', 'Country Feature'].map((o) => (
                 <option key={o} value={o}>{o}</option>
               ))}
             </select>
@@ -424,7 +481,11 @@ export function TabProfitability({
                 {stats.topVehicle.potPct.toFixed(1)}% POT
               </div>
               <div className="mt-1 truncate text-xs text-slate-200 tabular-nums" title={stats.topVehicle.label}>
-                <strong className="text-amber-200">{stats.topVehicle.label.replace(' ($10 Flexi)', '').replace(' · 0.75x', '')}</strong>
+                <strong className="text-amber-200">
+                  {stats.topVehicle.label
+                    .replace(' ($10 Flexi)', '')
+                    .replace(/\s·\s0\.\d+x/, '')}
+                </strong>
               </div>
               <div className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
                 Net {stats.topVehicle.netProfit >= 0 ? '+' : ''}${stats.topVehicle.netProfit.toFixed(2)} · {stats.topVehicle.wins}/{stats.topVehicle.bets} bets
@@ -610,10 +671,29 @@ export function TabProfitability({
             <div>
               <h3 className="text-sm font-bold text-white">Performance by State &amp; Factor Coverage</h3>
               <p className="text-[11px] text-slate-400">
-                Jurisdiction-level factor depth (NSW includes FreeFields Trials &amp; Stewards intel vs Core Form in non-NSW states).
+                Jurisdiction-level factor depth (NSW includes FreeFields Trials &amp; Stewards intel vs Core Form + Turf Press RSS in non-NSW states).
               </p>
             </div>
-            <span className="text-[11px] text-slate-400">{stateBreakdown.length} state(s)</span>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-[11px]">
+                <span className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Bet View</span>
+                {STATE_BET_VIEW_TABS.map((tab) => (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setStateBetView(tab.key)}
+                    className={`rounded-md px-2.5 py-0.5 font-semibold transition ${
+                      stateBetView === tab.key
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[11px] text-slate-400">{stateBreakdown.length} state(s)</span>
+            </div>
           </div>
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
@@ -622,9 +702,27 @@ export function TabProfitability({
                   <th className="px-4 py-2">State</th>
                   <th className="px-4 py-2">Avg Live Factors</th>
                   <th className="px-4 py-2 text-right">Settled Races</th>
-                  <th className="px-4 py-2 text-right">Win (All) POT%</th>
-                  <th className="px-4 py-2 text-right">Win Overlay POT%</th>
-                  <th className="px-4 py-2 text-right">Exacta POT%</th>
+                  {stateBetView === 'straight' && (
+                    <>
+                      <th className="px-4 py-2 text-right">Win (All) POT%</th>
+                      <th className="px-4 py-2 text-right">Win Overlay POT%</th>
+                      <th className="px-4 py-2 text-right">Exacta POT%</th>
+                    </>
+                  )}
+                  {stateBetView === 'srm' && (
+                    <>
+                      <th className="px-4 py-2 text-right">2-Leg SRM POT%</th>
+                      <th className="px-4 py-2 text-right">3-Leg SRM POT%</th>
+                      <th className="px-4 py-2 text-right">4-Leg SRM POT%</th>
+                    </>
+                  )}
+                  {stateBetView === 'exotics' && (
+                    <>
+                      <th className="px-4 py-2 text-right">Trifecta POT%</th>
+                      <th className="px-4 py-2 text-right">First 4 POT%</th>
+                      <th className="px-4 py-2 text-right">Quaddie POT%</th>
+                    </>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/70 tabular-nums">
@@ -650,57 +748,27 @@ export function TabProfitability({
                       </span>
                     </td>
                     <td className="px-4 py-2.5 text-right text-slate-300">{row.raceCount}</td>
-                    <td className="px-4 py-2.5 text-right">
-                      {row.winAll.bets > 0 ? (
-                        <span
-                          className={`font-bold ${
-                            row.winAll.potPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
-                        >
-                          {row.winAll.potPct >= 0 ? '+' : ''}
-                          {row.winAll.potPct.toFixed(1)}%{' '}
-                          <span className="font-normal text-slate-500">
-                            ({row.winAll.wins}/{row.winAll.bets})
-                          </span>
-                        </span>
-                      ) : (
-                        <span className="text-slate-500">—</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      {row.winOverlay.bets > 0 ? (
-                        <span
-                          className={`font-bold ${
-                            row.winOverlay.potPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
-                        >
-                          {row.winOverlay.potPct >= 0 ? '+' : ''}
-                          {row.winOverlay.potPct.toFixed(1)}%{' '}
-                          <span className="font-normal text-slate-500">
-                            ({row.winOverlay.wins}/{row.winOverlay.bets})
-                          </span>
-                        </span>
-                      ) : (
-                        <span className="text-slate-500">—</span>
-                      )}
-                    </td>
-                    <td className="px-4 py-2.5 text-right">
-                      {row.exacta.bets > 0 ? (
-                        <span
-                          className={`font-bold ${
-                            row.exacta.potPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
-                          }`}
-                        >
-                          {row.exacta.potPct >= 0 ? '+' : ''}
-                          {row.exacta.potPct.toFixed(1)}%{' '}
-                          <span className="font-normal text-slate-500">
-                            ({row.exacta.wins}/{row.exacta.bets})
-                          </span>
-                        </span>
-                      ) : (
-                        <span className="text-slate-500">—</span>
-                      )}
-                    </td>
+                    {stateBetView === 'straight' && (
+                      <>
+                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.winAll)}</td>
+                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.winOverlay)}</td>
+                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.exacta)}</td>
+                      </>
+                    )}
+                    {stateBetView === 'srm' && (
+                      <>
+                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.srm2)}</td>
+                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.srm3)}</td>
+                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.srm4)}</td>
+                      </>
+                    )}
+                    {stateBetView === 'exotics' && (
+                      <>
+                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.trifecta)}</td>
+                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.first4)}</td>
+                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.quaddie)}</td>
+                      </>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -773,10 +841,10 @@ export function TabProfitability({
         </div>
       </div>
 
-      {/* All-24 Factor Attribution (Never silently omits neutral factors) */}
+      {/* All-25 Factor Attribution (LIVE != 5.0 averages + Coverage % + 100 #1 Wins progress bar) */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
-            <h3 className="text-sm font-bold text-white">24-Factor Attribution (Weight Tuning)</h3>
+            <h3 className="text-sm font-bold text-white">25-Factor Attribution (Weight Tuning)</h3>
             <div className="flex flex-wrap items-center gap-1.5">
               <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
                 {liveFactorCount} LIVE
@@ -784,22 +852,51 @@ export function TabProfitability({
               <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-400">
                 {neutralFactorCount} NEUTRAL 5.0
               </span>
-              {stats.totalWinCount < MIN_SAMPLE_WINS_FOR_TUNING && (
+              {stats.totalWinCount < MIN_SAMPLE_WINS_FOR_TUNING ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
-                  <AlertTriangle className="h-3 w-3" /> {stats.totalWinCount}/{MIN_SAMPLE_WINS_FOR_TUNING} Wins
+                  <AlertTriangle className="h-3 w-3" /> {stats.totalWinCount} / {MIN_SAMPLE_WINS_FOR_TUNING} #1 Wins
+                </span>
+              ) : (
+                <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                  <CheckCircle2 className="h-3 w-3" /> {stats.totalWinCount} / {MIN_SAMPLE_WINS_FOR_TUNING} #1 Wins (Tuning Active)
                 </span>
               )}
             </div>
           </div>
-          <p className="mb-2.5 mt-1 text-[11px] text-slate-400">
-            All 24 factors shown. Signals stay <strong>Low Sample</strong> until 100+ wins; then Δ ≥ +0.5 → Boost, ≤ −0.5 → Trim.
+
+          {/* Statistical Significance Progress Bar (XX / 100 #1 Wins) */}
+          <div className="mt-2.5 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2">
+            <div className="mb-1 flex items-center justify-between text-[11px] tabular-nums">
+              <span className="font-semibold text-slate-300">
+                Weight-Tuning Sample Progress:{' '}
+                <strong className={stats.totalWinCount >= MIN_SAMPLE_WINS_FOR_TUNING ? 'text-emerald-300' : 'text-amber-300'}>
+                  {stats.totalWinCount} / {MIN_SAMPLE_WINS_FOR_TUNING} #1 Wins
+                </strong>
+              </span>
+              <span className="text-[10px] text-slate-400">
+                {Math.min(100, Math.round((stats.totalWinCount / MIN_SAMPLE_WINS_FOR_TUNING) * 100))}% of minimum threshold
+              </span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className={`h-full rounded-full transition-all ${
+                  stats.totalWinCount >= MIN_SAMPLE_WINS_FOR_TUNING ? 'bg-emerald-500' : 'bg-amber-400'
+                }`}
+                style={{ width: `${Math.min(100, (stats.totalWinCount / MIN_SAMPLE_WINS_FOR_TUNING) * 100)}%` }}
+              />
+            </div>
+          </div>
+
+          <p className="mb-2.5 mt-2 text-[11px] text-slate-400">
+            All 25 factors shown. <strong>Win vs Loss</strong> averages strictly include runners where the factor was LIVE (≠ 5.0 neutral fallback). Signals unlock at 100+ #1 Wins (Δ ≥ +0.5 → Boost, ≤ −0.5 → Trim).
           </p>
-          <div className="max-h-72 overflow-y-auto pr-1">
+          <div className="max-h-80 overflow-y-auto pr-1">
             <table className="w-full text-left text-[11px]">
               <thead className="sticky top-0 bg-slate-900 text-slate-400">
                 <tr>
-                  <th className="py-1.5">Factor (24)</th>
+                  <th className="py-1.5">Factor (25)</th>
                   <th className="py-1.5">Source</th>
+                  <th className="py-1.5 text-right">Coverage %</th>
                   <th className="py-1.5 text-right">Win vs Loss</th>
                   <th className="py-1.5 text-right">Signal</th>
                 </tr>
@@ -820,19 +917,31 @@ export function TabProfitability({
                       )}
                     </td>
                     <td className="py-1.5 pr-2 text-right text-slate-300">
-                      {f.avgWinScore.toFixed(1)} vs {f.avgLossScore.toFixed(1)}{' '}
                       <span
                         className={
-                          !f.hasLiveData
-                            ? 'text-slate-500'
-                            : f.edgeDelta >= 0
-                            ? 'text-emerald-400'
-                            : 'text-rose-400'
+                          f.coveragePct >= 50
+                            ? 'font-semibold text-emerald-300'
+                            : f.coveragePct > 0
+                            ? 'text-sky-300'
+                            : 'text-slate-500'
                         }
                       >
-                        ({f.edgeDelta >= 0 ? '+' : ''}
-                        {f.edgeDelta.toFixed(1)})
+                        {f.coveragePct.toFixed(0)}%
                       </span>
+                      <span className="ml-1 text-[10px] text-slate-500">({f.sampleCount})</span>
+                    </td>
+                    <td className="py-1.5 pr-2 text-right text-slate-300">
+                      {f.hasLiveData ? (
+                        <>
+                          {f.avgWinScore.toFixed(1)} vs {f.avgLossScore.toFixed(1)}{' '}
+                          <span className={f.edgeDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
+                            ({f.edgeDelta >= 0 ? '+' : ''}
+                            {f.edgeDelta.toFixed(1)})
+                          </span>
+                        </>
+                      ) : (
+                        <span className="text-slate-500">—</span>
+                      )}
                     </td>
                     <td className="py-1.5 text-right">
                       <span

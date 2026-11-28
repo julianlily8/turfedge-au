@@ -4,7 +4,7 @@ import argparse
 import logging
 import os
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
@@ -13,7 +13,8 @@ from pipeline.src.engine.pricing import build_meeting_quaddie, price_and_generat
 from pipeline.src.engine.scorer_23pt import compute_meeting_bias, score_race_23pt
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
-from pipeline.src.sources.ladbrokes import LadbrokesSource
+from pipeline.src.sources.ladbrokes import LadbrokesSource, normalize_track_condition_band
+from pipeline.src.sources.news_rss import NewsRssSource
 from pipeline.src.sources.youtube import fetch_transcripts_for_urls, load_configured_youtube_urls
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -107,8 +108,10 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
 
     http = PoliteHttpClient(min_delay_seconds=3.0)
     ladbrokes = LadbrokesSource(http)
+    news_rss = NewsRssSource(http)
     gemini = GeminiBatchAnalyzer()
     yt_fs_config = store.get_doc("config", "youtube_previews")
+    daily_news_articles = news_rss.fetch_daily_articles(cutoff_utc=now_utc, lookback_hours=72.0)
 
     for slug, pending_races in by_meeting.items():
         meeting_doc_id = f"{date_str}_{slug}"
@@ -144,8 +147,31 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             meeting_bias["summary"],
         )
 
+        # Strict pre-race cutoff for RSS news: min(now_utc, earliest pending jump - 15m)
+        pending_jumps = [
+            dt
+            for dt in (parse_utc_timestamp(r.get("advertised_start") or "") for r in pending_races)
+            if dt is not None
+        ]
+        rss_cutoff = min(now_utc, min(pending_jumps) - timedelta(minutes=15)) if pending_jumps else now_utc
+        pending_runner_names = [
+            sr.get("name") or ""
+            for pr in pending_races
+            for sr in (pr.get("scored_runners") or [])
+            if not sr.get("is_scratched")
+        ]
+        news_urls, news_intel = news_rss.fetch_meeting_news(
+            daily_articles=daily_news_articles,
+            meeting_name=meeting_name,
+            aliases=(track_meta.get("aliases") or [meeting_name]),
+            runner_names=pending_runner_names,
+            cutoff_utc=rss_cutoff,
+            lookback_hours=72.0,
+        )
+
         refreshed_races: List[Dict[str, Any]] = []
         race_bias_by_id: Dict[str, Dict[str, Any]] = {}
+        latest_live_track_cond = meeting.get("track_condition") or ""
         enrichment_keys = (
             "trial_runs",
             "stewards_notes",
@@ -158,10 +184,6 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
         for race in sorted(pending_races, key=lambda x: int(x.get("race_number") or 0)):
             race_id = race["race_id"]
             curr_num = int(race.get("race_number") or 0)
-            # Strictly earlier finished races at this venue (race_number < current_race_number)
-            strictly_earlier = [r for r in earlier_settled if int(r.get("race_number") or 0) < curr_num]
-            race_bias = compute_meeting_bias(strictly_earlier)
-            race_bias_by_id[race_id] = race_bias
 
             # Preserve morning opening odds snapshot and zero-key enrichments (NSW FreeFields / blog)
             prior_by_num = {
@@ -171,10 +193,33 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             }
 
             try:
-                live_ev = ladbrokes.fetch_race_event(race_id)
+                live_ev = ladbrokes.fetch_race_event(race_id, use_cache=False)
             except Exception as exc:
                 logger.error("Failed live refresh for race %s: %s", race_id, exc)
                 continue
+
+            # Always overwrite track_condition with latest live steward rating (e.g. Good4 -> Soft6)
+            # before re-scoring #1 Weather & Ground Forecast and evaluating Dry <-> Wet bias transitions
+            prev_cond = (race.get("track_condition") or "").strip()
+            live_cond = (live_ev.get("track_condition") or prev_cond or "Good4").strip()
+            live_ev["track_condition"] = live_cond
+            live_ev["track_condition_band"] = normalize_track_condition_band(live_cond)
+            latest_live_track_cond = live_cond
+            if prev_cond and live_cond and prev_cond.lower() != live_cond.lower():
+                logger.info(
+                    "Live steward track rating shift for %s R%d: %s -> %s (%s)",
+                    meeting_name,
+                    curr_num,
+                    prev_cond,
+                    live_cond,
+                    live_ev["track_condition_band"],
+                )
+
+            # Strictly earlier finished races at this venue (race_number < current_race_number),
+            # resetting automatically if the track crossed a Dry (Good 1-4) <-> Wet (Soft 5-7 / Heavy 8-10) boundary
+            strictly_earlier = [r for r in earlier_settled if int(r.get("race_number") or 0) < curr_num]
+            race_bias = compute_meeting_bias(strictly_earlier, current_track_condition=live_cond)
+            race_bias_by_id[race_id] = race_bias
 
             for runner in live_ev["runners"]:
                 rn = int(runner["runner_number"])
@@ -200,6 +245,7 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 weather=weather,
                 meeting_bias=race_bias,
                 youtube_transcript=yt_transcript,
+                news_intel=news_intel,
             )
             live_ev["scored_runners"] = scored
             refreshed_races.append(live_ev)
@@ -208,12 +254,14 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             continue
 
         # Batch-analyze entire meeting chunk with Gemini 3.1 Flash Lite (10s spacing + strict anti-hallucination guard)
+        latest_batch_bias = race_bias_by_id.get(refreshed_races[-1]["race_id"], meeting_bias)
         ai_meta = gemini.analyze_meeting_batch(
             meeting_name=meeting_name,
             weather=weather,
-            meeting_bias=meeting_bias,
+            meeting_bias=latest_batch_bias,
             races=refreshed_races,
             youtube_transcript=yt_transcript,
+            news_intel=news_intel,
         )
         logger.info("Gemini batch status for %s: %s", meeting_name, ai_meta)
 
@@ -238,6 +286,7 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 "ai_summary": live_ev.get("ai_summary", ""),
                 "ai_model": live_ev.get("ai_model"),
                 "youtube_urls_used": yt_urls,
+                "news_urls_used": news_urls,
                 "pre_jump_analyzed": True,
                 "pre_jump_stage": stage,
                 "pre_jump_analyzed_at": now_iso,
@@ -251,19 +300,18 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                     all_by_meeting[slug][idx] = {**existing_r, **update_doc}
                     break
 
-        # Refresh meeting Quaddie & live track bias
+        # Refresh meeting Quaddie, live steward track condition, & live track bias
         if meeting:
             quaddie = build_meeting_quaddie(meeting, all_by_meeting[slug])
-            store.set_doc(
-                "meetings",
-                meeting_doc_id,
-                {
-                    "meeting_bias": meeting_bias,
-                    "quaddie_ticket": quaddie,
-                    "updated_at": now_iso,
-                },
-                merge=True,
-            )
+            meeting_patch: Dict[str, Any] = {
+                "meeting_bias": latest_batch_bias,
+                "quaddie_ticket": quaddie,
+                "updated_at": now_iso,
+            }
+            if latest_live_track_cond:
+                meeting_patch["track_condition"] = latest_live_track_cond
+                meeting_patch["track_condition_band"] = normalize_track_condition_band(latest_live_track_cond)
+            store.set_doc("meetings", meeting_doc_id, meeting_patch, merge=True)
 
 
 def main() -> None:

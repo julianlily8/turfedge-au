@@ -87,11 +87,11 @@ def test_strict_neutral_fallback_and_anti_hallucination_guard():
 
     scored = score_race_23pt(race, track_meta, weather)
     assert len(scored) == 9
-    assert len(scored[0]["audit_23pt"]) == 24
+    assert len(scored[0]["audit_23pt"]) == 25
 
     # Verify missing text fields are strictly 5.0 / "No data available"
     audit_map = {a["key"]: a for a in scored[0]["audit_23pt"]}
-    for key in ("recent_trials", "injury_history", "stewards_comments", "trainer_jockey_commentary", "youtube_transcripts"):
+    for key in ("recent_trials", "injury_history", "stewards_comments", "trainer_jockey_commentary", "youtube_transcripts", "turf_press_intel"):
         assert audit_map[key]["score"] == NEUTRAL_SCORE
         assert audit_map[key]["reason"] == NO_DATA_LABEL
         assert audit_map[key]["has_data"] is False
@@ -141,10 +141,12 @@ def test_pricing_overlay_harville_and_srm_haircut():
         p = entry["probabilities"]
         assert p["win"] <= p["top2"] <= p["top3"] <= p["top4"] <= p["top10"]
 
-    # Verify 0.75x SRM correlation haircut
+    # Verify progressive SRM correlation haircuts (2L: 0.75x, 3L: 0.68x, 4L: 0.62x)
+    from pipeline.src.engine.pricing import SRM_HAIRCUT_BY_LEGS
+
     assert len(pricing["srm_combos"]) == 3
     for srm in pricing["srm_combos"]:
-        assert srm["haircut_factor"] == SRM_CORRELATION_HAIRCUT
+        assert srm["haircut_factor"] == SRM_HAIRCUT_BY_LEGS[srm["leg_count"]]
         assert srm["estimated_odds"] <= srm["raw_harville_odds"]
 
 
@@ -182,7 +184,8 @@ def test_settlement_math_and_srm_haircut():
     assert settled["trifecta"]["won"] is True
     assert settled["first4"]["won"] is True
     assert all(s["won"] is True for s in settled["srm"])
-    assert all(s["haircut_factor"] == 0.75 for s in settled["srm"])
+    expected_hc = {2: 0.75, 3: 0.68, 4: 0.62}
+    assert all(s["haircut_factor"] == expected_hc[s["leg_count"]] for s in settled["srm"])
 
 
 def test_go_timestamp_parsing_and_betfair_403_resilience():
@@ -284,10 +287,10 @@ def test_exotic_field_size_short_fav_and_harville_return_gates():
     assert p_short["exotics"]["exacta"]["combinations"] == 2
     assert p_short["exotics"]["trifecta"]["combinations"] == 6
     assert p_short["exotics"]["first4"]["combinations"] == 8
-    # Exacta on $1.20 -> $2.40 against $41 outsiders has projected return < $12.50 -> must be skipped!
+    # Exacta on $1.20 -> $2.40 against $41 outsiders has est $1 official div < $10.00 -> must be skipped!
     assert p_short["exotics"]["exacta"]["skipped"] is True
-    assert p_short["exotics"]["exacta"]["est_anchor_return"] < 12.50
-    assert "Est. return" in p_short["exotics"]["exacta"]["skip_reason"]
+    assert p_short["exotics"]["exacta"]["est_anchor_div"] < 10.00
+    assert "Est. $1 div" in p_short["exotics"]["exacta"]["skip_reason"]
 
     # Skipped exacta must NOT be staked or settled in settlement.py
     short_race.update(p_short)
@@ -728,7 +731,7 @@ def test_srm_min_odds_gate_picnic_margin_bayesian_and_two_tier_outsider_ceiling(
     assert top_by_num[8]["rated_price"] >= 10.00
     assert top_by_num[8]["probabilities"]["win"] > top_by_num[4]["probabilities"]["win"]
 
-    # 4) $1.80 SRM minimum odds gate (e.g. Hawkesbury R1 $1.25 2-Leg SRM)
+    # 4) Tiered SRM minimum odds gate ($2.20 2-Leg / $3.20 3-Leg / $5.50 4-Leg)
     low_srm_race = {
         "race_id": "race-low-srm",
         "date": "2026-11-26",
@@ -749,7 +752,7 @@ def test_srm_min_odds_gate_picnic_margin_bayesian_and_two_tier_outsider_ceiling(
     assert srm2["estimated_odds"] < MIN_SRM_ODDS
     assert srm2["skipped"] is True
     assert srm2["unit_stake"] == 0.0
-    assert srm2["skip_reason"] == f"Skipped: Est. odds ${srm2['estimated_odds']:.2f} < $1.80 min (low payout)"
+    assert srm2["skip_reason"] == f"Skipped: Est. odds ${srm2['estimated_odds']:.2f} < $2.20 min (low payout)"
 
     # Excluded from settle_race so it is never staked or counted as a loss in Tab 2
     low_srm_race.update(p_low)
@@ -766,17 +769,23 @@ def test_srm_min_odds_gate_picnic_margin_bayesian_and_two_tier_outsider_ceiling(
 
 
 def test_24pt_weights_jockey_split_and_srm_field_size_precedence():
-    from pipeline.src.engine.scorer_24pt import load_factor_weights, score_race_24pt
+    from pipeline.src.engine.scorer_24pt import load_factor_weights, score_race_25pt
 
-    # 1) Verify exact 24 factors summing to 100.0%
+    # 1) Verify exact 25 factors summing to 100.0% with rebalanced weights & turf_press_intel (2.5%)
     cfg = load_factor_weights()
     factors = cfg["factors"]
-    assert len(factors) == 24
+    assert len(factors) == 25
     total_w = round(sum(float(f["weight"]) for f in factors), 4)
     assert total_w == 100.0
     w_map = {f["key"]: float(f["weight"]) for f in factors}
     assert w_map["jockey_horse_affinity"] == 2.5
     assert w_map["jockey_course_record"] == 2.5
+    assert w_map["turf_press_intel"] == 2.5
+    assert w_map["market_fluc"] == 8.0
+    assert w_map["adjusted_sectionals"] == 7.5
+    assert w_map["speedmap_pace"] == 6.5
+    assert w_map["jockey_form"] == 4.5
+    assert w_map["trainer_form"] == 4.5
     assert "jockey_track_familiarity" not in w_map
 
     # 2) Verify Jockey-Horse Affinity (k=6) vs Bayesian Jockey Course Record (k=25)
@@ -796,7 +805,7 @@ def test_24pt_weights_jockey_split_and_srm_field_size_precedence():
     race["runners"][2]["past_performance_stats"] = {"jockey": {"number_of_starts": 1, "number_of_wins": 1, "number_of_seconds": 0, "number_of_thirds": 0}}
     race["runners"][2]["jockey_stats"] = {}
 
-    scored = score_race_24pt(race, track_meta, weather)
+    scored = score_race_25pt(race, track_meta, weather)
     aud = {r["runner_number"]: {a["key"]: a for a in r["audit_23pt"]} for r in scored}
 
     # Jockey-Horse Affinity checks
@@ -862,8 +871,8 @@ def test_24pt_weights_jockey_split_and_srm_field_size_precedence():
     assert s5_map[4]["skipped"] is True
     assert s5_map[4]["skip_reason"] == "Skipped: Top 4 SRM requires 6+ runners"
     assert s5_map[4]["skip_badge"] == "SKIP · MIN FIELD 6"
-    # 2-Leg in a 5-runner field passes Steps 1-2 and is judged only by Step 3 ($1.80 gate)
-    if s5_map[2]["estimated_odds"] < 1.80:
+    # 2-Leg in a 5-runner field passes Steps 1-2 and is judged only by Step 3 ($2.20 gate)
+    if s5_map[2]["estimated_odds"] < 2.20:
         assert s5_map[2]["skip_badge"] == "SKIP · LOW ODDS"
     else:
         assert s5_map[2]["skipped"] is False
@@ -906,31 +915,184 @@ def test_relative_tier2_maiden_threshold_and_tiered_exotic_return_floors():
     assert by_num[8]["probabilities"]["win"] > by_num[6]["probabilities"]["win"] * 1.5
     assert by_num[8]["probabilities"]["win"] > by_num[7]["probabilities"]["win"] * 2.0
 
-    # 2) Tiered exotic minimum anchor return gates ($12.50 Exacta / $10.00 Trifecta / $8.00 First 4)
-    assert MIN_EXOTIC_RETURN == {"exacta": 12.50, "trifecta": 10.00, "first4": 8.00}
+    # 2) Exotic minimum official $1 dividend gates ($10.00 Exacta / $35.00 Trifecta / $80.00 First 4)
+    from pipeline.src.engine.pricing import MIN_EXOTIC_DIVIDEND
 
-    # Construct market probs where Exacta return ~$11.00 (< $12.50 -> SKIP), Trifecta return ~$10.90 (>= $10.00 -> ACTIVE),
-    # and First 4 return ~$9.00 (>= $8.00 -> ACTIVE, whereas old $12.50 flat floor would have skipped both!)
-    mkt = {1: 0.42, 2: 0.25, 3: 0.14, 4: 0.09, 5: 0.04, 6: 0.03, 7: 0.02, 8: 0.01}
+    assert MIN_EXOTIC_DIVIDEND == {"exacta": 10.00, "trifecta": 35.00, "first4": 80.00}
 
-    ex = _build_single_exotic("exacta", "Exacta", [[1, 2], [1, 2, 3]], 4, [1, 2], 8, False, mkt)
-    # anchor_prob = 0.42 * (0.25/0.58) = 0.1810 -> div ~4.36 -> return (4 combos, 250%) ~$10.91 < $12.50 -> SKIP
-    assert ex["skipped"] is True and "$12.50 min" in ex["skip_reason"]
+    # Top-heavy field: Exacta $1 div ~4.36 (< $10 -> SKIP), Trifecta $1 div ~10.29 (< $35 -> SKIP), First4 $1 div ~24.2 (< $80 -> SKIP)
+    mkt_heavy = {1: 0.42, 2: 0.25, 3: 0.14, 4: 0.09, 5: 0.04, 6: 0.03, 7: 0.02, 8: 0.01}
+    ex_skip = _build_single_exotic("exacta", "Exacta", [[1, 2], [1, 2, 3]], 4, [1, 2], 8, False, mkt_heavy)
+    assert ex_skip["skipped"] is True and "$10.00 min" in ex_skip["skip_reason"]
+    tri_skip = _build_single_exotic("trifecta", "Trifecta", [[1, 2], [1, 2, 3, 4], [1, 2, 3, 4, 5]], 18, [1, 2, 3], 8, False, mkt_heavy)
+    assert tri_skip["skipped"] is True and "$35.00 min" in tri_skip["skip_reason"]
+    f4_skip = _build_single_exotic("first4", "First 4", [[1, 2], [1, 2, 3, 4], [1, 2, 3, 4], [1, 2, 3, 4, 5]], 24, [1, 2, 3, 4], 8, False, mkt_heavy)
+    assert f4_skip["skipped"] is True and "$80.00 min" in f4_skip["skip_reason"]
 
-    tri = _build_single_exotic("trifecta", "Trifecta", [[1, 2], [1, 2, 3, 4], [1, 2, 3, 4, 5]], 18, [1, 2, 3], 8, False, mkt)
-    # anchor_prob = 0.1810 * (0.14/0.33) = 0.0768 -> div ~10.29 -> return (18 combos) ~$5.72 < $10.00 -> SKIP
-    assert tri["skipped"] is True and "$10.00 min" in tri["skip_reason"]
+    # Competitive field: Exacta div >= $10, Trifecta div >= $35, First4 div >= $80 -> ALL ACTIVE
+    mkt_open = {1: 0.22, 2: 0.18, 3: 0.14, 4: 0.12, 5: 0.10, 6: 0.09, 7: 0.08, 8: 0.07}
+    ex_ok = _build_single_exotic("exacta", "Exacta", [[1, 2], [1, 2, 3]], 4, [1, 2], 8, False, mkt_open)
+    tri_ok = _build_single_exotic("trifecta", "Trifecta", [[1, 2], [1, 2, 3, 4], [1, 2, 3, 4, 5]], 18, [1, 2, 3], 8, False, mkt_open)
+    f4_ok = _build_single_exotic("first4", "First 4", [[1, 2], [1, 2, 3, 4], [1, 2, 3, 4], [1, 2, 3, 4, 5]], 24, [1, 2, 3, 4], 8, False, mkt_open)
+    assert ex_ok["skipped"] is False and ex_ok["est_anchor_div"] >= 10.00
+    assert tri_ok["skipped"] is False and tri_ok["est_anchor_div"] >= 35.00
+    assert f4_ok["skipped"] is False and f4_ok["est_anchor_div"] >= 80.00
 
-    # Slightly less top-heavy field: Trifecta ~$11.00 (ACTIVE >= $10.00) and First 4 ~$9.50 (ACTIVE >= $8.00)
-    mkt_mid = {1: 0.34, 2: 0.22, 3: 0.14, 4: 0.10, 5: 0.07, 6: 0.05, 7: 0.04, 8: 0.04}
-    tri_ok = _build_single_exotic("trifecta", "Trifecta", [[1, 2], [1, 2, 3, 4], [1, 2, 3, 4, 5]], 18, [1, 2, 3], 8, False, mkt_mid)
-    assert tri_ok["skipped"] is False and 10.00 <= tri_ok["est_anchor_return"] < 14.00
 
-    f4_mkt = {1: 0.38, 2: 0.24, 3: 0.16, 4: 0.10, 5: 0.04, 6: 0.03, 7: 0.03, 8: 0.02}
-    f4_ok = _build_single_exotic("first4", "First 4", [[1, 2], [1, 2, 3, 4], [1, 2, 3, 4], [1, 2, 3, 4, 5]], 24, [1, 2, 3, 4], 8, False, f4_mkt)
-    # anchor_prob = 0.38*(0.24/0.62)*(0.16/0.38)*(0.10/0.22) = 0.02815 -> div ~28.06 -> return (24 combos) ~$11.69 >= $8.00 -> ACTIVE
-    assert f4_ok["skipped"] is False and f4_ok["est_anchor_return"] >= 8.00
+def test_track_transition_bias_reset_news_rss_gap_fill_and_country_feature():
+    from datetime import datetime, timezone
+    from pipeline.src.engine.scorer_24pt import compute_meeting_bias, score_race_25pt
+    from pipeline.src.jobs.rebuild_date_blind import scrub_event_blind
+    from pipeline.src.sources.ladbrokes import qualifies_as_country_feature
+    from pipeline.src.sources.news_rss import is_allowed_news_url, is_post_race_headline, parse_racing_rss_feed
 
-    f4_low_mkt = {1: 0.45, 2: 0.28, 3: 0.15, 4: 0.08, 5: 0.01, 6: 0.01, 7: 0.01, 8: 0.01}
-    f4_skip = _build_single_exotic("first4", "First 4", [[1, 2], [1, 2, 3, 4], [1, 2, 3, 4], [1, 2, 3, 4, 5]], 24, [1, 2, 3, 4], 8, False, f4_low_mkt)
-    assert f4_skip["skipped"] is True and "$8.00 min" in f4_skip["skip_reason"]
+    # 1) Mid-meeting Dry (Good 4) -> Wet (Soft 6) transition MUST reset intraday bias counters
+    def _mk_r(num: int, cond: str, label: str, bar: int):
+        runners = [
+            {"runner_number": i, "barrier": i, "name": f"R{num}_{i}", "speedmap_label": label if i == 1 else "Midfield", "is_scratched": False}
+            for i in range(1, 9)
+        ]
+        runners[0]["barrier"] = bar
+        return {
+            "race_number": num,
+            "track_condition": cond,
+            "scored_runners": runners,
+            "results": [{"position": 1, "runner_number": 1, "barrier": bar, "name": f"R{num}_1"}],
+        }
+
+    r1_dry = _mk_r(1, "Good4", "Leader", 1)
+    r2_dry = _mk_r(2, "Good4", "On Pace", 2)
+    # R3 still dry -> sees strong On-Pace + Inside bias from R1-R2
+    bias_dry = compute_meeting_bias([r1_dry, r2_dry], current_track_condition="Good4")
+    assert bias_dry["sample_size"] == 2 and bias_dry["pace_bias"] == "On-Pace" and bias_dry["track_transition_reset"] is False
+
+    # Rain arrives before R3 -> R3 is Soft6 -> bias MUST reset to neutral 0 sample!
+    bias_rain_reset = compute_meeting_bias([r1_dry, r2_dry], current_track_condition="Soft6")
+    assert bias_rain_reset["sample_size"] == 0
+    assert bias_rain_reset["pace_bias"] == "Neutral"
+    assert bias_rain_reset["track_transition_reset"] is True
+
+    # R3 runs on Soft6 (Closer wins wide), R4 runs on Soft6 (Closer wins wide) -> R5 sees ONLY wet races (sample=2, Swoopers!)
+    r3_wet = _mk_r(3, "Soft6", "Backmarker", 8)
+    r4_wet = _mk_r(4, "Soft6", "Off Midfield", 7)
+    bias_wet = compute_meeting_bias([r1_dry, r2_dry, r3_wet, r4_wet], current_track_condition="Soft6")
+    assert bias_wet["sample_size"] == 2
+    assert bias_wet["pace_bias"] == "Swoopers"
+    assert bias_wet["on_pace_wins"] == 0
+    assert bias_wet["closer_wins"] == 2
+    assert bias_wet["track_transition_reset"] is True
+
+    # 2) Allowlisted AU turf press RSS: domain allowlist, strict pubDate < cutoff_utc, post-race headline block
+    assert is_allowed_news_url("https://www.racing.com/news/2026-11-29/jericho-cup-preview") is True
+    assert is_allowed_news_url("https://www.smh.com.au/sport/racing/randwick-tips-2026.html") is True
+    assert is_allowed_news_url("https://www.smh.com.au/sport/nrl/finals-2026.html") is False
+    assert is_allowed_news_url("https://www.random-tipster-blog.com/tips") is False
+    assert is_post_race_headline("Sister Shay wins the Wodonga Gold Cup") is True
+    assert is_post_race_headline("Wodonga Cup results and replays") is True
+    assert is_post_race_headline("Randwick Stewards Report 28 Nov") is True
+    assert is_post_race_headline("Warrnambool Jericho Cup Preview & Trackwork Notes") is False
+
+    rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>Warrnambool Jericho Cup Preview: Runner 1 flies in jumpout with blinkers on</title>
+        <link>https://www.racenet.com.au/news/warrnambool-jericho-preview</link>
+        <pubDate>Sat, 28 Nov 2026 22:00:00 GMT</pubDate>
+        <description>Runner 1 won a sharp jumpout and adds blinkers first time after vet cleared a minor hoof bruise.</description>
+        <source url="https://www.racenet.com.au">Racenet</source>
+      </item>
+      <item>
+        <title>Runner 1 wins the Jericho Cup at Warrnambool</title>
+        <link>https://www.racenet.com.au/news/warrnambool-wrap</link>
+        <pubDate>Sat, 28 Nov 2026 23:00:00 GMT</pubDate>
+        <source url="https://www.racenet.com.au">Racenet</source>
+      </item>
+      <item>
+        <title>Post-cutoff preview published after jump</title>
+        <link>https://www.punters.com.au/news/late-preview</link>
+        <pubDate>Sun, 29 Nov 2026 02:30:00 GMT</pubDate>
+        <source url="https://www.punters.com.au">Punters</source>
+      </item>
+      <item>
+        <title>Unverified blog tips for Warrnambool</title>
+        <link>https://www.untrustedblog.com/warrnambool</link>
+        <pubDate>Sat, 28 Nov 2026 21:00:00 GMT</pubDate>
+        <source url="https://www.untrustedblog.com">Untrusted</source>
+      </item>
+    </channel></rss>"""
+
+    cutoff = datetime(2026, 11, 29, 1, 0, 0, tzinfo=timezone.utc)
+    arts = parse_racing_rss_feed(rss_xml, "TestRSS", cutoff_utc=cutoff, lookback_hours=72.0)
+    assert len(arts) == 1
+    assert "jumpout" in arts[0]["title"].lower()
+
+    # 3) Factor #25 turf_press_intel + Gemini grounded non-NSW gap filling for recent_trials / injury_history
+    race = _sample_race(field_size=8)
+    race["state"] = "VIC"
+    race["runners"][0]["gear"] = ""  # create a gear gap to verify RSS gap fill
+    track_meta = {"name": "Warrnambool", "home_straight_m": 305, "turning": "Anti-clockwise"}
+    weather = {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 5.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+    news_text = f"[Racenet]: {arts[0]['title']} — {arts[0]['description']}"
+    race["scored_runners"] = score_race_25pt(race, track_meta, weather, news_intel=news_text)
+
+    r1_aud = {a["key"]: a for a in next(r for r in race["scored_runners"] if r["runner_number"] == 1)["audit_23pt"]}
+    r2_aud = {a["key"]: a for a in next(r for r in race["scored_runners"] if r["runner_number"] == 2)["audit_23pt"]}
+    assert r1_aud["turf_press_intel"]["has_data"] is True and r1_aud["turf_press_intel"]["score"] == 6.3
+    assert r2_aud["turf_press_intel"]["has_data"] is True and r2_aud["turf_press_intel"]["score"] == NEUTRAL_SCORE
+    assert r1_aud["recent_trials"]["has_data"] is False  # before Gemini gap fill
+
+    analyzer = GeminiBatchAnalyzer(api_key="")
+    ai_race = {
+        "race_id": race["race_id"],
+        "runners": [
+            {
+                "runner_number": 1,
+                "factor_overrides": {
+                    "turf_press_intel": {"score": 7.8, "reason": "Highlighted by Racenet pre-race preview."},
+                    "recent_trials": {"score": 7.5, "reason": "Won sharp jumpout per Racenet preview."},
+                    "gear_changes": {"score": 7.0, "reason": "Blinkers added per Racenet preview."},
+                    "injury_history": {"score": 5.5, "reason": "Vet cleared minor hoof bruise per Racenet."},
+                },
+            },
+            {
+                "runner_number": 2,
+                "factor_overrides": {
+                    "turf_press_intel": {"score": 9.0, "reason": "Hallucinated press praise."},
+                    "recent_trials": {"score": 8.5, "reason": "Hallucinated trial."},
+                },
+            },
+        ],
+    }
+    analyzer._apply_validated_overrides(race, ai_race, youtube_transcript="", news_intel=news_text)
+    r1_after = {a["key"]: a for a in next(r for r in race["scored_runners"] if r["runner_number"] == 1)["audit_23pt"]}
+    r2_after = {a["key"]: a for a in next(r for r in race["scored_runners"] if r["runner_number"] == 2)["audit_23pt"]}
+    # Runner 1 (grounded in pre-race RSS) gets gap-filled cleanly
+    assert r1_after["recent_trials"]["has_data"] is True and r1_after["recent_trials"]["score"] > 6.0
+    assert r1_after["gear_changes"]["has_data"] is True and r1_after["gear_changes"]["score"] > 6.0
+    assert r1_after["injury_history"]["has_data"] is True
+    assert r1_after["turf_press_intel"]["score"] > 7.0
+    # Runner 2 (NOT mentioned in RSS) stays strictly locked at neutral 5.0!
+    assert r2_after["turf_press_intel"]["score"] == NEUTRAL_SCORE
+    assert r2_after["recent_trials"]["score"] == NEUTRAL_SCORE and r2_after["recent_trials"]["has_data"] is False
+
+    # 4) Country Feature prize money gate & pre-jump flucs odds reconstruction (no final SP leakage)
+    assert qualifies_as_country_feature(total_prize_money=666500, max_race_prize_money=304000) is True   # Warrnambool Jericho Cup
+    assert qualifies_as_country_feature(total_prize_money=372500, max_race_prize_money=100000) is True   # Wodonga Gold Cup
+    assert qualifies_as_country_feature(total_prize_money=289000, max_race_prize_money=80000) is True    # Traralgon Cup >= $75k
+    assert qualifies_as_country_feature(total_prize_money=334000, max_race_prize_money=65000) is True    # Queanbeyan Showcase >= $300k
+    assert qualifies_as_country_feature(total_prize_money=180000, max_race_prize_money=27000) is False   # Standard bush card
+
+    hist_ev = {
+        "status": "Final",
+        "results": [{"position": 1, "runner_number": 1}],
+        "dividends": {"exacta": 14.0},
+        "runners": [
+            {"runner_number": 1, "name": "Bourne Legacy", "opening_win": 2.3, "live_win": 1.55, "flucs": [2.3, 1.65, 1.55]},
+            {"runner_number": 2, "name": "Two Fluc", "opening_win": 4.0, "live_win": 3.2, "flucs": [4.0, 3.2]},
+        ],
+    }
+    scrubbed = scrub_event_blind(hist_ev)
+    assert scrubbed["runners"][0]["opening_win"] == 2.3
+    assert scrubbed["runners"][0]["live_win"] == 1.65  # strictly pre-jump flucs[-2], NOT final SP 1.55!
+    assert scrubbed["runners"][0]["flucs"] == [2.3, 1.65]
+    assert scrubbed["runners"][1]["live_win"] == 4.0   # 2-element flucs uses opening, never final SP 3.2!

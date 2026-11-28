@@ -20,6 +20,7 @@ STRICT_TEXT_FACTORS = {
     "stewards_comments",
     "trainer_jockey_commentary",
     "youtube_transcripts",
+    "turf_press_intel",
 }
 
 WET_SIRES = {
@@ -246,8 +247,38 @@ def _resolve_race_winner(race: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]]
     return winner_meta, win_runner, field_sz
 
 
-def compute_meeting_bias(settled_races: List[Dict[str, Any]]) -> Dict[str, Any]:
-    """Infer live current-meeting track bias from earlier finalized races at the same venue."""
+def _classify_surface_regime(track_condition: Optional[str], track_condition_band: Optional[str] = None) -> str:
+    """
+    Classify track surface into 'dry' (Good 1-4 / Firm), 'wet' (Soft 5-7 / Heavy 8-10),
+    or 'synthetic', returning '' if unknown.
+    """
+    raw = f"{track_condition or ''} {track_condition_band or ''}".strip().lower()
+    if not raw:
+        return ""
+    if "synth" in raw or "poly" in raw:
+        return "synthetic"
+    if "soft" in raw or "heavy" in raw:
+        return "wet"
+    if "good" in raw or "firm" in raw or "fast" in raw or "dead" in raw:
+        return "dry"
+    m = re.search(r"\b(10|[1-9])\b", raw)
+    if m:
+        rating = int(m.group(1))
+        return "wet" if rating >= 5 else "dry"
+    return ""
+
+
+def compute_meeting_bias(
+    settled_races: List[Dict[str, Any]],
+    current_track_condition: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Infer live current-meeting track bias from earlier finalized races at the same venue.
+    Detects Dry (Good 1-4) <-> Wet (Soft 5-7 / Heavy 8-10) mid-meeting transitions and
+    resets the intraday bias sample counter at the transition boundary so pre-rain dry bias
+    never distorts wet-track races (or vice versa on drying tracks).
+    """
+    target_regime = _classify_surface_regime(current_track_condition)
     if not settled_races:
         return {
             "sample_size": 0,
@@ -258,8 +289,12 @@ def compute_meeting_bias(settled_races: List[Dict[str, Any]]) -> Dict[str, Any]:
             "neutral_wins": 0,
             "inside_wins": 0,
             "outside_wins": 0,
+            "surface_regime": target_regime or "unknown",
+            "track_transition_reset": False,
             "summary": "No earlier settled races yet today.",
         }
+
+    ordered = sorted(settled_races, key=lambda r: int(r.get("race_number") or 0))
 
     on_pace_wins = 0
     closer_wins = 0
@@ -267,11 +302,36 @@ def compute_meeting_bias(settled_races: List[Dict[str, Any]]) -> Dict[str, Any]:
     inside_wins = 0
     outside_wins = 0
     valid_races = 0
+    active_regime = ""
+    transition_reset = False
+    transition_note = ""
 
-    for race in settled_races:
+    for race in ordered:
         winner_meta, win_runner, field_sz = _resolve_race_winner(race)
         if winner_meta is None and win_runner is None:
             continue
+
+        race_regime = _classify_surface_regime(
+            race.get("track_condition"),
+            race.get("track_condition_band"),
+        )
+        # Detect mid-meeting Dry <-> Wet transition and reset counters at boundary
+        if (
+            active_regime in ("dry", "wet")
+            and race_regime in ("dry", "wet")
+            and race_regime != active_regime
+        ):
+            on_pace_wins = 0
+            closer_wins = 0
+            neutral_wins = 0
+            inside_wins = 0
+            outside_wins = 0
+            valid_races = 0
+            transition_reset = True
+            transition_note = f"Track shift ({active_regime.title()} -> {race_regime.title()}) reset at R{race.get('race_number') or '?'}; "
+        if race_regime:
+            active_regime = race_regime
+
         valid_races += 1
 
         win_bar = int((winner_meta or {}).get("barrier") or (win_runner or {}).get("barrier") or 0)
@@ -290,6 +350,30 @@ def compute_meeting_bias(settled_races: List[Dict[str, Any]]) -> Dict[str, Any]:
         else:
             neutral_wins += 1
 
+    # If the upcoming race itself crossed a Dry <-> Wet boundary relative to the latest settled race, reset sample to 0
+    if (
+        valid_races > 0
+        and active_regime in ("dry", "wet")
+        and target_regime in ("dry", "wet")
+        and target_regime != active_regime
+    ):
+        return {
+            "sample_size": 0,
+            "pace_bias": "Neutral",
+            "barrier_bias": "Neutral",
+            "on_pace_wins": 0,
+            "closer_wins": 0,
+            "neutral_wins": 0,
+            "inside_wins": 0,
+            "outside_wins": 0,
+            "surface_regime": target_regime,
+            "track_transition_reset": True,
+            "summary": (
+                f"Track surface shifted ({active_regime.title()} -> {target_regime.title()}: "
+                f"{current_track_condition}); intraday bias sample reset to neutral."
+            ),
+        }
+
     if valid_races == 0:
         return {
             "sample_size": 0,
@@ -300,6 +384,8 @@ def compute_meeting_bias(settled_races: List[Dict[str, Any]]) -> Dict[str, Any]:
             "neutral_wins": 0,
             "inside_wins": 0,
             "outside_wins": 0,
+            "surface_regime": target_regime or active_regime or "unknown",
+            "track_transition_reset": transition_reset,
             "summary": "No earlier settled races yet today.",
         }
 
@@ -318,7 +404,10 @@ def compute_meeting_bias(settled_races: List[Dict[str, Any]]) -> Dict[str, Any]:
     else:
         barrier_bias = "Neutral"
 
-    summary = f"From {n} race(s): Pace={pace_bias} ({on_pace_wins} on-pace / {closer_wins} closers), Rail/Draw={barrier_bias} ({inside_wins} inside / {outside_wins} wide)."
+    summary = (
+        f"{transition_note}From {n} race(s): Pace={pace_bias} ({on_pace_wins} on-pace / {closer_wins} closers), "
+        f"Rail/Draw={barrier_bias} ({inside_wins} inside / {outside_wins} wide)."
+    )
     return {
         "sample_size": n,
         "pace_bias": pace_bias,
@@ -328,6 +417,8 @@ def compute_meeting_bias(settled_races: List[Dict[str, Any]]) -> Dict[str, Any]:
         "neutral_wins": neutral_wins,
         "inside_wins": inside_wins,
         "outside_wins": outside_wins,
+        "surface_regime": target_regime or active_regime or "unknown",
+        "track_transition_reset": transition_reset,
         "summary": summary,
     }
 
@@ -338,8 +429,9 @@ def apply_progressive_meeting_bias(
 ) -> Dict[str, Any]:
     """
     Compute race's progressive intraday `meeting_bias` and update factor #4 (`current_meeting_bias`)
-    on every scored runner strictly from earlier finished races (`race_number < current_race_number`).
-    Race 1 (or any race with 0 earlier finished races) stays strictly neutral 5.0 / has_data=False.
+    on every scored runner strictly from earlier finished races (`race_number < current_race_number`),
+    resetting across Dry <-> Wet mid-meeting transitions.
+    Race 1 (or any race with 0 earlier finished races in the current surface regime) stays strictly neutral 5.0 / has_data=False.
     Does NOT alter pre-race win_selection / pricing / bets (display & factor attribution only).
     """
     curr_num = int(race.get("race_number") or 0)
@@ -357,7 +449,8 @@ def apply_progressive_meeting_bias(
             )
         )
     ]
-    bias = compute_meeting_bias(strictly_earlier)
+    curr_cond = race.get("track_condition") or race.get("track_condition_band")
+    bias = compute_meeting_bias(strictly_earlier, current_track_condition=curr_cond)
     race["meeting_bias"] = bias
 
     scored_runners = race.get("scored_runners") or []
@@ -374,7 +467,11 @@ def apply_progressive_meeting_bias(
         if bias["sample_size"] == 0:
             mb_score = NEUTRAL_SCORE
             mb_has_data = False
-            mb_reason = "No earlier settled races at this meeting yet."
+            mb_reason = (
+                bias["summary"]
+                if bias.get("track_transition_reset")
+                else "No earlier settled races at this meeting yet."
+            )
         else:
             sc = 5.0
             if bias["pace_bias"] == "On-Pace":
@@ -745,10 +842,11 @@ def score_race_23pt(
     meeting_bias: Optional[Dict[str, Any]] = None,
     youtube_transcript: str = "",
     weights_cfg: Optional[Dict[str, Any]] = None,
+    news_intel: str = "",
 ) -> List[Dict[str, Any]]:
     """
-    Score every non-scratched runner across all 23 factors deterministically.
-    Missing text fields (stewards, trials, injury/vet, commentary, YouTube) strictly get 5.0 / 'No data available'.
+    Score every non-scratched runner across all 25 factors deterministically.
+    Missing text fields (stewards, trials, injury/vet, commentary, YouTube, turf press) strictly get 5.0 / 'No data available'.
     """
     weights_cfg = weights_cfg or load_factor_weights()
     factors_meta = weights_cfg["factors"]
@@ -1277,6 +1375,22 @@ def score_race_23pt(
         else:
             audit["youtube_transcripts"] = {"score": NEUTRAL_SCORE, "has_data": False, "reason": NO_DATA_LABEL}
 
+        # 25. Reputable Turf Press & Trackwork Intel (Allowlisted AU RSS feeds; STRICT pre-race cutoff & neutral fallback)
+        if news_intel and r.get("name") and r["name"].lower() in news_intel.lower():
+            audit["turf_press_intel"] = {
+                "score": 6.3,
+                "has_data": True,
+                "reason": "Mentioned in pre-race allowlisted AU turf press RSS (ready for Gemini intel synthesis).",
+            }
+        elif news_intel:
+            audit["turf_press_intel"] = {
+                "score": NEUTRAL_SCORE,
+                "has_data": True,
+                "reason": "Allowlisted AU turf press RSS checked for meeting; runner not singled out (neutral).",
+            }
+        else:
+            audit["turf_press_intel"] = {"score": NEUTRAL_SCORE, "has_data": False, "reason": NO_DATA_LABEL}
+
         # 21. Live Market Firming / Drifting %
         if fluc["opening_win"] > 1.0 and fluc["live_win"] > 1.0:
             # Map relative market move into score: +20% firmer -> ~8.0, -20% drifter -> ~3.0
@@ -1361,5 +1475,6 @@ def score_race_23pt(
     return scored_runners
 
 
-# Alias for the expanded 24-Point Rating Engine
+# Aliases for the expanded 24-Point / 25-Point Rating Engine
 score_race_24pt = score_race_23pt
+score_race_25pt = score_race_23pt

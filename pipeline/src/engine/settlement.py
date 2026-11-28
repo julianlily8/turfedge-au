@@ -4,10 +4,10 @@ from typing import Any, Dict, List, Optional
 
 from pipeline.src.engine.pricing import (
     MIN_SRM_FIELD_SIZE,
-    MIN_SRM_ODDS,
     MIN_SRM_TOP4_FIELD_SIZE,
-    SRM_CORRELATION_HAIRCUT,
     UNIT_STAKE,
+    get_srm_haircut,
+    get_srm_min_odds,
 )
 from pipeline.src.sources.betfair_bsp import normalize_horse_name
 
@@ -114,7 +114,7 @@ def settle_race(
         if win_sel.get("is_value_overlay"):
             overlay_bet = dict(win_bet, category="win_overlay")
 
-    # Same Race Multi settlement (Sportsbet field-size gates -> $1.80 min odds gate -> 0.75x haircut & voiding)
+    # Same Race Multi settlement (Sportsbet field-size gates -> tiered min odds gate -> progressive haircuts & voiding)
     active_runners_count = sum(
         1
         for r in (race.get("scored_runners") or [])
@@ -124,14 +124,15 @@ def settle_race(
     for combo in race.get("srm_combos") or []:
         leg_count = int(combo.get("leg_count") or len(combo.get("legs") or []))
         raw_harville = float(combo.get("raw_harville_odds") or combo.get("estimated_odds") or 1.0)
-        haircut = float(combo.get("haircut_factor") or SRM_CORRELATION_HAIRCUT)
+        haircut = float(combo.get("haircut_factor") or get_srm_haircut(leg_count))
+        min_odds_gate = float(combo.get("min_odds_gate") or get_srm_min_odds(leg_count))
         est_odds = round(float(combo.get("estimated_odds") or max(1.25, raw_harville * haircut)), 2)
 
-        # Never stake or count skipped SRMs (field size < 5, 5-runner Top 4 cap, or < $1.80 est odds)
+        # Never stake or count skipped SRMs (field size < 5, 5-runner Top 4 cap, or < tiered min odds)
         field_gated = (active_runners_count > 0 and active_runners_count < MIN_SRM_FIELD_SIZE) or (
             active_runners_count > 0 and active_runners_count < MIN_SRM_TOP4_FIELD_SIZE and leg_count >= 3
         )
-        if combo.get("skipped") or float(combo.get("unit_stake", UNIT_STAKE)) <= 0.0 or field_gated or est_odds < MIN_SRM_ODDS:
+        if combo.get("skipped") or float(combo.get("unit_stake", UNIT_STAKE)) <= 0.0 or field_gated or est_odds < min_odds_gate:
             continue
 
         legs = combo.get("legs") or []

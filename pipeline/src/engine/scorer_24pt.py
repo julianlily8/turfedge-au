@@ -1,4 +1,4 @@
-"""24-Point Australian Thoroughbred Rating Engine (re-exports scorer_23pt for clean 24pt imports)."""
+"""25-Point Australian Thoroughbred Rating Engine (re-exports scorer_23pt for clean 24pt/25pt imports)."""
 
 from pipeline.src.engine.scorer_23pt import (  # noqa: F401
     BAYESIAN_PR_PRIOR,
@@ -8,6 +8,7 @@ from pipeline.src.engine.scorer_23pt import (  # noqa: F401
     NO_DATA_LABEL,
     PICNIC_PRIZE_THRESHOLD,
     STRICT_TEXT_FACTORS,
+    _classify_surface_regime,
     apply_progressive_meeting_bias,
     attach_enrichment_to_runners,
     bayesian_strike_rate,
@@ -18,4 +19,5 @@ from pipeline.src.engine.scorer_23pt import (  # noqa: F401
     load_factor_weights,
     score_race_23pt,
     score_race_24pt,
+    score_race_25pt,
 )

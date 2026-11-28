@@ -13,6 +13,127 @@ logger = logging.getLogger(__name__)
 LADBROKES_BASE = "https://api.ladbrokes.com.au/affiliates/v1/racing"
 TRACKS_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "au_tracks.json"
 
+COUNTRY_FEATURE_MIN_TOTAL_PRIZE = 300000.0
+COUNTRY_FEATURE_MIN_MAX_RACE_PRIZE = 75000.0
+
+_FEATURE_RACE_KEYWORDS = (
+    "cup", "jericho", "showcase", "classic", "guineas", "stakes", "trophy",
+    "championship", "feature", "gold", "magic", "kosciuszko", "big dance",
+    "little dance", "super", "sprint", "bowl", "plate",
+)
+
+# Accurate coordinates & track geometry for common AU Country Feature venues
+# (Still strictly gated by >= $300k total OR >= $75k max race prize money!)
+COUNTRY_TRACK_META: Dict[str, Dict[str, Any]] = {
+    "warrnambool": {
+        "name": "Warrnambool", "state": "VIC", "lat": -38.3747, "lon": 142.4958, "bom_geohash": "r1n8z9",
+        "turning": "Anti-clockwise", "home_straight_m": 305, "home_straight_bearing": 270,
+        "historical_bias": "Undulating coastal circuit (Jericho Cup / May Carnival); stamina & on-pace versatility rewarded.",
+    },
+    "wodonga": {
+        "name": "Wodonga", "state": "VIC", "lat": -36.1297, "lon": 146.8856, "bom_geohash": "r38x2b",
+        "turning": "Anti-clockwise", "home_straight_m": 350, "home_straight_bearing": 180,
+        "historical_bias": "Fair country circuit (Wodonga Gold Cup); handy sitters perform well.",
+    },
+    "traralgon": {
+        "name": "Traralgon", "state": "VIC", "lat": -38.1836, "lon": 146.5356, "bom_geohash": "r1w9gq",
+        "turning": "Anti-clockwise", "home_straight_m": 320, "home_straight_bearing": 260,
+        "historical_bias": "Tighter Gippsland circuit favouring forward-settling profiles.",
+    },
+    "queanbeyan": {
+        "name": "Queanbeyan", "state": "NSW", "lat": -35.3494, "lon": 149.2406, "bom_geohash": "r3dpg5",
+        "turning": "Clockwise", "home_straight_m": 326, "home_straight_bearing": 170,
+        "historical_bias": "Tight turning track with short straight; favours leaders and inside draws.",
+    },
+    "albury": {
+        "name": "Albury", "state": "NSW", "lat": -36.0653, "lon": 146.9258, "bom_geohash": "r38x9k",
+        "turning": "Clockwise", "home_straight_m": 400, "home_straight_bearing": 190,
+        "historical_bias": "Roomy country track with generous 400m straight.",
+    },
+    "wagga": {
+        "name": "Wagga", "state": "NSW", "lat": -35.1264, "lon": 147.3769, "bom_geohash": "r3c1k2",
+        "turning": "Clockwise", "home_straight_m": 420, "home_straight_bearing": 200,
+        "historical_bias": "Long 420m straight gives swoopers every chance.",
+    },
+    "scone": {
+        "name": "Scone", "state": "NSW", "lat": -32.0497, "lon": 150.8617, "bom_geohash": "r674k2",
+        "turning": "Clockwise", "home_straight_m": 420, "home_straight_bearing": 180,
+        "historical_bias": "Spacious country showcase track with fair 420m straight.",
+    },
+    "grafton": {
+        "name": "Grafton", "state": "NSW", "lat": -29.6969, "lon": 152.9428, "bom_geohash": "r6v8h1",
+        "turning": "Clockwise", "home_straight_m": 400, "home_straight_bearing": 170,
+        "historical_bias": "Big roomy Northern Rivers track with 400m home straight.",
+    },
+    "coffs-harbour": {
+        "name": "Coffs Harbour", "state": "NSW", "lat": -30.3125, "lon": 153.1128, "bom_geohash": "r6u4r5",
+        "turning": "Clockwise", "home_straight_m": 400, "home_straight_bearing": 190,
+        "historical_bias": "Fair coastal circuit; handles wet tracks well.",
+    },
+    "tamworth": {
+        "name": "Tamworth", "state": "NSW", "lat": -31.0894, "lon": 150.9036, "bom_geohash": "r6d2m4",
+        "turning": "Clockwise", "home_straight_m": 400, "home_straight_bearing": 180,
+        "historical_bias": "Fair sweeping country showcase track.",
+    },
+    "dubbo": {
+        "name": "Dubbo", "state": "NSW", "lat": -32.2533, "lon": 148.6256, "bom_geohash": "r62y4m",
+        "turning": "Clockwise", "home_straight_m": 394, "home_straight_bearing": 180,
+        "historical_bias": "Fair regional track with 394m straight.",
+    },
+    "mudgee": {
+        "name": "Mudgee", "state": "NSW", "lat": -32.5875, "lon": 149.5786, "bom_geohash": "r63n2p",
+        "turning": "Clockwise", "home_straight_m": 350, "home_straight_bearing": 175,
+        "historical_bias": "Well-cambered country circuit favouring handy runners.",
+    },
+    "echuca": {
+        "name": "Echuca", "state": "VIC", "lat": -36.1436, "lon": 144.7564, "bom_geohash": "r1y0u3",
+        "turning": "Anti-clockwise", "home_straight_m": 353, "home_straight_bearing": 180,
+        "historical_bias": "Fair regional turf track.",
+    },
+    "wangaratta": {
+        "name": "Wangaratta", "state": "VIC", "lat": -36.3642, "lon": 146.3069, "bom_geohash": "r38k4p",
+        "turning": "Anti-clockwise", "home_straight_m": 380, "home_straight_bearing": 190,
+        "historical_bias": "Roomy country circuit with genuine straight.",
+    },
+    "rockhampton": {
+        "name": "Rockhampton", "state": "QLD", "lat": -23.3822, "lon": 150.5269, "bom_geohash": "r7s14m",
+        "turning": "Clockwise", "home_straight_m": 400, "home_straight_bearing": 180,
+        "historical_bias": "Wide, long-straight Central QLD feature track.",
+    },
+    "townsville": {
+        "name": "Townsville", "state": "QLD", "lat": -19.2994, "lon": 146.7989, "bom_geohash": "rkj45e",
+        "turning": "Clockwise", "home_straight_m": 400, "home_straight_bearing": 170,
+        "historical_bias": "Spacious Cluden Park circuit with fair 400m straight.",
+    },
+    "kalgoorlie": {
+        "name": "Kalgoorlie", "state": "WA", "lat": -30.7689, "lon": 121.4814, "bom_geohash": "qdfx4m",
+        "turning": "Anti-clockwise", "home_straight_m": 360, "home_straight_bearing": 180,
+        "historical_bias": "Goldfields Cup circuit; fair straight.",
+    },
+    "devonport": {
+        "name": "Devonport", "state": "TAS", "lat": -41.1869, "lon": 146.3197, "bom_geohash": "r28k9s",
+        "turning": "Anti-clockwise", "home_straight_m": 310, "home_straight_bearing": 180,
+        "historical_bias": "Tapeta synthetic track favouring on-pace runners.",
+    },
+}
+
+
+def qualifies_as_country_feature(total_prize_money: float, max_race_prize_money: float) -> bool:
+    """Return True when a non-Metro/Provincial card meets Country Feature purse thresholds."""
+    return (
+        float(total_prize_money) >= COUNTRY_FEATURE_MIN_TOTAL_PRIZE
+        or float(max_race_prize_money) >= COUNTRY_FEATURE_MIN_MAX_RACE_PRIZE
+    )
+
+
+def _extract_inline_race_prize(race_obj: Dict[str, Any]) -> float:
+    pm = race_obj.get("prize_monies")
+    if isinstance(pm, dict):
+        val = _safe_float(pm.get("total_value"), 0.0)
+        if val > 0:
+            return val
+    return _safe_float(race_obj.get("prize_money") or pm, 0.0)
+
 
 def load_au_tracks() -> Dict[str, Dict[str, Any]]:
     raw = json.loads(TRACKS_CONFIG_PATH.read_text(encoding="utf-8"))
@@ -82,9 +203,129 @@ class LadbrokesSource:
     def __init__(self, http: PoliteHttpClient) -> None:
         self.http = http
         self.tracks = load_au_tracks()
+        self._event_cache: Dict[str, Dict[str, Any]] = {}
 
-    def fetch_aus_meetings(self, date_str: str, include_country: bool = False) -> List[Dict[str, Any]]:
-        """Fetch AUS thoroughbred meetings for YYYY-MM-DD, filtered to Metro & Provincial by default."""
+    def _build_country_track_meta(self, name: str, slug: str, state: str, tier: str) -> Dict[str, Any]:
+        preset = COUNTRY_TRACK_META.get(slug)
+        if not preset:
+            norm = (name or "").strip().lower()
+            for k, v in COUNTRY_TRACK_META.items():
+                if k in slug or v["name"].lower() in norm or norm in v["name"].lower():
+                    preset = v
+                    break
+        if preset:
+            return {
+                **preset,
+                "name": preset.get("name") or name,
+                "aliases": [name, preset.get("name") or name],
+                "state": state or preset.get("state", "AUS"),
+                "tier": tier,
+            }
+        # Fallback geographic defaults by state
+        state_coords = {
+            "VIC": (-37.8136, 144.9631, "r1r0f9", "Anti-clockwise"),
+            "NSW": (-33.8688, 151.2093, "r3gx2f", "Clockwise"),
+            "QLD": (-27.4698, 153.0251, "r7hgdg", "Clockwise"),
+            "SA": (-34.9285, 138.6007, "r1f90u", "Anti-clockwise"),
+            "WA": (-31.9505, 115.8605, "qd66hv", "Anti-clockwise"),
+            "TAS": (-42.8821, 147.3272, "r22u1t", "Anti-clockwise"),
+        }
+        lat, lon, gh, turn = state_coords.get((state or "").upper(), (-33.8688, 151.2093, "r3gx2f", "Clockwise"))
+        return {
+            "name": name,
+            "aliases": [name],
+            "state": state or "AUS",
+            "tier": tier,
+            "lat": lat,
+            "lon": lon,
+            "bom_geohash": gh,
+            "turning": turn,
+            "home_straight_m": 350,
+            "home_straight_bearing": 180,
+            "historical_bias": "Australian country feature circuit.",
+        }
+
+    def _evaluate_country_feature_prize_money(self, raw_meeting: Dict[str, Any]) -> Tuple[bool, float, float]:
+        """
+        Evaluate whether a non-Metro/Provincial AUS meeting qualifies as a 'Country Feature'
+        (total_prize_money >= $300,000 OR max_race_prize_money >= $75,000).
+        Uses inline prize fields if available; otherwise smartly probes cached race events
+        (feature-named races first) and exits early when qualification is proven or unreachable.
+        """
+        raw_races = raw_meeting.get("races", []) or []
+        if not raw_races:
+            return False, 0.0, 0.0
+
+        # Fast path: inline prize_money already present on meeting races
+        inline_prizes = [_extract_inline_race_prize(rc) for rc in raw_races]
+        if any(p > 0 for p in inline_prizes):
+            tot = sum(inline_prizes)
+            mx = max(inline_prizes)
+            return qualifies_as_country_feature(tot, mx), tot, mx
+
+        # Prioritize feature-named races (Cup, Jericho, Showcase, Classic, etc.) then late/early races
+        def _probe_priority(rc: Dict[str, Any]) -> Tuple[int, int]:
+            nm = (rc.get("name") or "").lower()
+            rnum = int(rc.get("race_number") or 0)
+            is_feat = any(kw in nm for kw in _FEATURE_RACE_KEYWORDS)
+            if is_feat:
+                return (0, -rnum)
+            if rnum in (7, 8, 6):
+                return (1, -rnum)
+            if rnum == 1:
+                return (2, rnum)
+            return (3, rnum)
+
+        ordered = sorted(raw_races, key=_probe_priority)
+        n_total = len(ordered)
+        checked_prizes: List[float] = []
+
+        for idx, rc in enumerate(ordered):
+            rid = rc.get("id")
+            if not rid:
+                continue
+            try:
+                ev = self.fetch_race_event(rid, use_cache=True)
+                pm = float(ev.get("prize_money") or 0.0)
+            except Exception as exc:
+                logger.warning("Prize probe failed for %s R%s (%s): %s", raw_meeting.get("name"), rc.get("race_number"), rid, exc)
+                pm = 0.0
+
+            checked_prizes.append(pm)
+            tot_so_far = sum(checked_prizes)
+            mx_so_far = max(checked_prizes) if checked_prizes else 0.0
+
+            # Immediate qualification as soon as either threshold is satisfied
+            if qualifies_as_country_feature(tot_so_far, mx_so_far):
+                return True, tot_so_far, mx_so_far
+
+            # After probing at least 2 races (and all feature-named races), check if $300k total is still reachable
+            remaining_races = ordered[idx + 1 :]
+            has_unchecked_feature = any(
+                any(kw in (rem.get("name") or "").lower() for kw in _FEATURE_RACE_KEYWORDS)
+                for rem in remaining_races
+            )
+            if len(checked_prizes) >= 2 and not has_unchecked_feature:
+                # Conservative upper bound: assume remaining unchecked races could average at most max(mx_so_far, 35000 if mx_so_far >= 27000 else mx_so_far * 1.25)
+                est_cap_per_race = max(mx_so_far, 38000.0) if mx_so_far >= 28000.0 else max(mx_so_far * 1.25, 25000.0)
+                if tot_so_far + (len(remaining_races) * est_cap_per_race) < COUNTRY_FEATURE_MIN_TOTAL_PRIZE:
+                    return False, tot_so_far, mx_so_far
+
+        tot_final = sum(checked_prizes)
+        mx_final = max(checked_prizes) if checked_prizes else 0.0
+        return qualifies_as_country_feature(tot_final, mx_final), tot_final, mx_final
+
+    def fetch_aus_meetings(
+        self,
+        date_str: str,
+        include_country: bool = False,
+        include_country_features: bool = True,
+    ) -> List[Dict[str, Any]]:
+        """
+        Fetch AUS thoroughbred meetings for YYYY-MM-DD.
+        Includes Metro, Provincial, and (by default) Country Feature / Showcase meetings
+        where total_prize_money >= $300,000 OR max_race_prize_money >= $75,000.
+        """
         url = f"{LADBROKES_BASE}/meetings"
         params = {
             "category": "T",
@@ -100,27 +341,34 @@ class LadbrokesSource:
             if (m.get("country") or "").upper() != "AUS":
                 continue
             name = (m.get("name") or "").strip()
+            state = m.get("state") or "AUS"
+            total_prize_money = 0.0
+            max_race_prize_money = 0.0
+
             matched = match_track(name, self.tracks)
             if matched:
                 slug, track_meta = matched
                 tier = track_meta["tier"]
             else:
-                if not include_country:
-                    continue
                 slug = slugify(name)
-                track_meta = {
-                    "name": name,
-                    "state": m.get("state", "AUS"),
-                    "tier": "Country",
-                    "lat": -33.8688,
-                    "lon": 151.2093,
-                    "bom_geohash": "r3gx2f",
-                    "turning": "Clockwise",
-                    "home_straight_m": 350,
-                    "home_straight_bearing": 0,
-                    "historical_bias": "Standard Australian country circuit.",
-                }
-                tier = "Country"
+                is_feature = False
+                if include_country_features:
+                    is_feature, total_prize_money, max_race_prize_money = self._evaluate_country_feature_prize_money(m)
+                if is_feature:
+                    tier = "Country Feature"
+                    track_meta = self._build_country_track_meta(name, slug, state, tier)
+                    logger.info(
+                        "Included Country Feature meeting %s (%s): total_prize>=$%s, max_race>=$%s",
+                        name,
+                        state,
+                        f"{total_prize_money:,.0f}",
+                        f"{max_race_prize_money:,.0f}",
+                    )
+                elif include_country:
+                    tier = "Country"
+                    track_meta = self._build_country_track_meta(name, slug, state, tier)
+                else:
+                    continue
 
             races_summary = []
             for r in m.get("races", []) or []:
@@ -147,6 +395,9 @@ class LadbrokesSource:
                     "display_name": track_meta.get("name", name),
                     "state": m.get("state") or track_meta.get("state", "AUS"),
                     "tier": tier,
+                    "meeting_tier": tier,
+                    "total_prize_money": total_prize_money,
+                    "max_race_prize_money": max_race_prize_money,
                     "track_condition": m.get("track_condition") or "Good4",
                     "track_condition_band": normalize_track_condition_band(m.get("track_condition") or "Good4"),
                     "quaddie_races": [int(x) for x in (m.get("quaddie") or []) if str(x).isdigit()],
@@ -155,11 +406,13 @@ class LadbrokesSource:
                 }
             )
 
-        logger.info("Found %d AUS Metro/Provincial meetings for %s", len(filtered), date_str)
+        logger.info("Found %d AUS Metro/Provincial/Country Feature meetings for %s", len(filtered), date_str)
         return filtered
 
-    def fetch_race_event(self, race_id: str) -> Dict[str, Any]:
+    def fetch_race_event(self, race_id: str, use_cache: bool = True) -> Dict[str, Any]:
         """Fetch detailed race card, runners, odds, flucs, speedmap, past runs, results & dividends."""
+        if use_cache and race_id in self._event_cache:
+            return json.loads(json.dumps(self._event_cache[race_id]))
         url = f"{LADBROKES_BASE}/events/{race_id}"
         payload = self.http.get_json(url, params={"enc": "json"}) or {}
         data = payload.get("data") or {}
@@ -272,7 +525,7 @@ class LadbrokesSource:
 
         parsed_dividends = self._parse_dividends(dividends_raw)
 
-        return {
+        result_payload = {
             "race_id": race_id,
             "meeting_id": race.get("meeting_id") or "",
             "meeting_name": race.get("meeting_name") or race.get("display_meeting_name") or "",
@@ -300,6 +553,9 @@ class LadbrokesSource:
             "results": parsed_results,
             "dividends": parsed_dividends,
         }
+        if use_cache:
+            self._event_cache[race_id] = json.loads(json.dumps(result_payload))
+        return result_payload
 
     @staticmethod
     def _extract_stewards_from_past_runs(past_perfs: List[Dict[str, Any]]) -> List[str]:

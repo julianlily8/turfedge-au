@@ -56,7 +56,7 @@ export function TabUpcoming({
   races,
   onManualRaceAdded,
 }: Props) {
-  const [tierFilter, setTierFilter] = useState<'All' | 'Metro' | 'Provincial'>('All');
+  const [tierFilter, setTierFilter] = useState<'All' | 'Metro' | 'Provincial' | 'Country Feature'>('All');
   const [selectedMeetingSlug, setSelectedMeetingSlug] = useState<string>('');
   const [selectedRaceId, setSelectedRaceId] = useState<string>('');
   const [expandedRunner, setExpandedRunner] = useState<number | null>(null);
@@ -105,6 +105,7 @@ export function TabUpcoming({
       All: allMeetingsForDate.length,
       Metro: allMeetingsForDate.filter((m) => m.tier === 'Metro').length,
       Provincial: allMeetingsForDate.filter((m) => m.tier === 'Provincial').length,
+      'Country Feature': allMeetingsForDate.filter((m) => m.tier === 'Country Feature').length,
     }),
     [allMeetingsForDate]
   );
@@ -152,13 +153,13 @@ export function TabUpcoming({
             </select>
           </div>
 
-          <div className="inline-flex rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
-            {(['All', 'Metro', 'Provincial'] as const).map((t) => (
+          <div className="inline-flex flex-wrap rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-xs">
+            {(['All', 'Metro', 'Provincial', 'Country Feature'] as const).map((t) => (
               <button
                 key={t}
                 type="button"
                 onClick={() => setTierFilter(t)}
-                className={`rounded-md px-3 py-1 font-medium transition ${
+                className={`rounded-md px-2.5 py-1 font-medium transition ${
                   tierFilter === t ? 'bg-emerald-500 text-slate-950' : 'text-slate-400 hover:text-slate-200'
                 }`}
               >
@@ -310,35 +311,65 @@ export function TabUpcoming({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
-                    <span className="rounded-md bg-emerald-500/20 px-2 py-0.5 text-xs font-bold text-emerald-300">
+                    <span
+                      className={`rounded-md px-2 py-0.5 text-xs font-bold ${
+                        activeRace.tier === 'Country Feature'
+                          ? 'bg-amber-500/20 text-amber-300 ring-1 ring-amber-500/35'
+                          : 'bg-emerald-500/20 text-emerald-300'
+                      }`}
+                    >
                       {activeRace.tier.toUpperCase()}
                     </span>
                     <span className="text-xs font-semibold text-slate-400">
                       {activeRace.meeting_name} ({activeRace.state}) · Race {activeRace.race_number}
                     </span>
                     {(() => {
+                      const runners = activeRace.scored_runners || [];
                       const hasNswFreefieldsIntel =
                         (activeRace.state || '').toUpperCase() === 'NSW' &&
-                        (activeRace.scored_runners || []).some((sr) =>
+                        runners.some((sr) =>
                           (sr.audit_23pt || []).some(
                             (a) =>
                               (a.key === 'recent_trials' || a.key === 'stewards_comments') &&
                               a.has_data
                           )
                         );
-                      return hasNswFreefieldsIntel ? (
-                        <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
-                          NSW · Trials &amp; Stewards Live
-                        </span>
-                      ) : (
-                        <span className="rounded-full border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[10px] font-medium text-slate-400">
-                          {activeRace.state || 'AUS'} · Core Form (No Trials/Stewards)
-                        </span>
+                      let liveSum = 0;
+                      let sampleCount = 0;
+                      runners.forEach((sr) => {
+                        const aud = sr.audit_23pt || [];
+                        if (aud.length > 0) {
+                          liveSum += aud.filter((a) => a.has_data).length;
+                          sampleCount += 1;
+                        }
+                      });
+                      const avgLive = sampleCount > 0 ? liveSum / sampleCount : 0;
+                      const roundedLive = Math.round(avgLive);
+                      return (
+                        <>
+                          {hasNswFreefieldsIntel ? (
+                            <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-300">
+                              NSW · Trials &amp; Stewards Live
+                            </span>
+                          ) : (
+                            <span className="rounded-full border border-slate-700 bg-slate-800/80 px-2 py-0.5 text-[10px] font-medium text-slate-400">
+                              {activeRace.state || 'AUS'} · Core Form (No Trials/Stewards)
+                            </span>
+                          )}
+                          {sampleCount > 0 && (
+                            <span
+                              title={`Average ${avgLive.toFixed(1)} / 25 factors live across ${sampleCount} active runners`}
+                              className="rounded-full border border-emerald-500/30 bg-emerald-950/50 px-2 py-0.5 text-[10px] font-bold text-emerald-300 tabular-nums"
+                            >
+                              {roundedLive}/25 Live
+                            </span>
+                          )}
+                        </>
                       );
                     })()}
                     {activeRace.pre_jump_analyzed || activeRace.baseline_analyzed ? (
                       <span className="inline-flex items-center gap-1 rounded-full bg-sky-500/15 px-2 py-0.5 text-[10px] font-semibold text-sky-300">
-                        24-PT AUDITED
+                        25-PT AUDITED
                       </span>
                     ) : ['final', 'closed', 'paying'].includes((activeRace.status || '').toLowerCase()) && !activeRace.settled ? (
                       <span
@@ -457,7 +488,7 @@ export function TabUpcoming({
                 <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
                   <FlucBadge direction={winSel.market_fluc.direction} pct={winSel.market_fluc.fluc_pct} />
                   <span className="text-xs text-slate-400 tabular-nums">
-                    24-Pt Score: <strong className="text-slate-100">{winSel.composite_score.toFixed(1)}</strong>/100
+                    25-Pt Score: <strong className="text-slate-100">{winSel.composite_score.toFixed(1)}</strong>/100
                   </span>
                 </div>
 
@@ -473,12 +504,13 @@ export function TabUpcoming({
               <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
                 <div className="mb-2.5 flex items-center justify-between">
                   <h3 className="flex items-center gap-1.5 text-sm font-bold text-white">
-                    <Layers className="h-4 w-4 text-sky-400" /> Same Race Multi (0.75x Haircut)
+                    <Layers className="h-4 w-4 text-sky-400" /> Same Race Multi (0.75x–0.62x)
                   </h3>
                   <span className="text-[10px] text-slate-400">$10 Unit Stake</span>
                 </div>
                 <div className="space-y-2.5">
                   {(activeRace.srm_combos || []).map((srm) => {
+                    const haircutLbl = `${(srm.haircut_factor ?? 0.75).toFixed(2)}x`;
                     if (srm.skipped) {
                       const badge =
                         srm.skip_badge ||
@@ -493,13 +525,15 @@ export function TabUpcoming({
                           className="rounded-xl border border-slate-800/80 bg-slate-950/40 p-2.5 opacity-75"
                         >
                           <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-slate-400">{srm.label}</span>
+                            <span className="text-xs font-semibold text-slate-400">
+                              {srm.label} <span className="text-[10px] text-slate-500">({haircutLbl})</span>
+                            </span>
                             <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300 ring-1 ring-amber-500/30">
                               {badge}
                             </span>
                           </div>
                           <p className="mt-1 text-[11px] text-slate-500">
-                            {srm.skip_reason || `Skipped: Est. odds $${srm.estimated_odds.toFixed(2)} < $1.80 min (low payout)`}
+                            {srm.skip_reason || `Skipped: Est. odds $${srm.estimated_odds.toFixed(2)} below minimum gate`}
                           </p>
                           <ul className="mt-1.5 space-y-0.5 text-[11px] text-slate-500">
                             {srm.legs.map((leg, i) => (
@@ -517,7 +551,9 @@ export function TabUpcoming({
                     return (
                       <div key={srm.leg_count} className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
                         <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-sky-300">{srm.label}</span>
+                          <span className="text-xs font-bold text-sky-300">
+                            {srm.label} <span className="text-[10px] font-normal text-slate-400">({haircutLbl})</span>
+                          </span>
                           <span className="text-xs font-bold text-emerald-300 tabular-nums">
                             Est. ${srm.estimated_odds.toFixed(2)}{' '}
                             <span className="text-[10px] font-normal text-slate-500">
@@ -581,7 +617,7 @@ export function TabUpcoming({
                           </div>
                           <span className="text-[11px] text-slate-400 tabular-nums">
                             {ex.combinations} combos · {ex.flexi_pct.toFixed(1)}% flexi
-                            {ex.est_anchor_return ? ` · Est ~$${ex.est_anchor_return.toFixed(0)}` : ''}
+                            {ex.est_anchor_div ? ` · Est $1 div ~$${ex.est_anchor_div.toFixed(0)}` : ''}
                           </span>
                         </div>
                         <div className="mt-0.5 font-mono text-xs font-semibold text-slate-100">{ex.display}</div>
@@ -609,15 +645,15 @@ export function TabUpcoming({
             </div>
           </div>
 
-          {/* Ranked Top 10 & Full Field with Expandable 24-Point Audit */}
+          {/* Ranked Top 10 & Full Field with Expandable 25-Point Audit */}
           <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/70">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
               <div>
                 <h3 className="text-sm font-bold text-white">
-                  Ranked Top 10 &amp; Full Field — Same Race Multi Probabilities &amp; 24-Point Audit
+                  Ranked Top 10 &amp; Full Field — Same Race Multi Probabilities &amp; 25-Point Audit
                 </h3>
                 <p className="text-xs text-slate-400">
-                  Click any runner row to inspect all 24 weighted factors (missing text fields are locked at neutral 5.0).
+                  Click any runner row to inspect all 25 weighted factors (missing text fields are locked at neutral 5.0).
                 </p>
               </div>
               <span className="text-xs text-slate-400">{activeRace.scored_runners.length} Active Runners</span>
@@ -630,7 +666,7 @@ export function TabUpcoming({
                     <th className="px-3 py-2.5">Rank</th>
                     <th className="px-3 py-2.5">Runner</th>
                     <th className="px-3 py-2.5">Jockey / Wt</th>
-                    <th className="px-3 py-2.5 text-right">24-Pt</th>
+                    <th className="px-3 py-2.5 text-right">25-Pt</th>
                     <th className="px-3 py-2.5 text-right">Rated</th>
                     <th className="px-3 py-2.5 text-right">Open → Live</th>
                     <th className="px-3 py-2.5">Fluc / Overlay</th>

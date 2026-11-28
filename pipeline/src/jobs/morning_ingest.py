@@ -3,7 +3,8 @@ from __future__ import annotations
 import argparse
 import logging
 import os
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
+from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
 from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
@@ -11,7 +12,9 @@ from pipeline.src.engine.pricing import build_meeting_quaddie, price_and_generat
 from pipeline.src.engine.scorer_23pt import attach_enrichment_to_runners, compute_meeting_bias, score_race_23pt
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
+from pipeline.src.jobs.pre_jump_analyze import parse_utc_timestamp
 from pipeline.src.sources.ladbrokes import LadbrokesSource
+from pipeline.src.sources.news_rss import NewsRssSource
 from pipeline.src.sources.nsw_freefields import NswFreeFieldsSource, parse_ladbrokes_blog_notes
 from pipeline.src.sources.weather import WeatherSource
 from pipeline.src.sources.youtube import load_configured_youtube_urls
@@ -21,14 +24,56 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logger = logging.getLogger("morning_ingest")
 
 SYDNEY_TZ = ZoneInfo("Australia/Sydney")
+EVENING_REFRESH_CRON = "30 5 * * *"
 
 
 def should_run_morning_window(force: bool = False) -> bool:
-    """Allow both primary (8:27 AM AEDT) and backup (9:17 AM AEDT / 8:17 AM AEST) morning cron runs."""
+    """Allow morning (08:xx-09:xx) AND pre-evening refresh (15:xx-17:xx Sydney) cron runs."""
     if force:
         return True
+    if os.environ.get("EVENT_SCHEDULE", "").strip() == EVENING_REFRESH_CRON:
+        return True
     now_syd = datetime.now(SYDNEY_TZ)
-    return now_syd.hour in (8, 9)
+    return now_syd.hour in (8, 9, 15, 16, 17)
+
+
+def is_evening_refresh_run(force: bool = False) -> bool:
+    """Return True when triggered as the 4:30 PM AEDT pre-evening refresh (night meeting protection)."""
+    if os.environ.get("EVENT_SCHEDULE", "").strip() == EVENING_REFRESH_CRON:
+        return True
+    if not force:
+        now_syd = datetime.now(SYDNEY_TZ)
+        if now_syd.hour in (15, 16, 17):
+            return True
+    return False
+
+
+def _is_race_already_started(r_summary: Dict[str, Any], existing: Optional[Dict[str, Any]], now_utc: datetime) -> bool:
+    """Return True if a race is closed/finished/settled or within 2 minutes of jump."""
+    for src in (r_summary, existing or {}):
+        st = (src.get("status") or "").strip().lower()
+        if st in ("final", "closed", "paying", "settled", "abandoned", "interim"):
+            return True
+    if existing and existing.get("settled"):
+        return True
+    start_str = (existing or {}).get("advertised_start") or r_summary.get("start_time") or ""
+    dt = parse_utc_timestamp(start_str)
+    if dt is not None and now_utc >= (dt - timedelta(minutes=2)):
+        return True
+    return False
+
+
+def _compute_meeting_rss_cutoff(races_list: List[Dict[str, Any]], now_utc: datetime) -> datetime:
+    """Use min(now_utc, earliest_jump_utc - 15m) so pre-race RSS never admits post-jump articles."""
+    jump_times = []
+    for r in races_list:
+        dt = parse_utc_timestamp(r.get("advertised_start") or r.get("start_time") or "")
+        if dt is not None:
+            jump_times.append(dt)
+    if not jump_times:
+        return now_utc
+    earliest = min(jump_times) - timedelta(minutes=15)
+    return min(now_utc, earliest)
 
 
 def _already_ingested_and_analyzed(store: FirestoreStore, date_str: str, require_gemini: bool) -> bool:
@@ -55,37 +100,50 @@ def _already_ingested_and_analyzed(store: FirestoreStore, date_str: str, require
     return True
 
 
-def run_morning_ingest(date_str: str, dry_run: bool = False, max_meetings: int = 0, force: bool = False) -> None:
+def run_morning_ingest(
+    date_str: str,
+    dry_run: bool = False,
+    max_meetings: int = 0,
+    force: bool = False,
+    evening_refresh: bool = False,
+) -> None:
     store = FirestoreStore(dry_run=dry_run)
     gemini = GeminiBatchAnalyzer()
 
-    if not force and not dry_run and _already_ingested_and_analyzed(store, date_str, require_gemini=gemini.is_configured):
+    if not force and not evening_refresh and not dry_run and _already_ingested_and_analyzed(store, date_str, require_gemini=gemini.is_configured):
         return
 
     http = PoliteHttpClient(min_delay_seconds=3.0)
     ladbrokes = LadbrokesSource(http)
     weather_src = WeatherSource(http)
     yt_discovery = YouTubeFeedDiscovery(http)
+    news_rss = NewsRssSource(http)
     nsw_ff = NswFreeFieldsSource(http)
     yt_fs_config = store.get_doc("config", "youtube_previews")
 
-    meetings = ladbrokes.fetch_aus_meetings(date_str, include_country=False)
+    meetings = ladbrokes.fetch_aus_meetings(date_str, include_country=False, include_country_features=True)
     if max_meetings > 0:
         meetings = meetings[:max_meetings]
 
     if not meetings:
-        logger.info("No Metro/Provincial AUS thoroughbred meetings found for %s.", date_str)
+        logger.info("No Metro/Provincial/Country Feature AUS thoroughbred meetings found for %s.", date_str)
         return
+
+    now_utc = datetime.now(timezone.utc)
+    if evening_refresh:
+        logger.info("Running 4:30 PM AEDT pre-evening refresh for %s (skipping already-started races).", date_str)
 
     # Fetch zero-key daily enrichments once for the whole day:
     # 1) Public YouTube racing channel XML feeds (8 AU channels)
-    # 2) Racing NSW FreeFields Barrier Trials from past 21 days (strictly < date_str)
-    # 3) Ladbrokes daily racing tips blog article matching date_str
-    recent_yt_videos = yt_discovery.fetch_recent_channel_videos()
+    # 2) Allowlisted Australian racing news RSS feeds (strictly < now_utc)
+    # 3) Racing NSW FreeFields Barrier Trials from past 21 days (strictly < date_str)
+    # 4) Ladbrokes daily racing tips blog article matching date_str
+    recent_yt_videos = yt_discovery.fetch_recent_channel_videos(upper_bound_utc=now_utc)
+    daily_news_articles = news_rss.fetch_daily_articles(cutoff_utc=now_utc, lookback_hours=72.0)
     nsw_trials_by_horse = nsw_ff.fetch_recent_trials(date_str, lookback_days=21, max_trial_meetings=6)
     ladbrokes_blog_html = nsw_ff.fetch_ladbrokes_daily_blog_html(date_str)
 
-    now_iso = datetime.now(timezone.utc).isoformat()
+    now_iso = now_utc.isoformat()
     for meeting in meetings:
         slug = meeting["meeting_slug"]
         meeting_doc_id = f"{date_str}_{slug}"
@@ -100,6 +158,7 @@ def run_morning_ingest(date_str: str, dry_run: bool = False, max_meetings: int =
         existing_map = {}
         summary_map = {}
         rail_position = "True"
+        latest_track_condition = meeting.get("track_condition") or "Good4"
 
         for r_summary in meeting["races"]:
             race_id = r_summary["race_id"]
@@ -108,7 +167,14 @@ def run_morning_ingest(date_str: str, dry_run: bool = False, max_meetings: int =
             existing = store.get_doc("races", race_id)
             existing_map[race_id] = existing
             summary_map[race_id] = r_summary
-            if existing and existing.get("baseline_analyzed") and not force:
+
+            # During pre-evening refresh, strictly skip races that already started/jumped/settled
+            if evening_refresh and _is_race_already_started(r_summary, existing, now_utc):
+                if existing:
+                    preserved_races.append(existing)
+                continue
+
+            if existing and existing.get("baseline_analyzed") and not force and not evening_refresh:
                 logger.info(
                     "Skipping already baseline-analyzed race %s R%s (force=False).",
                     meeting["display_name"],
@@ -118,12 +184,18 @@ def run_morning_ingest(date_str: str, dry_run: bool = False, max_meetings: int =
                 continue
 
             try:
-                ev = ladbrokes.fetch_race_event(race_id)
+                ev = ladbrokes.fetch_race_event(race_id, use_cache=not evening_refresh)
             except Exception as exc:
                 logger.error("Failed fetching race %s: %s", race_id, exc)
                 continue
 
+            if evening_refresh and (ev.get("status") or "").lower() in ("final", "closed", "paying", "settled", "abandoned"):
+                if existing:
+                    preserved_races.append(existing)
+                continue
+
             rail_position = ev.get("rail_position") or rail_position
+            latest_track_condition = ev.get("track_condition") or latest_track_condition
             ev["date"] = date_str
             ev["meeting_slug"] = slug
             ev["meeting_name"] = meeting["display_name"]
@@ -147,8 +219,16 @@ def run_morning_ingest(date_str: str, dry_run: bool = False, max_meetings: int =
 
             fetched_events.append(ev)
 
+        if not fetched_events and preserved_races:
+            logger.info(
+                "No upcoming unstarted races requiring refresh for %s (%d preserved); leaving untouched.",
+                meeting["display_name"],
+                len(preserved_races),
+            )
+            continue
+
         # Enrich runners with Racing NSW Pre-Stewards/Vet comments, 21d Barrier Trials,
-        # Ladbrokes Daily Tips blog snippets, and expanded YouTube preview transcripts
+        # Ladbrokes Daily Tips blog snippets, YouTube preview transcripts, and allowlisted Turf Press RSS
         all_runner_names = [
             r.get("name") or ""
             for ev in fetched_events
@@ -170,6 +250,15 @@ def run_morning_ingest(date_str: str, dry_run: bool = False, max_meetings: int =
             extra_urls=manual_yt_urls,
             runner_names=all_runner_names,
         )
+        rss_cutoff = _compute_meeting_rss_cutoff(fetched_events, now_utc)
+        news_urls, news_intel = news_rss.fetch_meeting_news(
+            daily_articles=daily_news_articles,
+            meeting_name=meeting["display_name"],
+            aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["name"]],
+            runner_names=all_runner_names,
+            cutoff_utc=rss_cutoff,
+            lookback_hours=72.0,
+        )
 
         for ev in fetched_events:
             attach_enrichment_to_runners(
@@ -185,9 +274,10 @@ def run_morning_ingest(date_str: str, dry_run: bool = False, max_meetings: int =
                 weather,
                 meeting_bias=meeting_bias,
                 youtube_transcript=yt_transcript,
+                news_intel=news_intel,
             )
 
-        # Run Gemini meeting-level batch at 8:27 AM so EVERY race on the card gets full
+        # Run Gemini meeting-level batch at 8:27 AM (or 4:30 PM pre-evening refresh) so EVERY race on the card gets full
         # Gemini ratings, #1 Win, SRM, Exotic, and Quaddie picks immediately (immune to cron jitter!).
         if fetched_events:
             ai_meta = gemini.analyze_meeting_batch(
@@ -196,8 +286,9 @@ def run_morning_ingest(date_str: str, dry_run: bool = False, max_meetings: int =
                 meeting_bias=meeting_bias,
                 races=fetched_events,
                 youtube_transcript=yt_transcript,
+                news_intel=news_intel,
             )
-            logger.info("Morning Gemini baseline batch for %s: %s", meeting["display_name"], ai_meta)
+            logger.info("Morning/Evening Gemini baseline batch for %s: %s", meeting["display_name"], ai_meta)
 
         meeting_races = []
         for ev in fetched_events:
@@ -214,6 +305,7 @@ def run_morning_ingest(date_str: str, dry_run: bool = False, max_meetings: int =
                 "meeting_name": meeting["display_name"],
                 "state": meeting["state"],
                 "tier": meeting["tier"],
+                "meeting_tier": meeting["tier"],
                 "race_number": ev["race_number"],
                 "name": ev["name"],
                 "status": ev["status"],
@@ -245,15 +337,12 @@ def run_morning_ingest(date_str: str, dry_run: bool = False, max_meetings: int =
                 "ai_summary": ev.get("ai_summary") or (existing.get("ai_summary", "") if existing else ""),
                 "ai_model": ev.get("ai_model") or (existing.get("ai_model") if existing else None),
                 "youtube_urls_used": yt_urls,
-                "ingested_at": now_iso,
+                "news_urls_used": news_urls,
+                "ingested_at": (existing or {}).get("ingested_at") or now_iso,
                 "updated_at": now_iso,
             }
             store.set_doc("races", race_id, race_doc, merge=True)
             meeting_races.append(race_doc)
-
-        if not fetched_events and preserved_races:
-            logger.info("All %d race(s) for %s already baseline-analyzed; leaving meeting untouched.", len(preserved_races), meeting["display_name"])
-            continue
 
         all_meeting_races = sorted(meeting_races + preserved_races, key=lambda r: int(r.get("race_number") or 0))
         quaddie_ticket = build_meeting_quaddie(meeting, all_meeting_races)
@@ -265,8 +354,11 @@ def run_morning_ingest(date_str: str, dry_run: bool = False, max_meetings: int =
             "display_name": meeting["display_name"],
             "state": meeting["state"],
             "tier": meeting["tier"],
-            "track_condition": meeting["track_condition"],
-            "track_condition_band": meeting["track_condition_band"],
+            "meeting_tier": meeting["tier"],
+            "total_prize_money": meeting.get("total_prize_money") or sum(float(r.get("prize_money") or 0.0) for r in all_meeting_races),
+            "max_race_prize_money": meeting.get("max_race_prize_money") or max((float(r.get("prize_money") or 0.0) for r in all_meeting_races), default=0.0),
+            "track_condition": latest_track_condition,
+            "track_condition_band": meeting_races[-1]["track_condition_band"] if meeting_races else meeting["track_condition_band"],
             "rail_position": rail_position,
             "quaddie_races": meeting["quaddie_races"],
             "quaddie_ticket": quaddie_ticket,
@@ -279,24 +371,32 @@ def run_morning_ingest(date_str: str, dry_run: bool = False, max_meetings: int =
         }
         store.set_doc("meetings", meeting_doc_id, meeting_doc, merge=True)
 
-    logger.info("Morning ingestion completed for %s (%d meetings).", date_str, len(meetings))
+    logger.info("Morning/Evening ingestion completed for %s (%d meetings).", date_str, len(meetings))
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Morning Australian horse racing ingestion")
+    parser = argparse.ArgumentParser(description="Morning Australian horse racing ingestion & pre-evening refresh")
     parser.add_argument("--date", default=os.environ.get("TARGET_DATE", "").strip(), help="YYYY-MM-DD (defaults to today in Australia/Sydney)")
     parser.add_argument("--dry-run", action="store_true", help="Write to local JSON store instead of Firestore")
-    parser.add_argument("--force", action="store_true", help="Bypass 8 AM Sydney local-hour cron guard")
+    parser.add_argument("--force", action="store_true", help="Bypass Sydney local-hour cron guard")
+    parser.add_argument("--evening-refresh", action="store_true", help="Force pre-evening refresh mode (skip already-started races)")
     parser.add_argument("--max-meetings", type=int, default=0, help="Limit meetings for fast local testing")
     args = parser.parse_args()
 
     force = args.force or os.environ.get("FORCE_RUN", "").lower() == "true" or args.dry_run
-    if not should_run_morning_window(force=force):
-        logger.info("Skipping run: current Australia/Sydney hour is %d (outside 08:xx–09:xx morning window).", datetime.now(SYDNEY_TZ).hour)
+    evening_refresh = args.evening_refresh or is_evening_refresh_run(force=force)
+    if not should_run_morning_window(force=force or evening_refresh):
+        logger.info("Skipping run: current Australia/Sydney hour is %d (outside 08-09 / 15-17 windows).", datetime.now(SYDNEY_TZ).hour)
         return
 
     date_str = args.date or datetime.now(SYDNEY_TZ).strftime("%Y-%m-%d")
-    run_morning_ingest(date_str=date_str, dry_run=args.dry_run, max_meetings=args.max_meetings, force=force)
+    run_morning_ingest(
+        date_str=date_str,
+        dry_run=args.dry_run,
+        max_meetings=args.max_meetings,
+        force=force,
+        evening_refresh=evening_refresh,
+    )
 
 
 if __name__ == "__main__":

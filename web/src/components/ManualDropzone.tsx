@@ -109,7 +109,7 @@ export function ManualDropzone({ onRaceScored }: Props) {
       }
       const scored = scoreManualRace(input);
       onRaceScored(scored);
-      setSuccess(`Scored ${scored.meeting_name} R${scored.race_number} (${scored.scored_runners.length} runners) using the 23-point engine.`);
+      setSuccess(`Scored ${scored.meeting_name} R${scored.race_number} (${scored.scored_runners.length} runners) using the 25-point engine.`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to parse CSV/JSON race data.');
     }
@@ -141,7 +141,7 @@ export function ManualDropzone({ onRaceScored }: Props) {
         <div>
           <h3 className="text-sm font-semibold text-slate-100">Manual CSV / JSON Race-Data Dropzone Fallback</h3>
           <p className="text-xs text-slate-400">
-            Drop or paste any race card to score all 24 factors, Harville Top 2/3/4/10, Value Overlays, and Exotics locally in your browser.
+            Drop or paste any race card to score all 25 factors, Harville Top 2/3/4/10, Value Overlays, and Exotics locally in your browser.
           </p>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -265,7 +265,7 @@ export function ManualDropzone({ onRaceScored }: Props) {
             onClick={() => processPayload(rawText)}
             className="rounded-lg bg-emerald-500 px-4 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400"
           >
-            Score 24-Point Race
+            Score 25-Point Race
           </button>
         </div>
       </div>
