@@ -66,7 +66,7 @@ POST_RACE_PHRASES: Tuple[str, ...] = (
     "lands the",
     "captures the",
 )
-_POST_RACE_WORD_RE = re.compile(r"\b(?:result|replay|winner|won)\b", re.IGNORECASE)
+_POST_RACE_WORD_RE = re.compile(r"\b(?:result|replay|review|winner|won)\b", re.IGNORECASE)
 _HTML_TAG_RE = re.compile(r"<[^>]+>")
 _PROMO_HEADLINE_RE = re.compile(
     r"\b(?:promo codes?|betting sites|bonus bets?|sign[- ]up offers?)\b",
@@ -322,6 +322,129 @@ def format_news_intel_context(articles: List[Dict[str, Any]], max_chars: int = 4
     return combined[:max_chars]
 
 
+def archive_pre_race_intel(
+    store: Any,
+    date_str: str,
+    meeting_slug: str,
+    meeting_name: str,
+    cutoff_utc: datetime,
+    rss_articles: Optional[List[Dict[str, Any]]] = None,
+    yt_videos: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, int]:
+    """
+    Persist verified pre-cutoff RSS articles and YouTube items with their exact pubDate/published_at
+    into the `pre_race_intel` Firestore collection (doc ID `{date_str}_{meeting_slug}`) so future
+    blind rebuilds retain full pre-race coverage without lookahead bias.
+    """
+    if store is None or not date_str or not meeting_slug:
+        return {"rss": 0, "youtube": 0}
+
+    cutoff_utc = cutoff_utc.astimezone(timezone.utc)
+    doc_id = f"{date_str}_{meeting_slug}"
+    existing = store.get_doc("pre_race_intel", doc_id) or {}
+
+    rss_by_key: Dict[str, Dict[str, Any]] = {}
+    for art in list(existing.get("rss_articles") or []) + list(rss_articles or []):
+        if not isinstance(art, dict):
+            continue
+        title = (art.get("title") or "").strip()
+        pub_dt = _parse_pub_datetime(art.get("published_at") or art.get("pubDate") or "")
+        if not title or pub_dt is None or pub_dt >= cutoff_utc or is_post_race_headline(title):
+            continue
+        if not is_allowed_news_url(art.get("url") or "", source_url=art.get("source_url") or "", racing_scoped_feed=True):
+            continue
+        key = (art.get("url") or title).strip().lower()
+        rss_by_key[key] = {
+            "source": (art.get("source") or "AU Turf Press").strip(),
+            "source_url": (art.get("source_url") or art.get("url") or "").strip(),
+            "url": (art.get("url") or "").strip(),
+            "title": title[:220],
+            "description": (art.get("description") or "")[:420],
+            "published_at": pub_dt.isoformat(),
+            "pubDate": pub_dt.isoformat(),
+        }
+
+    yt_by_key: Dict[str, Dict[str, Any]] = {}
+    for vid in list(existing.get("youtube_videos") or []) + list(yt_videos or []):
+        if not isinstance(vid, dict):
+            continue
+        vid_id = (vid.get("video_id") or "").strip()
+        title = (vid.get("title") or "").strip()
+        pub_dt = _parse_pub_datetime(vid.get("published_at") or vid.get("pubDate") or "")
+        if not vid_id or not title or pub_dt is None or pub_dt >= cutoff_utc or is_post_race_headline(title):
+            continue
+        yt_by_key[vid_id] = {
+            "channel": (vid.get("channel") or "YouTube").strip(),
+            "video_id": vid_id,
+            "title": title[:220],
+            "description": (vid.get("description") or "")[:2400],
+            "url": (vid.get("url") or f"https://www.youtube.com/watch?v={vid_id}").strip(),
+            "published_at": pub_dt.isoformat(),
+            "pubDate": pub_dt.isoformat(),
+        }
+
+    if not rss_by_key and not yt_by_key:
+        return {"rss": 0, "youtube": 0}
+
+    payload = {
+        "date": date_str,
+        "meeting_slug": meeting_slug,
+        "meeting_name": meeting_name,
+        "cutoff_utc": cutoff_utc.isoformat(),
+        "rss_articles": sorted(rss_by_key.values(), key=lambda x: x["published_at"], reverse=True)[:25],
+        "youtube_videos": sorted(yt_by_key.values(), key=lambda x: x["published_at"], reverse=True)[:10],
+        "updated_at": datetime.now(timezone.utc).isoformat(),
+    }
+    try:
+        store.set_doc("pre_race_intel", doc_id, payload, merge=True)
+    except Exception as exc:
+        logger.warning("Could not archive pre_race_intel for %s: %s", doc_id, exc)
+    return {"rss": len(payload["rss_articles"]), "youtube": len(payload["youtube_videos"])}
+
+
+def load_archived_pre_race_intel(
+    store: Any,
+    date_str: str,
+    meeting_slug: str,
+    cutoff_utc: datetime,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """
+    Load archived pre-race RSS articles and YouTube items from `pre_race_intel`,
+    re-enforcing strict pubDate < cutoff_utc and non-post-race headline filtering.
+    """
+    if store is None or not date_str or not meeting_slug:
+        return [], []
+
+    cutoff_utc = cutoff_utc.astimezone(timezone.utc)
+    doc = store.get_doc("pre_race_intel", f"{date_str}_{meeting_slug}")
+    if not isinstance(doc, dict):
+        return [], []
+
+    valid_rss: List[Dict[str, Any]] = []
+    for art in doc.get("rss_articles") or []:
+        if not isinstance(art, dict):
+            continue
+        title = (art.get("title") or "").strip()
+        pub_dt = _parse_pub_datetime(art.get("published_at") or art.get("pubDate") or "")
+        if not title or pub_dt is None or pub_dt >= cutoff_utc or is_post_race_headline(title):
+            continue
+        if not is_allowed_news_url(art.get("url") or "", source_url=art.get("source_url") or "", racing_scoped_feed=True):
+            continue
+        valid_rss.append(art)
+
+    valid_yt: List[Dict[str, Any]] = []
+    for vid in doc.get("youtube_videos") or []:
+        if not isinstance(vid, dict):
+            continue
+        title = (vid.get("title") or "").strip()
+        pub_dt = _parse_pub_datetime(vid.get("published_at") or vid.get("pubDate") or "")
+        if not title or pub_dt is None or pub_dt >= cutoff_utc or is_post_race_headline(title):
+            continue
+        valid_yt.append(vid)
+
+    return valid_rss, valid_yt
+
+
 class NewsRssSource:
     """
     Zero-key reputable Australian racing news RSS/Atom aggregator.
@@ -332,11 +455,13 @@ class NewsRssSource:
 
     def __init__(self, http: PoliteHttpClient) -> None:
         self.http = http
+        self.last_matched_articles: List[Dict[str, Any]] = []
 
     def fetch_daily_articles(
         self,
         cutoff_utc: Optional[datetime] = None,
         lookback_hours: float = 72.0,
+        historical: bool = False,
     ) -> List[Dict[str, Any]]:
         """Fetch general daily pre-race articles across direct feeds + allowlisted Google News RSS."""
         anchor = (cutoff_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
@@ -362,8 +487,11 @@ class NewsRssSource:
             except Exception as exc:
                 logger.warning("Direct RSS fetch failed for %s: %s", label, exc)
 
-        # 2) Broad allowlisted AU turf preview/trackwork RSS query
-        q_broad = f"({GOOGLE_NEWS_SITE_FILTER}) (tips OR preview OR trackwork OR trial OR barrier OR gear OR market)"
+        # 2) Broad allowlisted AU turf preview/trackwork RSS query (with before:<next_day_utc> for historical dates)
+        next_day_utc = (anchor + timedelta(days=1)).strftime("%Y-%m-%d")
+        prev_day_utc = (anchor - timedelta(hours=max(lookback_hours, 72.0))).strftime("%Y-%m-%d")
+        date_scope = f" after:{prev_day_utc} before:{next_day_utc}" if historical else f" before:{next_day_utc}"
+        q_broad = f"({GOOGLE_NEWS_SITE_FILTER}) (tips OR preview OR trackwork OR trial OR barrier OR gear OR market){date_scope}"
         gn_url = f"https://news.google.com/rss/search?q={quote_plus(q_broad)}&hl=en-AU&gl=AU&ceid=AU:en"
         try:
             xml_text = self.http.get_text(
@@ -394,37 +522,52 @@ class NewsRssSource:
         runner_names: Optional[List[str]] = None,
         cutoff_utc: Optional[datetime] = None,
         lookback_hours: float = 72.0,
-        max_articles: int = 8,
+        max_articles: int = 10,
+        historical: bool = False,
+        archived_articles: Optional[List[Dict[str, Any]]] = None,
     ) -> Tuple[List[str], str]:
         """
-        Combine daily pre-race articles with one meeting-scoped allowlisted RSS query
-        (strictly < cutoff_utc and free of post-race wraps), returning (urls_used, formatted_text).
+        Combine daily + archived pre-race articles with per-venue allowlisted Google News RSS
+        queries (`"<Venue>" tips OR preview OR trackwork`, using `before:<next_day_utc>`),
+        strictly < cutoff_utc and free of post-race wraps. Returns (urls_used, formatted_text)
+        and stores matched article dicts on `self.last_matched_articles` for Firestore archival.
         """
         anchor = (cutoff_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
-        combined_pool = list(daily_articles or [])
+        combined_pool = list(archived_articles or []) + list(daily_articles or [])
 
-        # Fetch one targeted venue query strictly scoped to the 7 allowlisted outlets
         venue_clean = (meeting_name or "").strip()
         if venue_clean:
-            q_venue = f'({GOOGLE_NEWS_SITE_FILTER}) "{venue_clean}"'
-            gn_url = f"https://news.google.com/rss/search?q={quote_plus(q_venue)}&hl=en-AU&gl=AU&ceid=AU:en"
-            try:
-                xml_text = self.http.get_text(
-                    gn_url,
-                    headers={"Accept": "application/rss+xml, application/xml, text/xml, */*"},
-                    allow_404=True,
-                )
-                if xml_text:
-                    venue_articles = parse_racing_rss_feed(
-                        xml_text,
-                        feed_label=f"AU Turf Press ({venue_clean})",
-                        cutoff_utc=anchor,
-                        lookback_hours=lookback_hours,
-                        racing_scoped_feed=True,
+            next_day_utc = (anchor + timedelta(days=1)).strftime("%Y-%m-%d")
+            prev_day_utc = (anchor - timedelta(hours=max(lookback_hours, 72.0))).strftime("%Y-%m-%d")
+            date_clause = f" after:{prev_day_utc} before:{next_day_utc}" if historical else f" before:{next_day_utc}"
+
+            queries = [
+                f'({GOOGLE_NEWS_SITE_FILTER}) "{venue_clean}" (tips OR preview OR trackwork){date_clause}',
+                f'({GOOGLE_NEWS_SITE_FILTER}) "{venue_clean}"{date_clause}',
+            ]
+            venue_hits_total = 0
+            for q_idx, q_venue in enumerate(queries):
+                if q_idx > 0 and venue_hits_total >= 4:
+                    break
+                gn_url = f"https://news.google.com/rss/search?q={quote_plus(q_venue)}&hl=en-AU&gl=AU&ceid=AU:en"
+                try:
+                    xml_text = self.http.get_text(
+                        gn_url,
+                        headers={"Accept": "application/rss+xml, application/xml, text/xml, */*"},
+                        allow_404=True,
                     )
-                    combined_pool.extend(venue_articles)
-            except Exception as exc:
-                logger.warning("Meeting-scoped RSS fetch failed for %s: %s", venue_clean, exc)
+                    if xml_text:
+                        venue_articles = parse_racing_rss_feed(
+                            xml_text,
+                            feed_label=f"AU Turf Press ({venue_clean})",
+                            cutoff_utc=anchor,
+                            lookback_hours=lookback_hours,
+                            racing_scoped_feed=True,
+                        )
+                        venue_hits_total += len(venue_articles)
+                        combined_pool.extend(venue_articles)
+                except Exception as exc:
+                    logger.warning("Meeting-scoped RSS fetch failed for %s: %s", venue_clean, exc)
 
         matched = match_articles_to_meeting(
             combined_pool,
@@ -433,8 +576,9 @@ class NewsRssSource:
             runner_names=runner_names,
             max_articles=max_articles,
         )
+        self.last_matched_articles = matched
         urls = [a["url"] for a in matched if a.get("url")]
-        text = format_news_intel_context(matched, max_chars=4200)
+        text = format_news_intel_context(matched, max_chars=4800)
         if matched:
             logger.info("Matched %d pre-cutoff AU turf press article(s) for %s.", len(matched), meeting_name)
         return urls, text

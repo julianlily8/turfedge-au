@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from pipeline.src.sources.betfair_bsp import normalize_horse_name
+from pipeline.src.sources.ladbrokes import _parse_run_iso_date, filter_runs_before_date
 
 WEIGHTS_PATH = Path(__file__).resolve().parents[2] / "config" / "factor_weights.json"
 NEUTRAL_SCORE = 5.0
@@ -774,29 +775,61 @@ def _recent_form_score(last_twenty: str) -> Tuple[float, str]:
     return score, f"Recent starts '{last_twenty[-6:]}' rated {score:.1f}/10."
 
 
+def _days_between_iso(older_iso: Optional[str], race_date_str: str) -> Optional[int]:
+    if not older_iso or not race_date_str:
+        return None
+    try:
+        d1 = datetime.strptime(older_iso[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        d2 = datetime.strptime(race_date_str[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)
+        delta = (d2 - d1).days
+        return delta if delta > 0 else None
+    except Exception:
+        return None
+
+
 def _days_since_last_run(past_perfs: List[Dict[str, Any]], race_date_str: str) -> Optional[int]:
     if not past_perfs:
         return None
-    try:
-        target = datetime.strptime(race_date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
-    except Exception:
-        return None
+    min_delta: Optional[int] = None
     for pp in past_perfs:
         if not isinstance(pp, dict):
             continue
-        raw_dt = pp.get("date") or pp.get("meeting_date") or pp.get("start_time")
-        if not raw_dt:
+        # Skip trial runs when measuring days since last official race start
+        cls = " ".join(str(pp.get(k) or "") for k in ("race_type", "type", "class", "race_class", "name")).lower()
+        if "trial" in cls or "jumpout" in cls or "jump-out" in cls or bool(pp.get("is_trial")):
             continue
-        try:
-            d = datetime.fromisoformat(str(raw_dt).replace("Z", "+00:00"))
-            if d.tzinfo is None:
-                d = d.replace(tzinfo=timezone.utc)
-            delta = (target - d).days
-            if delta >= 0:
-                return delta
-        except Exception:
+        rd = _parse_run_iso_date(pp)
+        delta = _days_between_iso(rd, race_date_str)
+        if delta is not None and (min_delta is None or delta < min_delta):
+            min_delta = delta
+    return min_delta
+
+
+def _count_recent_starts_in_window(past_perfs: List[Dict[str, Any]], race_date_str: str, window_days: int = 45) -> int:
+    """Count official pre-race starts occurring strictly within (0, window_days] days before race_date_str."""
+    count = 0
+    for pp in past_perfs:
+        if not isinstance(pp, dict):
             continue
-    return None
+        cls = " ".join(str(pp.get(k) or "") for k in ("race_type", "type", "class", "race_class", "name")).lower()
+        if "trial" in cls or "jumpout" in cls or "jump-out" in cls or bool(pp.get("is_trial")):
+            continue
+        rd = _parse_run_iso_date(pp)
+        delta = _days_between_iso(rd, race_date_str)
+        if delta is not None and 1 <= delta <= window_days:
+            count += 1
+    return count
+
+
+def _trailing_runs_since_spell(last_twenty: str) -> int:
+    """Count consecutive recent starts since the most recent spell ('x') in last_twenty_starts string."""
+    cleaned = re.sub(r"[^0-9xX]", "", last_twenty or "").lower()
+    if not cleaned:
+        return 0
+    if cleaned.endswith("x"):
+        return 0
+    tail = cleaned.rsplit("x", 1)[-1]
+    return sum(1 for ch in tail if ch.isdigit())
 
 
 def attach_enrichment_to_runners(
@@ -886,9 +919,28 @@ def score_race_23pt(
         jockey_l = (r.get("jockey") or "").lower()
         trainer_l = (r.get("trainer") or "").lower()
         gear = (r.get("gear") or "").strip()
-        structured_runs = _extract_structured_runs(r)
-        last_twenty = _last_twenty_string(r)
-        past_perfs = r.get("past_performances") or []
+        # Strict historical lookahead guard: drop any structured past run or trial with start_date >= race_date
+        raw_past_perfs = r.get("past_performances") or []
+        past_perfs = filter_runs_before_date(raw_past_perfs, race_date) if isinstance(raw_past_perfs, list) else []
+        raw_l20_field = r.get("last_twenty_starts")
+        filtered_l20_list = filter_runs_before_date(raw_l20_field, race_date) if isinstance(raw_l20_field, list) else []
+        r_filtered = dict(r)
+        r_filtered["past_performances"] = past_perfs
+        if isinstance(raw_l20_field, list):
+            r_filtered["last_twenty_starts"] = filtered_l20_list
+
+        all_pre_race_structured = _extract_structured_runs(r_filtered)
+        # Separate barrier trials/jumpouts from official race starts for sectionals vs trial scoring
+        detected_trials_from_runs = [
+            run for run in all_pre_race_structured
+            if any(
+                kw in " ".join(str(run.get(k) or "") for k in ("race_type", "type", "class", "race_class", "name", "description")).lower()
+                for kw in ("trial", "jumpout", "jump-out", "barrier")
+            )
+            or bool(run.get("is_trial"))
+        ]
+        structured_runs = [run for run in all_pre_race_structured if run not in detected_trials_from_runs]
+        last_twenty = _last_twenty_string(r_filtered)
         jockey_perfs = r.get("jockey_past_performances") or []
 
         fluc = compute_market_fluc(float(r.get("opening_win") or 0.0), float(r.get("live_win") or 0.0))
@@ -986,33 +1038,71 @@ def score_race_23pt(
             sec_has_data = bool(last_twenty)
         audit["adjusted_sectionals"] = {"score": sec_score, "has_data": sec_has_data, "reason": sec_reason}
 
-        # 7. Recent Trials & Jumpouts (NSW FreeFields 21d trials + blog/stewards trial mentions)
-        trials = r.get("trial_runs") or []
+        # 7. Recent Trials & Jumpouts (Nationwide Ladbrokes trials + NSW FreeFields 21d + pre-race preview/blog trial notes)
+        raw_trials = filter_runs_before_date(r.get("trial_runs") or [], race_date)
+        trials = list(raw_trials)
+        for dt_run in detected_trials_from_runs:
+            if dt_run not in trials:
+                trials.append(dt_run)
+        # Sort trials newest-first when dates exist
+        trials.sort(key=lambda tr: _parse_run_iso_date(tr) or "", reverse=True)
+
         blog_notes = r.get("blog_notes") or []
-        blog_trial_hit = next((b for b in blog_notes if "trial" in b.lower() or "jumpout" in b.lower()), None)
+        blog_trial_hit = next((b for b in blog_notes if "trial" in b.lower() or "jumpout" in b.lower() or "jump-out" in b.lower()), None)
+        form_comment_text = (r.get("form_comment") or "").strip()
+        race_preview_text = (r.get("race_preview_note") or "").strip()
+        combined_preview_text = f"{form_comment_text} {race_preview_text}".strip()
+        preview_trial_hit = bool(
+            combined_preview_text
+            and re.search(r"\b(?:trial|trials|trialled|jumpout|jump-out|jumpouts)\b", combined_preview_text, re.IGNORECASE)
+        )
         stewards_trial_notes = r.get("stewards_trial_notes") or []
         nsw_checked = bool(r.get("nsw_freefields_checked"))
+        has_recent_cleared_trial = False
 
         if trials:
             t0 = trials[0]
-            t_pos = int(t0.get("position") or t0.get("finish_position") or 5)
-            t_margin = float(t0.get("margin") or 0.0)
-            t_venue = t0.get("venue") or "NSW"
-            t_date = t0.get("date") or "recent"
+            t_pos = int(t0.get("position") or t0.get("finishing_position") or t0.get("finish_position") or 5)
+            t_margin = float(t0.get("margin") or t0.get("margin_length") or 0.0)
+            t_venue = t0.get("venue") or t0.get("track") or r.get("state") or "AUS"
+            t_iso = _parse_run_iso_date(t0)
+            t_days = _days_between_iso(t_iso, race_date)
+            t_date = t_iso or t0.get("date") or "recent"
+            recency_adj = 0.3 if (t_days is not None and t_days <= 28) else (-0.3 if (t_days is not None and t_days > 60) else 0.0)
+            has_recent_cleared_trial = (t_days is None) or (t_days <= 60)
+            recency_lbl = f", {t_days}d ago" if t_days is not None else ""
+
             if t_pos == 1:
-                t_score = 8.4
-                t_reason = f"Won {t_venue} barrier trial ({t_date}) cleanly ({len(trials)} recent trial(s))."
+                t_score = 8.4 + recency_adj
+                t_reason = f"Won {t_venue} barrier trial ({t_date}{recency_lbl}) cleanly ({len(trials)} recent trial(s))."
             elif t_pos == 2:
-                t_score = 7.4 if t_margin <= 1.5 else 6.8
-                t_reason = f"2nd in {t_venue} barrier trial ({t_date}, {t_margin:.1f}L margin)."
+                t_score = (7.4 if t_margin <= 1.5 else 6.8) + recency_adj
+                t_reason = f"2nd in {t_venue} barrier trial ({t_date}{recency_lbl}, {t_margin:.1f}L margin)."
             elif t_pos == 3:
-                t_score = 6.4 if t_margin <= 2.5 else 5.8
-                t_reason = f"3rd in {t_venue} barrier trial ({t_date}, {t_margin:.1f}L margin)."
+                t_score = (6.4 if t_margin <= 2.5 else 5.8) + recency_adj
+                t_reason = f"3rd in {t_venue} barrier trial ({t_date}{recency_lbl}, {t_margin:.1f}L margin)."
             else:
-                t_score = 4.9 if t_margin <= 4.0 else 4.3
-                t_reason = f"Finished {t_pos}th in {t_venue} barrier trial ({t_date}, {t_margin:.1f}L)."
+                t_score = (4.9 if t_margin <= 4.0 else 4.3) + recency_adj
+                t_reason = f"Finished {t_pos}th in {t_venue} barrier trial ({t_date}{recency_lbl}, {t_margin:.1f}L)."
             audit["recent_trials"] = {"score": clamp(t_score), "has_data": True, "reason": t_reason}
+        elif preview_trial_hit:
+            has_recent_cleared_trial = True
+            pt_l = combined_preview_text.lower()
+            if any(k in pt_l for k in ("won a", "won the", "winning a", "trial win", "jumpout win", "winning trial", "winning jumpout", "sharp trial", "impressive trial", "impressed", "won recent trial", "won a jumpout", "sharp jumpout")):
+                pt_sc = 7.8
+            elif any(k in pt_l for k in ("second", "2nd", "third", "3rd", "placed", "better in the latest trial", "trialled well", "good trial", "nice trial", "solid trial", "sticks from the trial")):
+                pt_sc = 7.0
+            elif any(k in pt_l for k in ("quiet trial", "soft trial", "unplaced")):
+                pt_sc = 5.3
+            else:
+                pt_sc = 6.3
+            audit["recent_trials"] = {
+                "score": clamp(pt_sc),
+                "has_data": True,
+                "reason": f"Pre-race trial/jumpout note: {combined_preview_text[:130]}",
+            }
         elif blog_trial_hit:
+            has_recent_cleared_trial = True
             audit["recent_trials"] = {
                 "score": 6.8,
                 "has_data": True,
@@ -1020,7 +1110,8 @@ def score_race_23pt(
             }
         elif stewards_trial_notes:
             st_t = stewards_trial_notes[0]
-            sc = 5.4 if "has trial" in st_t.lower() else 4.4
+            has_recent_cleared_trial = "has trial" in st_t.lower()
+            sc = 5.6 if has_recent_cleared_trial else 4.4
             audit["recent_trials"] = {"score": sc, "has_data": True, "reason": st_t[:130]}
         elif nsw_checked:
             audit["recent_trials"] = {
@@ -1223,8 +1314,10 @@ def score_race_23pt(
                 sm_reason = f"Maps {r.get('speedmap_label')}."
         audit["speedmap_pace"] = {"score": clamp(sm_score), "has_data": bool(sm_label), "reason": sm_reason}
 
-        # 14. Days Since Last Run / Trial
-        days_since = _days_since_last_run(past_perfs, race_date)
+        # 14. Days Since Last Run / Trial (strictly pre-race structured runs < race_date)
+        days_since = _days_since_last_run(structured_runs or past_perfs, race_date)
+        starts_last_45d = _count_recent_starts_in_window(structured_runs or past_perfs, race_date, window_days=45)
+        trailing_runs = _trailing_runs_since_spell(last_twenty)
         if days_since is None:
             # Infer first-up from 'x' at end or second-last of last_twenty
             if last_twenty.lower().endswith("x"):
@@ -1261,52 +1354,169 @@ def score_race_23pt(
                 g_reason = f"Standard gear: {gear}."
             audit["gear_changes"] = {"score": clamp(g_score), "has_data": True, "reason": g_reason}
 
-        # 16. Injury & Vet History (NSW Pre-Stewards vet flags/clearances + strict neutral fallback)
-        vet_notes = r.get("vet_notes") or []
-        vet_clean_notes = r.get("vet_clean_notes") or []
-        if vet_notes:
-            audit["injury_history"] = {
-                "score": 3.4,
-                "has_data": True,
-                "reason": f"Vet/stand-down flag: {vet_notes[0][:125]}",
-            }
+        # 16. Injury & Vet History (Active vet/stewards warnings + Nationwide spell & soundness cadence)
+        vet_notes = list(r.get("vet_notes") or [])
+        vet_clean_notes = list(r.get("vet_clean_notes") or [])
+        stewards_notes = list(r.get("stewards_notes") or [])
+        # Also detect any vet/bleeder notes from filtered pre-race structured runs or preview text
+        for run in structured_runs[:5]:
+            rc_txt = " ".join(
+                str(run.get(k) or "") for k in ("stewards_comment", "stewards_report", "comment", "notes", "summary")
+            ).strip()
+            if rc_txt and rc_txt not in stewards_notes:
+                stewards_notes.append(rc_txt)
+        vet_text_blob = " ".join(vet_notes + stewards_notes + [combined_preview_text]).lower()
+        has_bleed_warn = any(kw in vet_text_blob for kw in ("bleed", "bleeder", "epistaxis"))
+        has_severe_vet = any(kw in vet_text_blob for kw in ("lame", "tendon", "surgery", "cardiac", "respiratory"))
+        has_general_vet = bool(vet_notes) or any(kw in vet_text_blob for kw in ("vet exam", "veterinary", "tied up", "sore", "stand-down", "vet clearance"))
+
+        if has_bleed_warn or has_severe_vet or has_general_vet:
+            if has_bleed_warn:
+                v_score = 2.6
+                v_prefix = "Bleeding/epistaxis warning: "
+            elif has_severe_vet:
+                v_score = 3.0
+                v_prefix = "Severe vet/soundness flag: "
+            else:
+                v_score = 3.5
+                v_prefix = "Vet/stand-down flag: "
+            v_src = (vet_notes[0] if vet_notes else (stewards_notes[0] if stewards_notes else combined_preview_text))[:125]
+            audit["injury_history"] = {"score": clamp(v_score), "has_data": True, "reason": f"{v_prefix}{v_src}"}
         elif vet_clean_notes:
             audit["injury_history"] = {
-                "score": 5.3,
+                "score": 5.5,
                 "has_data": True,
                 "reason": f"Vet check cleared: {vet_clean_notes[0][:125]}",
             }
-        elif nsw_checked:
-            audit["injury_history"] = {
-                "score": NEUTRAL_SCORE,
-                "has_data": True,
-                "reason": "Checked Racing NSW Pre-Stewards: clean vet/injury record (neutral 5.0).",
-            }
+        elif days_since is not None:
+            if days_since > 150 and not has_recent_cleared_trial:
+                sp_score = 3.8 if days_since > 240 else 4.2
+                audit["injury_history"] = {
+                    "score": sp_score,
+                    "has_data": True,
+                    "reason": f"Extended {days_since}d spell without recorded public trial — fitness/soundness query.",
+                }
+            elif days_since > 120 and has_recent_cleared_trial:
+                audit["injury_history"] = {
+                    "score": 5.8,
+                    "has_data": True,
+                    "reason": f"Resuming off {days_since}d spell with cleared recent trial/jumpout.",
+                }
+            elif starts_last_45d >= 2:
+                audit["injury_history"] = {
+                    "score": 5.4,
+                    "has_data": True,
+                    "reason": f"Active injury-free cadence ({starts_last_45d} starts in last 45d, zero vet flags).",
+                }
+            elif days_since <= 45:
+                audit["injury_history"] = {
+                    "score": 5.3,
+                    "has_data": True,
+                    "reason": f"Recent race-fit outing ({days_since}d ago, zero vet flags).",
+                }
+            else:
+                audit["injury_history"] = {
+                    "score": 4.7,
+                    "has_data": True,
+                    "reason": f"Mid-range break ({days_since}d since last start, zero vet flags).",
+                }
         else:
-            audit["injury_history"] = {"score": NEUTRAL_SCORE, "has_data": False, "reason": NO_DATA_LABEL}
+            # Nationwide string/preview cadence fallback when Ladbrokes omits run dates
+            prev_l = combined_preview_text.lower()
+            is_spell_resuming = bool(
+                last_twenty.lower().endswith("x")
+                or any(kw in prev_l for kw in ("first up", "first-up", "resuming", "off a spell", "fresh off"))
+            )
+            has_fit_cadence_cue = trailing_runs >= 2 or any(
+                kw in prev_l for kw in ("third up", "third-up", "fourth up", "fourth-up", "turns around quickly", "quick backup", "rock hard fit", "race-fit")
+            )
+            if is_spell_resuming and (last_twenty or prev_l):
+                if has_recent_cleared_trial:
+                    audit["injury_history"] = {
+                        "score": 5.8,
+                        "has_data": True,
+                        "reason": "Resuming off spell with cleared recent trial/jumpout.",
+                    }
+                else:
+                    audit["injury_history"] = {
+                        "score": 4.2,
+                        "has_data": True,
+                        "reason": "Resuming off spell without recorded public trial — fitness/soundness query.",
+                    }
+            elif has_fit_cadence_cue:
+                cad_lbl = f"{trailing_runs} consecutive runs this prep" if trailing_runs >= 2 else "race-fit prep cadence"
+                audit["injury_history"] = {
+                    "score": 5.4,
+                    "has_data": True,
+                    "reason": f"Active injury-free cadence ({cad_lbl}, zero vet flags).",
+                }
+            elif nsw_checked:
+                audit["injury_history"] = {
+                    "score": NEUTRAL_SCORE,
+                    "has_data": True,
+                    "reason": "Checked Racing NSW Pre-Stewards: clean vet/injury record (neutral 5.0).",
+                }
+            else:
+                audit["injury_history"] = {"score": NEUTRAL_SCORE, "has_data": False, "reason": NO_DATA_LABEL}
 
-        # 17. Stewards Comments (NSW Pre-Stewards excuses/adverse notes + strict neutral fallback)
-        stewards_notes = r.get("stewards_notes") or []
+        # 17. Stewards Comments (Nationwide Ladbrokes comments/runs + NSW Pre-Stewards excuses & warnings)
+        if combined_preview_text and not any(combined_preview_text[:60] in sn for sn in stewards_notes):
+            # Include preview blurb if it contains explicit in-running stewards/excuse/vet cues
+            st_check_l = combined_preview_text.lower()
+            nationwide_st_cues = (
+                "checked", "held up", "blocked", "wide throughout", "wide without cover", "raced wide",
+                "wide gate", "no cover", "slow to begin", "slow away", "missed the start", "awkwardly away",
+                "hampered", "eased", "bumped", "interference", "restricted room", "traffic", "crowded",
+                "squeezed", "unlucky", "no luck", "pocketed", "too far back", "vet exam", "lame",
+                "bleed", "bleeder", "overraced", "raced keenly", "hung out", "hung in", "failed to respond",
+                "weakened", "tailed off",
+            )
+            if any(kw in st_check_l for kw in nationwide_st_cues):
+                stewards_notes.append(combined_preview_text[:200])
+
         if stewards_notes:
             st_text = " ".join(stewards_notes).lower()
-            excuse_kws = (
-                "held up", "blocked", "checked", "wide without cover", "raced wide",
-                "slow to begin", "bumped", "interference", "restricted room", "shifted out on jumping",
+            severe_excuse_kws = (
+                "checked", "held up", "blocked", "wide throughout", "wide without cover",
+                "hampered", "interference", "restricted room", "badly held up", "pocketed",
             )
-            adverse_kws = ("weakened", "disappointing", "overraced", "raced keenly", "failed to respond", "hung out")
-            has_excuse = any(kw in st_text for kw in excuse_kws)
+            moderate_excuse_kws = (
+                "raced wide", "wide gate", "no cover", "slow to begin", "slow away", "missed the start",
+                "awkwardly away", "eased", "bumped", "traffic", "crowded", "squeezed", "unlucky",
+                "no luck", "too far back", "shifted out on jumping",
+            )
+            vet_st_kws = ("bleed", "bleeder", "epistaxis", "lame", "vet exam", "veterinary", "tied up")
+            adverse_kws = ("weakened", "disappointing", "overraced", "raced keenly", "failed to respond", "hung out", "hung in", "tailed off")
+
+            severe_hits = sum(1 for kw in severe_excuse_kws if kw in st_text)
+            mod_hits = sum(1 for kw in moderate_excuse_kws if kw in st_text)
+            has_vet_st = any(kw in st_text for kw in vet_st_kws)
             has_adverse = any(kw in st_text for kw in adverse_kws)
-            if has_excuse and not has_adverse:
-                st_score = 7.1
+
+            if has_vet_st:
+                st_score = 2.6 if ("bleed" in st_text or "epistaxis" in st_text) else (3.0 if "lame" in st_text else 3.5)
+                st_prefix = "Stewards vet/bleeding warning: "
+            elif (severe_hits + mod_hits) > 0 and not has_adverse:
+                if severe_hits >= 2 or (severe_hits >= 1 and mod_hits >= 1):
+                    st_score = 7.6
+                elif severe_hits >= 1:
+                    st_score = 7.2
+                elif mod_hits >= 2:
+                    st_score = 6.9
+                else:
+                    st_score = 6.4
                 st_prefix = "Stewards forgive/excuse: "
-            elif has_adverse and not has_excuse:
-                st_score = 4.3
+            elif has_adverse and (severe_hits + mod_hits) == 0:
+                st_score = 4.2
                 st_prefix = "Stewards caution: "
+            elif (severe_hits + mod_hits) > 0 and has_adverse:
+                st_score = 5.6
+                st_prefix = "Mixed stewards note: "
             else:
                 st_score = 5.4
                 st_prefix = "Stewards note: "
             audit["stewards_comments"] = {
-                "score": st_score,
+                "score": clamp(st_score),
                 "has_data": True,
                 "reason": f"{st_prefix}{stewards_notes[0][:125]}",
             }

@@ -197,6 +197,86 @@ def normalize_distance_band(distance_m: int) -> str:
     return "Staying"
 
 
+def _parse_run_iso_date(run: Dict[str, Any]) -> Optional[str]:
+    """Extract YYYY-MM-DD from common Ladbrokes past-run date keys, or None if unavailable."""
+    for key in ("start_date", "date", "meeting_date", "race_date", "start_time"):
+        raw = run.get(key)
+        if not raw:
+            continue
+        s = str(raw).strip()
+        m_iso = re.match(r"^(\d{4}-\d{2}-\d{2})", s)
+        if m_iso:
+            return m_iso.group(1)
+        m_au = re.match(r"^(\d{1,2})/(\d{1,2})/(\d{4})", s)
+        if m_au:
+            dd, mm, yyyy = int(m_au.group(1)), int(m_au.group(2)), int(m_au.group(3))
+            return f"{yyyy:04d}-{mm:02d}-{dd:02d}"
+    return None
+
+
+def filter_runs_before_date(runs: List[Dict[str, Any]], race_date_str: str) -> List[Dict[str, Any]]:
+    """
+    Strict historical lookahead guard: drop any past performance / trial entry whose
+    start_date >= race_date_str so future runs never leak backward during historical rebuilds.
+    """
+    if not runs or not race_date_str:
+        return list(runs or [])
+    cutoff = str(race_date_str).strip()[:10]
+    kept: List[Dict[str, Any]] = []
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        rd = _parse_run_iso_date(run)
+        if rd is not None and rd >= cutoff:
+            continue
+        kept.append(run)
+    return kept
+
+
+def extract_runner_preview_comments(race_comment: str, runners: List[Dict[str, Any]]) -> Dict[int, str]:
+    """
+    Parse Ladbrokes' official pre-race `race.comment` ('HORSE NAME (N) ...') into
+    per-runner pre-race preview snippets keyed by runner_number.
+    """
+    text = re.sub(r"\s+", " ", (race_comment or "")).strip()
+    if not text or not runners:
+        return {}
+
+    # Locate every 'UPPERCASE NAME (num)' or runner-name anchor in the pre-race preview text
+    anchors: List[Tuple[int, int]] = []
+    seen_pos = set()
+    for r in runners:
+        rn = int(r.get("runner_number") or 0)
+        name = (r.get("name") or "").strip()
+        if rn <= 0 or len(name) < 3:
+            continue
+        # Primary pattern: exact Ladbrokes format "HORSE NAME (7)"
+        pat_num = re.compile(rf"{re.escape(name)}\s*\(\s*{rn}\s*\)", re.IGNORECASE)
+        m = pat_num.search(text)
+        if m and m.start() not in seen_pos:
+            anchors.append((m.start(), rn))
+            seen_pos.add(m.start())
+            continue
+        # Fallback: runner name boundary match
+        pat_name = re.compile(rf"\b{re.escape(name)}\b", re.IGNORECASE)
+        m2 = pat_name.search(text)
+        if m2 and m2.start() not in seen_pos:
+            anchors.append((m2.start(), rn))
+            seen_pos.add(m2.start())
+
+    if not anchors:
+        return {}
+
+    anchors.sort(key=lambda pair: pair[0])
+    out: Dict[int, str] = {}
+    for idx, (start_pos, rn) in enumerate(anchors):
+        end_pos = anchors[idx + 1][0] if idx + 1 < len(anchors) else len(text)
+        snippet = text[start_pos:end_pos].strip()
+        if snippet:
+            out[rn] = snippet[:420]
+    return out
+
+
 class LadbrokesSource:
     """Zero-key public Australian thoroughbred racing client (Ladbrokes Affiliates v1)."""
 
@@ -423,6 +503,8 @@ class LadbrokesSource:
 
         distance = int(race.get("distance") or 0)
         track_cond = race.get("track_condition") or "Good4"
+        race_comment_raw = (race.get("comment") or "").strip()
+        preview_by_num = extract_runner_preview_comments(race_comment_raw, runners_raw)
 
         runners: List[Dict[str, Any]] = []
         for r in runners_raw:
@@ -445,22 +527,31 @@ class LadbrokesSource:
             jockey_perfs_list = jockey_perfs_raw if isinstance(jockey_perfs_raw, list) else []
             jockey_perfs_stats = jockey_perfs_raw if isinstance(jockey_perfs_raw, dict) else {}
 
-            # Extract any genuine text fields & form indicators without inventing anything
-            form_comment = (r.get("form_comment") or r.get("comment") or r.get("overview") or "").strip()
+            raw_l20 = r.get("last_twenty_starts")
+            l20_structured = [x for x in raw_l20 if isinstance(x, dict)] if isinstance(raw_l20, list) else []
+            all_structured_runs = past_perfs_list + [x for x in l20_structured if x not in past_perfs_list]
+
+            # Extract any genuine pre-race text fields & per-runner preview excerpt without inventing anything
+            r_num = int(r.get("runner_number") or 0)
+            direct_comment = (r.get("form_comment") or r.get("comment") or r.get("overview") or "").strip()
+            race_preview_note = preview_by_num.get(r_num, "")
+            form_comment = direct_comment or race_preview_note
+
             raw_indicators = r.get("form_indicators") or []
             form_indicators = [
                 {"name": str(fi.get("name") or ""), "group": str(fi.get("group") or ""), "negative": bool(fi.get("negative", False))}
                 for fi in raw_indicators
                 if isinstance(fi, dict) and fi.get("name")
             ]
-            stewards_notes = self._extract_stewards_from_past_runs(past_perfs_list)
-            trial_runs = self._extract_trials_from_past_runs(past_perfs_list)
-            vet_notes = self._extract_vet_notes(form_comment, stewards_notes)
+            stewards_notes = self._extract_stewards_from_past_runs(all_structured_runs)
+            stewards_notes = list(dict.fromkeys(stewards_notes + self._extract_stewards_from_text(form_comment, race_preview_note)))
+            trial_runs = self._extract_trials_from_past_runs(all_structured_runs)
+            vet_notes = self._extract_vet_notes(form_comment, stewards_notes, race_preview_note)
 
             runners.append(
                 {
                     "entrant_id": r.get("entrant_id") or "",
-                    "runner_number": int(r.get("runner_number") or 0),
+                    "runner_number": r_num,
                     "name": (r.get("name") or "").strip(),
                     "barrier": int(r.get("barrier") or 0),
                     "is_scratched": bool(r.get("is_scratched", False)),
@@ -478,9 +569,9 @@ class LadbrokesSource:
                     "sex": (r.get("sex") or "").strip(),
                     "prize_money": _safe_float(r.get("prize_money"), 0.0),
                     "last_twenty_starts": (
-                        r.get("last_twenty_starts")
-                        if isinstance(r.get("last_twenty_starts"), list)
-                        else (r.get("last_twenty_starts") or "").strip()
+                        raw_l20
+                        if isinstance(raw_l20, list)
+                        else (raw_l20 or "").strip()
                     ),
                     "silk_url": r.get("silk_url_64x64") or r.get("silk_url_128x128") or "",
                     "favourite": bool(r.get("favourite", False)),
@@ -493,6 +584,7 @@ class LadbrokesSource:
                     "settling_lengths": _safe_float(speedmap.get("settling_lengths"), -1.0),
                     "settling_position": int(_safe_float(speedmap.get("settling_position") or speedmap.get("position"), 0)),
                     "form_comment": form_comment,
+                    "race_preview_note": race_preview_note,
                     "form_indicators": form_indicators,
                     "stewards_notes": stewards_notes,
                     "vet_notes": vet_notes,
@@ -560,31 +652,64 @@ class LadbrokesSource:
     @staticmethod
     def _extract_stewards_from_past_runs(past_perfs: List[Dict[str, Any]]) -> List[str]:
         notes: List[str] = []
-        for pp in past_perfs[:5]:
+        for pp in past_perfs[:8]:
             if not isinstance(pp, dict):
                 continue
-            for key in ("stewards_comment", "stewards_report", "comment", "notes"):
+            for key in ("stewards_comment", "stewards_report", "comment", "notes", "summary", "in_running_comment"):
                 val = (pp.get(key) or "").strip() if isinstance(pp.get(key), str) else ""
                 if val and len(val) > 8:
                     notes.append(val)
         return notes
 
     @staticmethod
+    def _extract_stewards_from_text(*texts: str) -> List[str]:
+        """Extract nationwide stewards/in-running excuse or warning cues from pre-race runner comments."""
+        signal_kws = (
+            "checked", "held up", "blocked", "wide throughout", "wide without cover", "raced wide",
+            "wide gate", "no cover", "slow to begin", "slow away", "missed the start", "awkwardly away",
+            "hampered", "eased", "bumped", "interference", "restricted room", "traffic", "crowded",
+            "squeezed", "unlucky", "no luck", "pocketed", "too far back", "vet exam", "lame",
+            "bleed", "bleeder", "overraced", "raced keenly", "hung out", "hung in", "failed to respond",
+            "weakened", "tailed off",
+        )
+        hits: List[str] = []
+        for t in texts:
+            s = (t or "").strip()
+            if not s:
+                continue
+            sl = s.lower()
+            if any(kw in sl for kw in signal_kws):
+                hits.append(s[:220])
+        return hits
+
+    @staticmethod
     def _extract_trials_from_past_runs(past_perfs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         trials: List[Dict[str, Any]] = []
-        for pp in past_perfs[:6]:
+        for pp in past_perfs[:10]:
             if not isinstance(pp, dict):
                 continue
-            cls = str(pp.get("class") or pp.get("race_class") or pp.get("name") or "").lower()
-            if "trial" in cls or "jumpout" in cls or "barrier" in cls or bool(pp.get("is_trial")):
+            cls = " ".join(
+                str(pp.get(k) or "")
+                for k in ("race_type", "type", "class", "race_class", "name", "description")
+            ).lower()
+            if "trial" in cls or "jumpout" in cls or "jump-out" in cls or "barrier" in cls or bool(pp.get("is_trial")):
                 trials.append(pp)
         return trials
 
     @staticmethod
-    def _extract_vet_notes(form_comment: str, stewards_notes: List[str]) -> List[str]:
-        vet_keywords = ("vet", "lame", "bleed", "injury", "surgery", "tendon", "respiratory", "cardiac", "tied up", "sore")
-        combined = [form_comment] + stewards_notes
-        hits = [t for t in combined if t and any(kw in t.lower() for kw in vet_keywords)]
+    def _extract_vet_notes(form_comment: str, stewards_notes: List[str], race_preview_note: str = "") -> List[str]:
+        vet_keywords = (
+            "vet exam", "vet", "lame", "bleed", "bleeder", "epistaxis", "injury",
+            "surgery", "tendon", "respiratory", "cardiac", "tied up", "sore",
+        )
+        combined = [form_comment, race_preview_note] + list(stewards_notes or [])
+        hits: List[str] = []
+        seen = set()
+        for t in combined:
+            s = (t or "").strip()
+            if s and s not in seen and any(kw in s.lower() for kw in vet_keywords):
+                hits.append(s[:220])
+                seen.add(s)
         return hits
 
     @staticmethod

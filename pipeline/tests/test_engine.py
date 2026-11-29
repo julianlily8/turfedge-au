@@ -82,6 +82,8 @@ def test_market_fluc_calculation():
 
 def test_strict_neutral_fallback_and_anti_hallucination_guard():
     race = _sample_race()
+    # Set Runner 1 as an unraced debutant with zero starts/cadence to test strict 5.0 lock on all 6 qualitative/text factors
+    race["runners"][0]["last_twenty_starts"] = ""
     track_meta = {"name": "Royal Randwick", "home_straight_m": 410, "turning": "Clockwise"}
     weather = {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 5.0, "rain_expected_mm": 0.0, "effect": "Calm"}
 
@@ -89,8 +91,9 @@ def test_strict_neutral_fallback_and_anti_hallucination_guard():
     assert len(scored) == 9
     assert len(scored[0]["audit_23pt"]) == 25
 
-    # Verify missing text fields are strictly 5.0 / "No data available"
-    audit_map = {a["key"]: a for a in scored[0]["audit_23pt"]}
+    # Verify missing text fields on debutant Runner 1 are strictly 5.0 / "No data available"
+    r1_init = next(r for r in scored if r["runner_number"] == 1)
+    audit_map = {a["key"]: a for a in r1_init["audit_23pt"]}
     for key in ("recent_trials", "injury_history", "stewards_comments", "trainer_jockey_commentary", "youtube_transcripts", "turf_press_intel"):
         assert audit_map[key]["score"] == NEUTRAL_SCORE
         assert audit_map[key]["reason"] == NO_DATA_LABEL
@@ -469,7 +472,7 @@ def test_nsw_freefields_parsers_and_general_youtube_matching():
 
     assert r1_aud["recent_trials"]["has_data"] is True and r1_aud["recent_trials"]["score"] > 7.5
     assert r1_aud["stewards_comments"]["has_data"] is True and r1_aud["stewards_comments"]["score"] > 6.5
-    assert r1_aud["injury_history"]["has_data"] is True and r1_aud["injury_history"]["score"] == NEUTRAL_SCORE
+    assert r1_aud["injury_history"]["has_data"] is True and r1_aud["injury_history"]["score"] == 5.4
     assert r2_aud["injury_history"]["has_data"] is True and r2_aud["injury_history"]["score"] < 4.0
 
     # General YouTube preview matching
@@ -1096,3 +1099,145 @@ def test_track_transition_bias_reset_news_rss_gap_fill_and_country_feature():
     assert scrubbed["runners"][0]["live_win"] == 1.65  # strictly pre-jump flucs[-2], NOT final SP 1.55!
     assert scrubbed["runners"][0]["flucs"] == [2.3, 1.65]
     assert scrubbed["runners"][1]["live_win"] == 4.0   # 2-element flucs uses opening, never final SP 3.2!
+
+
+def test_nationwide_extraction_lookahead_guard_venue_rss_and_pre_race_intel_archive(tmp_path):
+    from datetime import datetime, timezone
+    from pipeline.src.engine.scorer_24pt import score_race_25pt
+    from pipeline.src.firestore_client import FirestoreStore
+    from pipeline.src.jobs.rebuild_date_blind import scrub_event_blind
+    from pipeline.src.sources.ladbrokes import extract_runner_preview_comments, filter_runs_before_date
+    from pipeline.src.sources.news_rss import (
+        archive_pre_race_intel,
+        is_post_race_headline,
+        load_archived_pre_race_intel,
+        parse_racing_rss_feed,
+    )
+    from pipeline.src.sources.youtube_feed import is_post_race_youtube_title
+
+    # 1) Strict start_date < race_date lookahead filtering on past_performances & trials
+    raw_runs = [
+        {"start_date": "2026-11-29", "position": 1, "venue": "Warrnambool", "class": "Future Same-Day Run"},
+        {"start_date": "2026-12-03", "position": 1, "venue": "Geelong", "class": "Future Run"},
+        {"start_date": "2026-11-18", "position": 1, "venue": "Cranbourne", "race_type": "Barrier Trial", "margin": 0.0},
+        {"start_date": "2026-11-10", "position": 3, "venue": "Pakenham", "class": "BM64", "margin": 1.2},
+        {"start_date": "2026-10-28", "position": 2, "venue": "Mornington", "class": "BM64", "margin": 0.4},
+    ]
+    pre_only = filter_runs_before_date(raw_runs, "2026-11-29")
+    assert len(pre_only) == 3
+    assert all(r["start_date"] < "2026-11-29" for r in pre_only)
+
+    # 2) Nationwide Ladbrokes preview comment parsing + trials, stewards excuses, bleeder warning, and spell/cadence scoring
+    race = _sample_race(field_size=6)
+    race["date"] = "2026-11-29"
+    race["state"] = "VIC"
+    race["meeting_name"] = "Warrnambool"
+    race["race_comment"] = (
+        "RUNNER 1 (1) looks well placed after being checked and held up in the straight at Geelong last start. "
+        "RUNNER 2 (2) was reported as a bleeder following a post-race vet exam two starts ago. "
+        "RUNNER 3 (3) impressed when winning a recent jumpout at Cranbourne."
+    )
+    previews = extract_runner_preview_comments(race["race_comment"], race["runners"])
+    for r in race["runners"]:
+        r["race_preview_note"] = previews.get(r["runner_number"], "")
+        r["form_comment"] = r["race_preview_note"]
+
+    # Runner 1: 2+ starts in last 45d (active injury-free cadence = 5.4) + recent trial <= 28d (8.7) + hard-luck stewards excuse (7.6)
+    race["runners"][0]["past_performances"] = raw_runs
+    # Runner 2: bleeder vet warning (2.5-4.0)
+    race["runners"][1]["past_performances"] = [{"start_date": "2026-11-12", "position": 8, "comment": "Slow to begin; bleeder vet exam"}]
+    # Runner 4: >150d spell without a trial -> 3.8-4.4 soundness/fitness query
+    race["runners"][3]["last_twenty_starts"] = ""
+    race["runners"][3]["past_performances"] = [{"start_date": "2026-05-01", "position": 4, "venue": "Bendigo"}]
+    # Runner 5: >120d spell WITH a cleared recent trial -> 5.8
+    race["runners"][4]["last_twenty_starts"] = ""
+    race["runners"][4]["past_performances"] = [
+        {"start_date": "2026-11-20", "position": 2, "venue": "Ballarat", "race_type": "Jumpout", "margin": 0.5},
+        {"start_date": "2026-06-15", "position": 3, "venue": "Ballarat", "class": "BM64"},
+    ]
+    # Scrub blind preserves pre-race preview & strips future runs >= 2026-11-29
+    clean_race = scrub_event_blind(race, race_date_str="2026-11-29")
+    assert len(clean_race["runners"][0]["past_performances"]) == 3
+
+    track_meta = {"name": "Warrnambool", "home_straight_m": 305, "turning": "Anti-clockwise"}
+    weather = {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 5.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+    scored = score_race_25pt(clean_race, track_meta, weather)
+    aud = {r["runner_number"]: {a["key"]: a for a in r["audit_23pt"]} for r in scored}
+
+    # Verify #8 Recent Trials extracted nationwide (VIC) with <=28d recency boost & jumpout preview note
+    assert aud[1]["recent_trials"]["has_data"] is True and aud[1]["recent_trials"]["score"] >= 8.4
+    assert aud[3]["recent_trials"]["has_data"] is True and aud[3]["recent_trials"]["score"] >= 7.0
+    # Verify #21 Stewards Comments nationwide: hard-luck excuse (6.0-7.8) vs bleeder warning (2.5-4.0)
+    assert 6.0 <= aud[1]["stewards_comments"]["score"] <= 7.8
+    assert 2.5 <= aud[2]["stewards_comments"]["score"] <= 4.0
+    # Verify #20 Injury & Vet History nationwide: active cadence (5.4), bleeder (2.5-4.0), >150d no trial (3.8-4.4), >120d w/ trial (5.8)
+    assert aud[1]["injury_history"]["score"] == 5.4
+    assert 2.5 <= aud[2]["injury_history"]["score"] <= 4.0
+    assert 3.8 <= aud[4]["injury_history"]["score"] <= 4.4
+    assert aud[5]["injury_history"]["score"] == 5.8
+
+    # 3) Venue/race/stable-level matching in GeminiBatchAnalyzer + post-race "review" headline block
+    assert is_post_race_headline("Sandown Stakes post-race review") is True
+    assert is_post_race_youtube_title("Flemington Saturday Racing Review & Replays") is True
+
+    cutoff = datetime(2026, 11, 29, 1, 0, 0, tzinfo=timezone.utc)
+    rss_xml = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>Warrnambool Tips &amp; Trackwork: Chris Waller stable brings sharp R1 contender</title>
+        <link>https://www.racenet.com.au/news/warrnambool-tips-trackwork</link>
+        <pubDate>Sat, 28 Nov 2026 21:30:00 GMT</pubDate>
+        <description>Warrnambool R1 preview highlights the Waller stable and James McDonald booking.</description>
+        <source url="https://www.racenet.com.au">Racenet</source>
+      </item>
+      <item>
+        <title>Warrnambool Post-Race Review</title>
+        <link>https://www.racenet.com.au/news/warrnambool-review</link>
+        <pubDate>Sat, 28 Nov 2026 22:00:00 GMT</pubDate>
+        <source url="https://www.racenet.com.au">Racenet</source>
+      </item>
+    </channel></rss>"""
+    parsed_rss = parse_racing_rss_feed(rss_xml, "Racenet", cutoff_utc=cutoff, lookback_hours=72.0)
+    assert len(parsed_rss) == 1
+
+    # Archive to pre_race_intel & reload strictly < cutoff_utc (post-cutoff item must be rejected!)
+    store = FirestoreStore(dry_run=True, local_dir=str(tmp_path))
+    yt_items = [
+        {"channel": "Racing.com", "video_id": "ytPre1", "title": "Warrnambool Jericho Cup Preview & Tips", "description": "R1 trackwork strong for Waller camp.", "published_at": "2026-11-28T20:00:00+00:00"},
+        {"channel": "Racing.com", "video_id": "ytPost1", "title": "Warrnambool Late Post-Jump Clip", "description": "After cutoff", "published_at": "2026-11-29T04:00:00+00:00"},
+    ]
+    counts = archive_pre_race_intel(store, "2026-11-29", "warrnambool", "Warrnambool", cutoff_utc=cutoff, rss_articles=parsed_rss, yt_videos=yt_items)
+    assert counts == {"rss": 1, "youtube": 1}
+    loaded_rss, loaded_yt = load_archived_pre_race_intel(store, "2026-11-29", "warrnambool", cutoff_utc=cutoff)
+    assert len(loaded_rss) == 1 and len(loaded_yt) == 1 and loaded_yt[0]["video_id"] == "ytPre1"
+
+    # Gemini venue/race/stable-level scoring (!= 5.0) while unmentioned runner with ungrounded text stays 5.0
+    news_ctx = f"[Racenet]: {loaded_rss[0]['title']} — {loaded_rss[0]['description']}"
+    yt_ctx = f"[YouTube Racing.com | {loaded_yt[0]['title']}]: {loaded_yt[0]['description']}"
+    clean_race["scored_runners"] = score_race_25pt(clean_race, track_meta, weather, youtube_transcript=yt_ctx, news_intel=news_ctx)
+    analyzer = GeminiBatchAnalyzer(api_key="")
+    ai_race = {
+        "race_id": clean_race["race_id"],
+        "runners": [
+            {
+                "runner_number": 1,
+                "factor_overrides": {
+                    "turf_press_intel": {"score": 7.6, "reason": "Racenet Warrnambool R1 preview highlights Chris Waller stable & trackwork."},
+                    "youtube_transcripts": {"score": 7.2, "reason": "Racing.com Warrnambool preview notes strong Waller camp trackwork in R1."},
+                },
+            },
+            {
+                "runner_number": 6,
+                "factor_overrides": {
+                    "turf_press_intel": {"score": 8.5, "reason": "Fabricated praise without grounding."},
+                    "youtube_transcripts": {"score": 8.5, "reason": "Fabricated video quote."},
+                },
+            },
+        ],
+    }
+    analyzer._apply_validated_overrides(clean_race, ai_race, youtube_transcript=yt_ctx, news_intel=news_ctx)
+    aud_after = {r["runner_number"]: {a["key"]: a for a in r["audit_23pt"]} for r in clean_race["scored_runners"]}
+    assert aud_after[1]["turf_press_intel"]["score"] > 6.5
+    assert aud_after[1]["youtube_transcripts"]["score"] > 6.0
+    assert aud_after[6]["turf_press_intel"]["score"] == NEUTRAL_SCORE
+    assert aud_after[6]["youtube_transcripts"]["score"] == NEUTRAL_SCORE

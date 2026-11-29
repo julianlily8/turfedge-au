@@ -14,7 +14,7 @@ from pipeline.src.engine.scorer_23pt import compute_meeting_bias, score_race_23p
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.sources.ladbrokes import LadbrokesSource, normalize_track_condition_band
-from pipeline.src.sources.news_rss import NewsRssSource
+from pipeline.src.sources.news_rss import NewsRssSource, archive_pre_race_intel, load_archived_pre_race_intel
 from pipeline.src.sources.youtube import fetch_transcripts_for_urls, load_configured_youtube_urls
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -160,6 +160,7 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             for sr in (pr.get("scored_runners") or [])
             if not sr.get("is_scratched")
         ]
+        archived_rss, _ = load_archived_pre_race_intel(store, date_str, slug, cutoff_utc=rss_cutoff)
         news_urls, news_intel = news_rss.fetch_meeting_news(
             daily_articles=daily_news_articles,
             meeting_name=meeting_name,
@@ -167,6 +168,15 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             runner_names=pending_runner_names,
             cutoff_utc=rss_cutoff,
             lookback_hours=72.0,
+            archived_articles=archived_rss,
+        )
+        archive_pre_race_intel(
+            store=store,
+            date_str=date_str,
+            meeting_slug=slug,
+            meeting_name=meeting_name,
+            cutoff_utc=rss_cutoff,
+            rss_articles=news_rss.last_matched_articles,
         )
 
         refreshed_races: List[Dict[str, Any]] = []

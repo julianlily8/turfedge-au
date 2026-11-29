@@ -30,6 +30,33 @@ _BOILERPLATE_LINE_RE = re.compile(
     re.IGNORECASE,
 )
 
+_YT_POST_RACE_PHRASES = (
+    "wins the",
+    "results",
+    "replays",
+    "stewards report",
+    "post-race",
+    "post race",
+    "wins at",
+    "takes out",
+    "claims the",
+    "full replay",
+    "race replay",
+)
+_YT_POST_RACE_WORD_RE = re.compile(r"\b(?:result|replay|review|winner|won)\b", re.IGNORECASE)
+
+
+def is_post_race_youtube_title(title: str) -> bool:
+    """Return True if a YouTube title looks like a post-race wrap, replay, or review."""
+    t = re.sub(r"\s+", " ", (title or "")).strip().lower()
+    if not t:
+        return True
+    if any(p in t for p in _YT_POST_RACE_PHRASES):
+        return True
+    if _YT_POST_RACE_WORD_RE.search(t):
+        return True
+    return False
+
 
 def clean_media_description(raw: str, max_chars: int = 2400) -> str:
     """Clean YouTube <media:description> by dropping boilerplate social/RG footers while keeping tips & timestamps."""
@@ -107,6 +134,8 @@ def parse_youtube_atom_feed(
         raw_description = (desc_el.text or "").strip() if desc_el is not None else ""
         description = clean_media_description(raw_description)
         if not video_id or not title:
+            continue
+        if is_post_race_youtube_title(title):
             continue
 
         published_dt = None
@@ -275,6 +304,7 @@ class YouTubeFeedDiscovery:
         self.http = http
         self.cfg = load_youtube_channels_config()
         self._transcript_cache: Dict[str, str] = {}
+        self.last_matched_videos: List[Dict[str, Any]] = []
 
     def _get_cached_transcript(self, url: str) -> str:
         if url not in self._transcript_cache:
@@ -348,6 +378,7 @@ class YouTubeFeedDiscovery:
 
         urls: List[str] = []
         transcript_parts: List[str] = []
+        matched_records: List[Dict[str, Any]] = []
         seen_urls = set()
 
         # 1) Venue-matched Atom XML videos: always capture <title> + <media:description>, plus best-effort captions
@@ -357,6 +388,7 @@ class YouTubeFeedDiscovery:
                 continue
             seen_urls.add(u)
             urls.append(u)
+            matched_records.append(v)
 
             meta_text = build_video_metadata_text(v)
             captions = self._get_cached_transcript(u)
@@ -404,6 +436,7 @@ class YouTubeFeedDiscovery:
                     )
                     seen_urls.add(u)
                     urls.append(u)
+                    matched_records.append(v)
                     captions = self._get_cached_transcript(u)
                     combined_entry = "\n".join(part for part in (meta_text, captions) if part).strip()
                     transcript_parts.append(combined_entry)
@@ -436,10 +469,12 @@ class YouTubeFeedDiscovery:
                     )
                     seen_urls.add(u)
                     urls.append(u)
+                    matched_records.append(v)
                     meta_text = build_video_metadata_text(v)
                     combined_entry = "\n".join(part for part in (meta_text, tx) if part).strip()
                     transcript_parts.append(combined_entry)
 
+        self.last_matched_videos = matched_records
         if not transcript_parts:
             return urls, ""
 

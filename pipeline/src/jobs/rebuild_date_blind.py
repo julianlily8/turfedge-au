@@ -12,8 +12,8 @@ from pipeline.src.engine.scorer_23pt import attach_enrichment_to_runners, comput
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.jobs.post_race_settle import run_settlement_for_date
-from pipeline.src.sources.ladbrokes import LadbrokesSource
-from pipeline.src.sources.news_rss import NewsRssSource
+from pipeline.src.sources.ladbrokes import LadbrokesSource, filter_runs_before_date
+from pipeline.src.sources.news_rss import NewsRssSource, archive_pre_race_intel, load_archived_pre_race_intel
 from pipeline.src.sources.nsw_freefields import NswFreeFieldsSource, parse_ladbrokes_blog_notes
 from pipeline.src.sources.weather import WeatherSource
 from pipeline.src.sources.youtube import load_configured_youtube_urls
@@ -35,27 +35,59 @@ FORBIDDEN_RUNNER_KEYS = {
 }
 
 
-def scrub_event_blind(ev: Dict[str, Any]) -> Dict[str, Any]:
+_POST_RACE_COMMENT_MARKERS = (
+    "won easily",
+    "won by ",
+    "official result",
+    "wins the",
+    "finished 1st",
+    "beat home",
+    "paid $",
+)
+
+
+def _scrub_post_race_comment(text: str) -> str:
+    """Keep strictly pre-race preview copy while blanking any post-race wrap commentary."""
+    s = (text or "").strip()
+    if not s:
+        return ""
+    sl = s.lower()
+    if any(m in sl for m in _POST_RACE_COMMENT_MARKERS):
+        return ""
+    return s
+
+
+def scrub_event_blind(ev: Dict[str, Any], race_date_str: str = "") -> Dict[str, Any]:
     """
     Strictly strip ALL post-race results, dividends, margins, finishing positions, and
     post-race wrap commentary from a race event BEFORE scoring, Gemini, or exotic pricing.
-    Also reconstructs pre-jump odds from `flucs` without leaking final SPs:
+    Also enforces start_date < race_date_str on past_performances, trial_runs, and structured
+    last_twenty_starts, and reconstructs pre-jump odds from `flucs` without leaking final SPs:
       - len(flucs) >= 3 -> opening_win = flucs[0], live_win = flucs[-2] (pre-jump fluc before final SP)
       - len(flucs) == 2 -> opening_win = flucs[0], live_win = flucs[0]
       - len(flucs) == 1 -> opening_win = flucs[0], live_win = flucs[0]
     """
+    eff_date = (race_date_str or ev.get("date") or "").strip()[:10]
     clean = dict(ev)
     clean["status"] = "Open"
     clean["results"] = []
     clean["dividends"] = {}
-    clean["race_comment"] = ""
+    clean["race_comment"] = _scrub_post_race_comment(ev.get("race_comment") or "")
     clean.pop("official_top4", None)
     clean.pop("settlement", None)
 
     clean_runners: List[Dict[str, Any]] = []
     for r in ev.get("runners") or []:
         cr = {k: v for k, v in r.items() if k not in FORBIDDEN_RUNNER_KEYS}
-        cr["form_comment"] = ""
+        cr["form_comment"] = _scrub_post_race_comment(cr.get("form_comment") or "")
+        cr["race_preview_note"] = _scrub_post_race_comment(cr.get("race_preview_note") or "")
+        if eff_date:
+            if isinstance(cr.get("past_performances"), list):
+                cr["past_performances"] = filter_runs_before_date(cr["past_performances"], eff_date)
+            if isinstance(cr.get("trial_runs"), list):
+                cr["trial_runs"] = filter_runs_before_date(cr["trial_runs"], eff_date)
+            if isinstance(cr.get("last_twenty_starts"), list):
+                cr["last_twenty_starts"] = filter_runs_before_date(cr["last_twenty_starts"], eff_date)
         flucs = [float(x) for x in (cr.get("flucs") or []) if x is not None and float(x) > 1.0]
         if len(flucs) >= 3:
             cr["opening_win"] = flucs[0]
@@ -128,6 +160,7 @@ def run_blind_two_phase_rebuild(
     daily_news_articles = news_rss.fetch_daily_articles(
         cutoff_utc=yt_cutoff_utc,
         lookback_hours=max(yt_lookback_hours, 72.0),
+        historical=True,
     )
     nsw_trials_by_horse = nsw_ff.fetch_recent_trials(date_str, lookback_days=21, max_trial_meetings=6)
     ladbrokes_blog_html = nsw_ff.fetch_ladbrokes_daily_blog_html(date_str)
@@ -166,7 +199,7 @@ def run_blind_two_phase_rebuild(
                 "dividends": raw_ev.get("dividends") or {},
                 "status": raw_ev.get("status") or "Final",
             }
-            ev = scrub_event_blind(raw_ev)
+            ev = scrub_event_blind(raw_ev, race_date_str=date_str)
 
             rail_position = ev.get("rail_position") or rail_position
             ev["date"] = date_str
@@ -195,8 +228,12 @@ def run_blind_two_phase_rebuild(
             aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["display_name"]],
         )
         blog_notes_map = parse_ladbrokes_blog_notes(ladbrokes_blog_html, all_runner_names)
+        archived_rss, archived_yt = load_archived_pre_race_intel(store, date_str, slug, cutoff_utc=yt_cutoff_utc)
+        merged_yt_pool = list(recent_yt_videos) + [
+            v for v in archived_yt if v.get("video_id") not in {x.get("video_id") for x in recent_yt_videos}
+        ]
         yt_urls, yt_transcript = yt_discovery.fetch_meeting_transcript(
-            recent_videos=recent_yt_videos,
+            recent_videos=merged_yt_pool,
             meeting_name=meeting["display_name"],
             aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["name"]],
             extra_urls=manual_yt_urls,
@@ -209,6 +246,17 @@ def run_blind_two_phase_rebuild(
             runner_names=all_runner_names,
             cutoff_utc=yt_cutoff_utc,
             lookback_hours=max(yt_lookback_hours, 72.0),
+            historical=True,
+            archived_articles=archived_rss,
+        )
+        archive_pre_race_intel(
+            store=store,
+            date_str=date_str,
+            meeting_slug=slug,
+            meeting_name=meeting["display_name"],
+            cutoff_utc=yt_cutoff_utc,
+            rss_articles=news_rss.last_matched_articles,
+            yt_videos=yt_discovery.last_matched_videos,
         )
 
         # Sequential Race-by-Race (R1 -> RN) Blind Selection & Progressive Track Bias Loop:
@@ -292,7 +340,7 @@ def run_blind_two_phase_rebuild(
                 "track_home_straight": ev["track_home_straight"] or meeting["track_meta"].get("home_straight_m"),
                 "weather": weather,
                 "meeting_bias": progressive_bias,
-                "race_comment": "",
+                "race_comment": ev.get("race_comment") or "",
                 "prize_money": ev["prize_money"],
                 "positions_paid": ev["positions_paid"],
                 "scored_runners": ev["scored_runners"],
@@ -389,10 +437,156 @@ def run_blind_two_phase_rebuild(
         exotic_skip_counts,
     )
 
-    # PHASE B: Attach official Ladbrokes finishing orders/dividends & settle all 30 races + 4 Quaddies
+    # PHASE B: Attach official Ladbrokes finishing orders/dividends & settle all races + Quaddies
     logger.info("=== PHASE B: Official Post-Race Result Attachment & Settlement for %s ===", date_str)
     run_settlement_for_date(date_str, store=store, http=http)
+    _log_global_firestore_audit(store)
     logger.info("=== Blind Two-Phase Rebuild Complete for %s ===", date_str)
+
+
+def _log_global_firestore_audit(store: FirestoreStore) -> None:
+    """Log overall Firestore Coverage Audit (0 Missing check), 25-factor LIVE Coverage %, and 9-strategy POT%."""
+    try:
+        from pipeline.src.engine.scorer_23pt import load_factor_weights
+
+        meetings = store.list_collection("meetings", limit=1000)
+        races = store.list_collection("races", limit=2000)
+        settlements = store.list_collection("settlements", limit=2000)
+        intel_docs = store.list_collection("pre_race_intel", limit=1000)
+
+        settled_race_ids = {s.get("race_id") for s in settlements if s.get("kind") == "race" and s.get("race_id")}
+        settled_quaddie_keys = {
+            f"{s.get('date')}_{s.get('meeting_slug')}" for s in settlements if s.get("kind") == "quaddie"
+        }
+
+        tracked_finished = 0
+        tracked_settled = 0
+        missing_races = []
+        race_by_id = {}
+        for r in races:
+            rid = r.get("race_id")
+            if rid:
+                race_by_id[rid] = r
+            is_tracked = bool(r.get("pre_jump_analyzed") or r.get("baseline_analyzed"))
+            st = (r.get("status") or "").lower()
+            is_finished = st != "abandoned" and (
+                bool(r.get("settled")) or st in ("final", "settled", "closed", "paying") or bool(r.get("results"))
+            )
+            if is_tracked and is_finished:
+                tracked_finished += 1
+                if rid in settled_race_ids:
+                    tracked_settled += 1
+                else:
+                    missing_races.append(f"{r.get('meeting_name')} R{r.get('race_number')} ({r.get('date')})")
+
+        q_eligible = 0
+        q_settled = 0
+        missing_q = []
+        for m in meetings:
+            mkey = f"{m.get('date')}_{m.get('meeting_slug')}"
+            has_q = mkey in settled_quaddie_keys
+            legs = (m.get("quaddie_ticket") or {}).get("legs") or []
+            all4 = len(legs) == 4 and all(
+                bool(
+                    (race_by_id.get(lg.get("race_id")) or {}).get("settled")
+                    or (race_by_id.get(lg.get("race_id")) or {}).get("results")
+                )
+                for lg in legs
+            )
+            if all4 or has_q:
+                q_eligible += 1
+                if has_q:
+                    q_settled += 1
+                else:
+                    missing_q.append(f"{m.get('display_name') or m.get('name')} ({m.get('date')})")
+
+        logger.info(
+            "AUDIT_SUMMARY | Tracked Races Settled: %d/%d | Quaddies Settled: %d/%d | Missing: %d (races=%s, quaddies=%s) | pre_race_intel docs: %d",
+            tracked_settled,
+            tracked_finished,
+            q_settled,
+            q_eligible,
+            len(missing_races) + len(missing_q),
+            missing_races[:5],
+            missing_q[:5],
+            len(intel_docs),
+        )
+
+        # 25-Factor LIVE (!= 5.0) Coverage % + 9-Strategy POT% breakdown
+        factors = load_factor_weights().get("factors") or []
+        f_counts = {f["key"]: 0 for f in factors}
+        eligible_factor_races = 0
+
+        buckets = {
+            k: {"bets": 0, "wins": 0, "staked": 0.0, "ret": 0.0}
+            for k in ("win_all", "win_overlay", "srm_2leg", "srm_3leg", "srm_4leg", "exacta", "trifecta", "first4", "quaddie")
+        }
+
+        def _add(k: str, stake: float, won: bool, ret: float) -> None:
+            if stake <= 0:
+                return
+            b = buckets[k]
+            b["bets"] += 1
+            if won:
+                b["wins"] += 1
+            b["staked"] += stake
+            b["ret"] += ret
+
+        for s in settlements:
+            wa = s.get("win_all")
+            if isinstance(wa, dict):
+                w_void = bool(wa.get("void") or wa.get("scratched") or float(wa.get("stake") or 0) <= 0 or wa.get("finish_position") is None)
+                if not w_void:
+                    _add("win_all", float(wa["stake"]), bool(wa.get("won")), float(wa.get("return") or 0.0))
+                    fscores = s.get("top_runner_factor_scores") or {}
+                    if isinstance(fscores, dict):
+                        eligible_factor_races += 1
+                        for fk, sc in fscores.items():
+                            if fk in f_counts and isinstance(sc, (int, float)) and abs(float(sc) - 5.0) > 1e-6:
+                                f_counts[fk] += 1
+                    wo = s.get("win_overlay")
+                    if isinstance(wo, dict) and not wo.get("void") and float(wo.get("stake") or 0) > 0:
+                        _add("win_overlay", float(wo["stake"]), bool(wo.get("won")), float(wo.get("return") or 0.0))
+
+            for srm in s.get("srm") or []:
+                if not isinstance(srm, dict) or srm.get("void") or srm.get("skipped") or float(srm.get("stake") or 0) <= 0:
+                    continue
+                sk = f"srm_{int(srm.get('leg_count') or 0)}leg"
+                if sk in buckets:
+                    _add(sk, float(srm["stake"]), bool(srm.get("won")), float(srm.get("return") or 0.0))
+
+            for ek in ("exacta", "trifecta", "first4"):
+                ex = s.get(ek)
+                if isinstance(ex, dict) and not ex.get("void") and not ex.get("skipped") and float(ex.get("stake") or 0) > 0:
+                    _add(ek, float(ex["stake"]), bool(ex.get("won")), float(ex.get("return") or 0.0))
+
+            qd = s.get("quaddie")
+            if isinstance(qd, dict) and not qd.get("void") and float(qd.get("stake") or 0) > 0:
+                _add("quaddie", float(qd["stake"]), bool(qd.get("won")), float(qd.get("return") or 0.0))
+
+        for k, b in buckets.items():
+            net = round(b["ret"] - b["staked"], 2)
+            pot = round((net / b["staked"]) * 100.0, 1) if b["staked"] > 0 else 0.0
+            sr = round((b["wins"] / b["bets"]) * 100.0, 1) if b["bets"] > 0 else 0.0
+            logger.info(
+                "AUDIT_POT | %-12s | bets=%3d | wins=%3d (%5.1f%%) | staked=$%7.2f | ret=$%8.2f | net=%+8.2f | POT=%+6.1f%%",
+                k,
+                b["bets"],
+                b["wins"],
+                sr,
+                b["staked"],
+                b["ret"],
+                net,
+                pot,
+            )
+
+        for f in factors:
+            fk = f["key"]
+            cnt = f_counts[fk]
+            pct = round((cnt / eligible_factor_races) * 100.0, 1) if eligible_factor_races > 0 else 0.0
+            logger.info("AUDIT_FACTOR | %-26s | %-40s | live=%3d/%3d (%5.1f%%)", fk, f["label"], cnt, eligible_factor_races, pct)
+    except Exception as exc:
+        logger.warning("Global Firestore audit summary failed (non-fatal): %s", exc)
 
 
 def main() -> None:

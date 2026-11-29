@@ -14,7 +14,7 @@ from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.jobs.pre_jump_analyze import parse_utc_timestamp
 from pipeline.src.sources.ladbrokes import LadbrokesSource
-from pipeline.src.sources.news_rss import NewsRssSource
+from pipeline.src.sources.news_rss import NewsRssSource, archive_pre_race_intel, load_archived_pre_race_intel
 from pipeline.src.sources.nsw_freefields import NswFreeFieldsSource, parse_ladbrokes_blog_notes
 from pipeline.src.sources.weather import WeatherSource
 from pipeline.src.sources.youtube import load_configured_youtube_urls
@@ -243,14 +243,18 @@ def run_morning_ingest(
         )
         blog_notes_map = parse_ladbrokes_blog_notes(ladbrokes_blog_html, all_runner_names)
 
+        rss_cutoff = _compute_meeting_rss_cutoff(fetched_events, now_utc)
+        archived_rss, archived_yt = load_archived_pre_race_intel(store, date_str, slug, cutoff_utc=rss_cutoff)
+        merged_yt_pool = list(recent_yt_videos) + [
+            v for v in archived_yt if v.get("video_id") not in {x.get("video_id") for x in recent_yt_videos}
+        ]
         yt_urls, yt_transcript = yt_discovery.fetch_meeting_transcript(
-            recent_videos=recent_yt_videos,
+            recent_videos=merged_yt_pool,
             meeting_name=meeting["display_name"],
             aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["name"]],
             extra_urls=manual_yt_urls,
             runner_names=all_runner_names,
         )
-        rss_cutoff = _compute_meeting_rss_cutoff(fetched_events, now_utc)
         news_urls, news_intel = news_rss.fetch_meeting_news(
             daily_articles=daily_news_articles,
             meeting_name=meeting["display_name"],
@@ -258,6 +262,16 @@ def run_morning_ingest(
             runner_names=all_runner_names,
             cutoff_utc=rss_cutoff,
             lookback_hours=72.0,
+            archived_articles=archived_rss,
+        )
+        archive_pre_race_intel(
+            store=store,
+            date_str=date_str,
+            meeting_slug=slug,
+            meeting_name=meeting["display_name"],
+            cutoff_utc=rss_cutoff,
+            rss_articles=news_rss.last_matched_articles,
+            yt_videos=yt_discovery.last_matched_videos,
         )
 
         for ev in fetched_events:
