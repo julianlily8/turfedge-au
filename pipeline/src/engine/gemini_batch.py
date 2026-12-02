@@ -4,9 +4,12 @@ import json
 import logging
 import os
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pipeline.src.engine.scorer_23pt import NEUTRAL_SCORE, NO_DATA_LABEL, STRICT_TEXT_FACTORS, clamp, load_factor_weights
+from pipeline.src.sources.betfair_bsp import normalize_horse_name
+from pipeline.src.sources.youtube import canonical_youtube_url, extract_video_id
+from pipeline.src.sources.youtube_feed import is_eligible_preview_duration
 
 logger = logging.getLogger(__name__)
 
@@ -180,7 +183,144 @@ class GeminiBatchAnalyzer:
 
         return {"used_gemini": updated_count > 0, "model": used_model if updated_count else None, "races_updated": updated_count}
 
-    def _call_gemini_with_retry(self, client: Any, types: Any, prompt: str) -> Optional[Dict[str, Any]]:
+    def extract_youtube_runner_sentiments(
+        self,
+        meeting_name: str,
+        video_records: List[Dict[str, Any]],
+        runner_names: List[str],
+        already_extracted_ids: Optional[List[str]] = None,
+        max_videos: int = 2,
+    ) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+        """
+        Pass verified pre-cutoff public YouTube watch URLs (`<= 30m`) directly to Gemini via
+        `types.Part(file_data=types.FileData(file_uri=url))` ONCE per matched video per meeting
+        to extract a grounded `{norm_horse_name: {name, score, note, channel, video_id, published_at}}`
+        sentiment map for caching in Firestore `pre_race_intel`.
+        """
+        if not self.is_configured or not video_records or not runner_names:
+            return {}, []
+
+        try:
+            from google import genai
+            from google.genai import types
+        except ImportError:
+            logger.warning("google-genai not installed; skipping native Gemini YouTube audio/video extraction.")
+            return {}, []
+
+        extracted_set = {str(x).strip() for x in (already_extracted_ids or []) if str(x).strip()}
+        norm_to_canonical: Dict[str, str] = {}
+        for rname in runner_names:
+            c = (rname or "").strip()
+            nk = normalize_horse_name(c)
+            if nk and nk not in norm_to_canonical:
+                norm_to_canonical[nk] = c
+        if not norm_to_canonical:
+            return {}, []
+
+        # Select up to `max_videos` eligible (<= 30m), uncached public YouTube watch URLs
+        eligible: List[Dict[str, Any]] = []
+        seen_vids = set(extracted_set)
+        for v in video_records:
+            if len(eligible) >= max_videos:
+                break
+            if not isinstance(v, dict):
+                continue
+            vid = extract_video_id(v.get("video_id") or v.get("url") or "")
+            if not vid or vid in seen_vids:
+                continue
+            if not is_eligible_preview_duration(v.get("duration_seconds")):
+                continue
+            watch_url = canonical_youtube_url(vid)
+            if not watch_url:
+                continue
+            seen_vids.add(vid)
+            eligible.append(dict(v, video_id=vid, url=watch_url))
+
+        if not eligible:
+            return {}, []
+
+        client = genai.Client(api_key=self.api_key)
+        runner_list_str = ", ".join(list(norm_to_canonical.values())[:90])
+        sentiments: Dict[str, Dict[str, Any]] = {}
+        newly_extracted_ids: List[str] = []
+
+        for v in eligible:
+            watch_url = v["url"]
+            vid = v["video_id"]
+            channel = (v.get("channel") or "YouTube").strip()
+            title = (v.get("title") or "").strip()
+            pub_at = (v.get("published_at") or "").strip()
+
+            prompt_text = (
+                f"You are analyzing an Australian horse racing pre-race preview video for {meeting_name}.\n"
+                f"VIDEO: [{channel}] {title}\n"
+                f"RUNNERS RACING AT {meeting_name.upper()}: {runner_list_str}\n\n"
+                "INSTRUCTIONS (STRICT ANTI-HALLUCINATION):\n"
+                "1. Listen to the audio and watch any on-screen graphics/tips in this video.\n"
+                "2. ONLY include horses from the RUNNERS list above that are ACTUALLY discussed, tipped, praised, or knocked in this video.\n"
+                "3. Assign each discussed horse a sentiment score from 1.5 to 9.5 (NOT 5.0):\n"
+                "   - 7.5-9.0: Best bet, strong push, standout trial/trackwork praise\n"
+                "   - 6.0-7.4: Positive mention, each-way/value hope, solid chance\n"
+                "   - 2.0-4.2: Lay, knock, risk/query, negative fitness or map assessment\n"
+                "4. Return valid JSON ONLY in this exact format (empty runners object {} if no listed runners are discussed):\n"
+                '{"runners": {"Exact Horse Name": {"score": 7.6, "note": "1 concise grounded sentence citing what the panelist said"}}}'
+            )
+
+            parts = [
+                types.Part(file_data=types.FileData(file_uri=watch_url)),
+                types.Part.from_text(text=prompt_text),
+            ]
+            parsed = self._call_gemini_with_retry(client, types, parts)
+            newly_extracted_ids.append(vid)
+            if not parsed or not isinstance(parsed, dict):
+                continue
+
+            raw_runners = parsed.get("runners") if isinstance(parsed.get("runners"), dict) else parsed
+            matched_here = 0
+            for raw_name, info in (raw_runners or {}).items():
+                if raw_name == "_model" or not isinstance(info, dict):
+                    continue
+                nk = normalize_horse_name(str(raw_name))
+                if nk not in norm_to_canonical:
+                    # Try substring fallback for minor punctuation/prefix differences
+                    nk_match = next((k for k in norm_to_canonical if k == nk or (len(nk) >= 5 and (nk in k or k in nk))), None)
+                    if not nk_match:
+                        continue
+                    nk = nk_match
+                try:
+                    sc = clamp(float(info.get("score", NEUTRAL_SCORE)), 1.5, 9.5)
+                except (TypeError, ValueError):
+                    continue
+                note = str(info.get("note") or info.get("reason") or "").strip()
+                if abs(sc - NEUTRAL_SCORE) <= 1e-6 or not note:
+                    continue
+                if nk in sentiments:
+                    prev_sc = float(sentiments[nk]["score"])
+                    sentiments[nk]["score"] = clamp(0.5 * prev_sc + 0.5 * sc, 1.5, 9.5)
+                    if note.lower() not in sentiments[nk]["note"].lower():
+                        sentiments[nk]["note"] = f"{sentiments[nk]['note']} | {note}"[:220]
+                else:
+                    sentiments[nk] = {
+                        "name": norm_to_canonical[nk],
+                        "score": sc,
+                        "note": note[:220],
+                        "channel": channel,
+                        "video_id": vid,
+                        "published_at": pub_at,
+                    }
+                matched_here += 1
+
+            logger.info(
+                "Native Gemini YouTube extraction [%s | %s] for %s: extracted %d runner sentiment(s)",
+                channel,
+                vid,
+                meeting_name,
+                matched_here,
+            )
+
+        return sentiments, newly_extracted_ids
+
+    def _call_gemini_with_retry(self, client: Any, types: Any, prompt: Any) -> Optional[Dict[str, Any]]:
         models_to_try = [PRIMARY_MODEL, FALLBACK_MODEL]
         for model_id in models_to_try:
             for attempt in range(3):

@@ -1430,3 +1430,260 @@ def test_first_starter_trial_recency_jockey_tier_fallback_multistart_stewards_an
     vids = parse_venue_youtube_google_rss(g_rss, "Bendigo", cutoff_utc=cutoff, lookback_hours=72.0)
     assert len(vids) == 1
     assert vids[0]["video_id"] == "abcDEF12345"
+
+
+def test_afternoon_ingest_preserves_locked_races_and_recovers_uningested_started_races(tmp_path, monkeypatch):
+    from pipeline.src.firestore_client import FirestoreStore
+    from pipeline.src.jobs import morning_ingest
+
+    store = FirestoreStore(dry_run=True, local_dir=str(tmp_path))
+
+    # Pre-seed R1 as an already-locked morning race that has since finished/jumped
+    locked_r1 = {
+        "race_id": "wf-r1",
+        "date": "2026-12-02",
+        "meeting_slug": "warwick-farm",
+        "meeting_name": "Warwick Farm",
+        "state": "NSW",
+        "tier": "Metro",
+        "race_number": 1,
+        "name": "Race 1 Locked",
+        "status": "Final",
+        "advertised_start": "2026-12-02T01:30:00Z",
+        "baseline_analyzed": True,
+        "pre_jump_analyzed": True,
+        "settled": False,
+        "win_selection": {"runner_number": 1, "name": "Locked Pick", "live_price": 3.2},
+        "scored_runners": [{"runner_number": 1, "name": "Locked Pick", "composite_score": 71.5}],
+        "top_10": [{"runner_number": 1, "name": "Locked Pick", "probabilities": {"win": 0.35}}],
+    }
+    store.set_doc("races", "wf-r1", locked_r1, merge=False)
+
+    fake_meeting = {
+        "meeting_id": "m-wf",
+        "meeting_slug": "warwick-farm",
+        "date": "2026-12-02",
+        "name": "Warwick Farm",
+        "display_name": "Warwick Farm",
+        "state": "NSW",
+        "tier": "Metro",
+        "track_condition": "Good4",
+        "track_condition_band": "Good",
+        "quaddie_races": [],
+        "track_meta": {"name": "Warwick Farm", "state": "NSW", "tier": "Metro", "home_straight_m": 326, "turning": "Clockwise", "aliases": ["Warwick Farm"]},
+        "races": [
+            {"race_id": "wf-r1", "race_number": 1, "name": "Race 1 Locked", "start_time": "2026-12-02T01:30:00Z", "status": "Final"},
+            {"race_id": "wf-r2", "race_number": 2, "name": "Race 2 Missed Morning", "start_time": "2026-12-02T02:05:00Z", "status": "Final"},
+            {"race_id": "wf-r3", "race_number": 3, "name": "Race 3 Upcoming Night", "start_time": "2099-12-02T10:00:00Z", "status": "Open"},
+        ],
+    }
+
+    def _mk_event(rid: str, rnum: int, status: str):
+        base = _sample_race(field_size=7)
+        base["race_id"] = rid
+        base["race_number"] = rnum
+        base["status"] = status
+        base["advertised_start"] = "2026-12-02T02:05:00Z" if rnum == 2 else "2099-12-02T10:00:00Z"
+        base["results"] = [{"position": 1, "runner_number": 1, "name": "Runner 1", "barrier": 1, "margin_length": 0.0}] if status == "Final" else []
+        base["dividends"] = {"exacta": 14.0} if status == "Final" else {}
+        base["runners"][0]["flucs"] = [4.0, 3.3, 2.8]  # final SP 2.8 must NOT leak when recovering R2!
+        base["runners"][0]["opening_win"] = 4.0
+        base["runners"][0]["live_win"] = 2.8
+        return base
+
+    fetched_ids = []
+
+    class _FakeLadbrokes:
+        def __init__(self, http): pass
+        def fetch_aus_meetings(self, date_str, include_country=False, include_country_features=True):
+            return [fake_meeting]
+        def fetch_race_event(self, race_id, use_cache=True):
+            fetched_ids.append(race_id)
+            if race_id == "wf-r2":
+                return _mk_event("wf-r2", 2, "Final")
+            return _mk_event("wf-r3", 3, "Open")
+
+    class _FakeWeather:
+        def __init__(self, http): pass
+        def fetch_track_weather(self, meta):
+            return {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 4.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+
+    class _FakeYt:
+        def __init__(self, http): self.last_matched_videos = []
+        def fetch_recent_channel_videos(self, **kwargs): return []
+        def fetch_meeting_transcript(self, **kwargs): return [], ""
+
+    class _FakeNews:
+        def __init__(self, http): self.last_matched_articles = []
+        def fetch_daily_articles(self, **kwargs): return []
+        def fetch_meeting_news(self, **kwargs): return [], ""
+
+    class _FakeNsw:
+        def __init__(self, http): pass
+        def fetch_recent_trials(self, *args, **kwargs): return {}
+        def fetch_ladbrokes_daily_blog_html(self, *args, **kwargs): return ""
+        def fetch_meeting_pre_stewards(self, *args, **kwargs): return False, {}
+
+    monkeypatch.setattr(morning_ingest, "FirestoreStore", lambda dry_run=False: store)
+    monkeypatch.setattr(morning_ingest, "LadbrokesSource", _FakeLadbrokes)
+    monkeypatch.setattr(morning_ingest, "WeatherSource", _FakeWeather)
+    monkeypatch.setattr(morning_ingest, "YouTubeFeedDiscovery", _FakeYt)
+    monkeypatch.setattr(morning_ingest, "NewsRssSource", _FakeNews)
+    monkeypatch.setattr(morning_ingest, "NswFreeFieldsSource", _FakeNsw)
+    monkeypatch.setattr(morning_ingest, "GeminiBatchAnalyzer", lambda: GeminiBatchAnalyzer(api_key=""))
+
+    morning_ingest.run_morning_ingest(date_str="2026-12-02", dry_run=True, force=False, evening_refresh=True)
+
+    # 1) R1 (already locked & started) was NEVER refetched or overwritten!
+    assert "wf-r1" not in fetched_ids
+    r1_saved = store.get_doc("races", "wf-r1")
+    assert r1_saved["win_selection"]["name"] == "Locked Pick"
+    assert r1_saved["scored_runners"][0]["composite_score"] == 71.5
+
+    # 2) R2 (uningested & already Final) was RECOVERED blind (pre-jump flucs[-2] = 3.3, NOT final SP 2.8, results scrubbed)
+    r2_saved = store.get_doc("races", "wf-r2")
+    assert r2_saved is not None
+    assert r2_saved["baseline_analyzed"] is True
+    assert r2_saved["recovered_post_jump"] is True
+    assert r2_saved["results"] == []
+    r2_runner1 = next(r for r in r2_saved["scored_runners"] if r["runner_number"] == 1)
+    assert r2_runner1["opening_win"] == 4.0
+    assert r2_runner1["live_win"] == 3.3
+
+    # 3) R3 (upcoming Open) was ingested normally & meeting doc retains ALL 3 races (never drops to 0R)
+    assert store.get_doc("races", "wf-r3") is not None
+    m_doc = store.get_doc("meetings", "2026-12-02_warwick-farm")
+    assert m_doc["race_count"] == 3
+    assert set(m_doc["race_ids"]) == {"wf-r1", "wf-r2", "wf-r3"}
+
+
+def test_youtube_data_api_playlist_duration_filter_and_native_gemini_file_uri_cache(tmp_path, monkeypatch):
+    from datetime import datetime, timezone
+    from pipeline.src.firestore_client import FirestoreStore
+    from pipeline.src.sources.news_rss import archive_pre_race_intel, load_archived_youtube_sentiments
+    from pipeline.src.sources.youtube import parse_iso8601_duration_seconds
+    from pipeline.src.sources.youtube_feed import (
+        YouTubeFeedDiscovery,
+        channel_id_to_uploads_playlist,
+        format_youtube_sentiments_text,
+    )
+
+    assert channel_id_to_uploads_playlist("UCn0dCf3kt0tGfU9_yXayY7Q") == "UUn0dCf3kt0tGfU9_yXayY7Q"
+    assert parse_iso8601_duration_seconds("PT18M45S") == 1125
+    assert parse_iso8601_duration_seconds("PT1H5M0S") == 3900
+    assert parse_iso8601_duration_seconds("PT30M0S") == 1800
+
+    # Mock YouTube Data API v3 playlistItems.list (UU...) + batched videos.list (duration <= 30m + strict < cutoff_utc)
+    cutoff = datetime(2026, 12, 2, 1, 0, 0, tzinfo=timezone.utc)
+    api_calls = []
+
+    def _fake_yt_api_get(self, endpoint, params):
+        api_calls.append((endpoint, dict(params)))
+        if endpoint == "playlistItems":
+            return {
+                "items": [
+                    {
+                        "snippet": {"title": "Warwick Farm Wednesday Preview & Best Bets", "description": "Full tips for Warwick Farm"},
+                        "contentDetails": {"videoId": "vidGood1234", "videoPublishedAt": "2026-12-01T21:00:00Z"},
+                    },
+                    {
+                        "snippet": {"title": "Warwick Farm 45-Minute Deep Dive Podcast", "description": "Long show"},
+                        "contentDetails": {"videoId": "vidLong5678", "videoPublishedAt": "2026-12-01T20:00:00Z"},
+                    },
+                    {
+                        "snippet": {"title": "Warwick Farm Post-Cutoff Late Video", "description": "After race 1"},
+                        "contentDetails": {"videoId": "vidPost9999", "videoPublishedAt": "2026-12-02T03:00:00Z"},
+                    },
+                    {
+                        "snippet": {"title": "Warwick Farm Full Race Replays & Results", "description": "Post race"},
+                        "contentDetails": {"videoId": "vidRply1111", "videoPublishedAt": "2026-12-01T22:00:00Z"},
+                    },
+                ]
+            }
+        if endpoint == "videos":
+            return {
+                "items": [
+                    {"id": "vidGood1234", "contentDetails": {"duration": "PT16M20S"}, "snippet": {"liveBroadcastContent": "none", "description": "Warwick Farm tips"}},
+                    {"id": "vidLong5678", "contentDetails": {"duration": "PT46M10S"}, "snippet": {"liveBroadcastContent": "none", "description": "Long podcast"}},
+                ]
+            }
+        return {}
+
+    disc = YouTubeFeedDiscovery(PoliteHttpClient(), api_key="fake-yt-key")
+    disc.cfg = {"lookback_hours": 72, "max_videos_per_meeting": 3, "channels": [{"name": "Racing.com", "channel_id": "UCn0dCf3kt0tGfU9_yXayY7Q"}]}
+    monkeypatch.setattr(YouTubeFeedDiscovery, "_yt_api_get", _fake_yt_api_get)
+
+    vids = disc.fetch_recent_channel_videos(lookback_hours=72.0, upper_bound_utc=cutoff, historical=True)
+    # Only vidGood1234 survives (vidLong5678 > 30m, vidPost9999 >= cutoff, vidRply1111 post-race replay!)
+    assert len(vids) == 1
+    assert vids[0]["video_id"] == "vidGood1234"
+    assert vids[0]["duration_seconds"] == 980
+    assert api_calls[0][0] == "playlistItems" and api_calls[0][1]["playlistId"] == "UUn0dCf3kt0tGfU9_yXayY7Q"
+    assert api_calls[1][0] == "videos" and "vidGood1234" in api_calls[1][1]["id"]
+
+    # Native Gemini FileData(file_uri=watch_url) extraction once per meeting + Firestore pre_race_intel caching
+    captured_parts = []
+    analyzer = GeminiBatchAnalyzer(api_key="fake-gemini-key")
+
+    def _fake_gemini_call(self, client, types_mod, prompt):
+        captured_parts.append(prompt)
+        return {
+            "runners": {
+                "Runner 1": {"score": 8.1, "note": "Racing.com panelist best bet off sharp Warwick Farm trial."},
+                "Runner 2": {"score": 3.4, "note": "Knocked for tricky wide gate."},
+            }
+        }
+
+    monkeypatch.setattr(GeminiBatchAnalyzer, "_call_gemini_with_retry", _fake_gemini_call)
+    sentiments, extracted_ids = analyzer.extract_youtube_runner_sentiments(
+        meeting_name="Warwick Farm",
+        video_records=vids,
+        runner_names=["Runner 1", "Runner 2", "Runner 3"],
+    )
+    assert extracted_ids == ["vidGood1234"]
+    assert "runner1" in sentiments and sentiments["runner1"]["score"] == 8.1
+    assert "runner2" in sentiments and sentiments["runner2"]["score"] == 3.4
+    # Verify native FileData(file_uri=https://www.youtube.com/watch?v=vidGood1234) part was passed!
+    assert len(captured_parts) == 1
+    assert captured_parts[0][0].file_data.file_uri == "https://www.youtube.com/watch?v=vidGood1234"
+
+    # Persist in Firestore pre_race_intel and verify zero re-extraction on cached reload
+    store = FirestoreStore(dry_run=True, local_dir=str(tmp_path))
+    archive_pre_race_intel(
+        store=store,
+        date_str="2026-12-02",
+        meeting_slug="warwick-farm",
+        meeting_name="Warwick Farm",
+        cutoff_utc=cutoff,
+        yt_videos=vids,
+        yt_runner_sentiments=sentiments,
+        yt_extracted_video_ids=extracted_ids,
+    )
+    loaded_sent, loaded_ids = load_archived_youtube_sentiments(store, "2026-12-02", "warwick-farm", cutoff_utc=cutoff)
+    assert loaded_ids == ["vidGood1234"]
+    assert loaded_sent["runner1"]["score"] == 8.1
+
+    # Re-calling extraction with already_extracted_ids skips Gemini completely (0 extra video calls!)
+    new_s, new_ids = analyzer.extract_youtube_runner_sentiments(
+        meeting_name="Warwick Farm",
+        video_records=vids,
+        runner_names=["Runner 1", "Runner 2"],
+        already_extracted_ids=loaded_ids,
+    )
+    assert new_s == {} and new_ids == [] and len(captured_parts) == 1
+
+    # Inject cached YouTube sentiments into score_race_23pt -> #23 youtube_transcripts flips POPULATED & non-neutral!
+    race = _sample_race(field_size=7)
+    track_meta = {"name": "Warwick Farm", "home_straight_m": 326, "turning": "Clockwise"}
+    weather = {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 4.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+    scored = score_race_23pt(
+        race,
+        track_meta,
+        weather,
+        youtube_transcript=format_youtube_sentiments_text(loaded_sent),
+        youtube_runner_sentiments=loaded_sent,
+    )
+    aud = {r["runner_number"]: {a["key"]: a for a in r["audit_23pt"]} for r in scored}
+    assert aud[1]["youtube_transcripts"]["populated"] is True and aud[1]["youtube_transcripts"]["score"] == 8.1
+    assert aud[2]["youtube_transcripts"]["populated"] is True and aud[2]["youtube_transcripts"]["score"] == 3.4
+    assert aud[3]["youtube_transcripts"]["populated"] is False and aud[3]["youtube_transcripts"]["score"] == NEUTRAL_SCORE

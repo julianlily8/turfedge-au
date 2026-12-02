@@ -13,11 +13,16 @@ from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.jobs.post_race_settle import run_settlement_for_date
 from pipeline.src.sources.ladbrokes import LadbrokesSource, filter_runs_before_date
-from pipeline.src.sources.news_rss import NewsRssSource, archive_pre_race_intel, load_archived_pre_race_intel
+from pipeline.src.sources.news_rss import (
+    NewsRssSource,
+    archive_pre_race_intel,
+    load_archived_pre_race_intel,
+    load_archived_youtube_sentiments,
+)
 from pipeline.src.sources.nsw_freefields import NswFreeFieldsSource, parse_ladbrokes_blog_notes
 from pipeline.src.sources.weather import WeatherSource
 from pipeline.src.sources.youtube import load_configured_youtube_urls
-from pipeline.src.sources.youtube_feed import YouTubeFeedDiscovery
+from pipeline.src.sources.youtube_feed import YouTubeFeedDiscovery, format_youtube_sentiments_text
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("rebuild_date_blind")
@@ -156,6 +161,7 @@ def run_blind_two_phase_rebuild(
     recent_yt_videos = yt_discovery.fetch_recent_channel_videos(
         lookback_hours=yt_lookback_hours,
         upper_bound_utc=yt_cutoff_utc,
+        historical=True,
     )
     daily_news_articles = news_rss.fetch_daily_articles(
         cutoff_utc=yt_cutoff_utc,
@@ -229,10 +235,11 @@ def run_blind_two_phase_rebuild(
         )
         blog_notes_map = parse_ladbrokes_blog_notes(ladbrokes_blog_html, all_runner_names)
         archived_rss, archived_yt = load_archived_pre_race_intel(store, date_str, slug, cutoff_utc=yt_cutoff_utc)
+        cached_yt_sentiments, cached_yt_ids = load_archived_youtube_sentiments(store, date_str, slug, cutoff_utc=yt_cutoff_utc)
         merged_yt_pool = list(recent_yt_videos) + [
             v for v in archived_yt if v.get("video_id") not in {x.get("video_id") for x in recent_yt_videos}
         ]
-        yt_urls, yt_transcript = yt_discovery.fetch_meeting_transcript(
+        yt_urls, yt_meta_text = yt_discovery.fetch_meeting_transcript(
             recent_videos=merged_yt_pool,
             meeting_name=meeting["display_name"],
             aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["name"]],
@@ -242,6 +249,16 @@ def run_blind_two_phase_rebuild(
             lookback_hours=max(yt_lookback_hours, 72.0),
             historical=True,
         )
+        new_yt_sentiments, newly_extracted_yt_ids = gemini.extract_youtube_runner_sentiments(
+            meeting_name=meeting["display_name"],
+            video_records=yt_discovery.last_matched_videos,
+            runner_names=all_runner_names,
+            already_extracted_ids=cached_yt_ids,
+        )
+        yt_runner_sentiments = {**cached_yt_sentiments, **new_yt_sentiments}
+        yt_sentiment_text = format_youtube_sentiments_text(yt_runner_sentiments)
+        yt_transcript = "\n\n".join(part for part in (yt_sentiment_text, yt_meta_text) if part)
+
         news_urls, news_intel = news_rss.fetch_meeting_news(
             daily_articles=daily_news_articles,
             meeting_name=meeting["display_name"],
@@ -260,6 +277,8 @@ def run_blind_two_phase_rebuild(
             cutoff_utc=yt_cutoff_utc,
             rss_articles=news_rss.last_matched_articles,
             yt_videos=yt_discovery.last_matched_videos,
+            yt_runner_sentiments=yt_runner_sentiments,
+            yt_extracted_video_ids=newly_extracted_yt_ids,
         )
 
         # Sequential Race-by-Race (R1 -> RN) Blind Selection & Progressive Track Bias Loop:
@@ -296,6 +315,7 @@ def run_blind_two_phase_rebuild(
                 meeting_bias=progressive_bias,
                 youtube_transcript=yt_transcript,
                 news_intel=news_intel,
+                youtube_runner_sentiments=yt_runner_sentiments,
             )
 
             # 3) Run Gemini strictly on scrubbed Race N + progressive_bias from 1..(N-1)

@@ -203,7 +203,10 @@ export function TabUpcoming({
         <div className="flex flex-wrap items-center gap-2">
           {filteredMeetings.map((m) => {
             const isSelected = activeMeeting?.meeting_slug === m.meeting_slug;
-            const rCount = races.filter((r) => r.meeting_slug === m.meeting_slug).length || m.race_count || 0;
+            const rCount = Math.max(
+              races.filter((r) => r.meeting_slug === m.meeting_slug).length,
+              m.race_count || 0
+            );
             return (
               <button
                 key={m.meeting_slug}
@@ -281,15 +284,23 @@ export function TabUpcoming({
                   <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-emerald-300">
                     SETTLED
                   </span>
+                ) : (r.status || '').toLowerCase() === 'abandoned' ? (
+                  <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-rose-300">
+                    ABANDONED
+                  </span>
                 ) : isFinalNoPick ? (
                   <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-amber-300 ring-1 ring-amber-500/30">
                     FINAL · NO PICK
                   </span>
                 ) : isFinished ? (
-                  <span className="rounded bg-slate-700 px-1.5 py-0.5 text-[10px] uppercase text-slate-300">
-                    {r.status}
+                  <span className="rounded bg-slate-700 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-slate-200">
+                    FINAL
                   </span>
-                ) : null}
+                ) : (
+                  <span className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold uppercase text-sky-300">
+                    OPEN
+                  </span>
+                )}
               </button>
             );
           })}

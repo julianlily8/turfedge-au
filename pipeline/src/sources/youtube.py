@@ -8,11 +8,15 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Dict, List, Optional
 
-import requests
-
 logger = logging.getLogger(__name__)
 
 YOUTUBE_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "youtube_urls.json"
+MAX_YOUTUBE_DURATION_SECONDS = 30 * 60  # 30 minutes max to stay well within Gemini's 8h/day video cap
+
+_ISO_DURATION_RE = re.compile(
+    r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$",
+    re.IGNORECASE,
+)
 
 
 def extract_video_id(url_or_id: str) -> Optional[str]:
@@ -31,6 +35,27 @@ def extract_video_id(url_or_id: str) -> Optional[str]:
     return None
 
 
+def canonical_youtube_url(url_or_id: str) -> Optional[str]:
+    """Return canonical public YouTube watch URL for an 11-character video ID or URL."""
+    vid = extract_video_id(url_or_id)
+    return f"https://www.youtube.com/watch?v={vid}" if vid else None
+
+
+def parse_iso8601_duration_seconds(duration_str: Optional[str]) -> Optional[int]:
+    """Parse YouTube Data API v3 ISO-8601 contentDetails.duration (e.g. 'PT14M32S', 'PT1H5M') into seconds."""
+    raw = (duration_str or "").strip()
+    if not raw:
+        return None
+    m = _ISO_DURATION_RE.match(raw)
+    if not m:
+        return None
+    days = int(m.group("days") or 0)
+    hours = int(m.group("hours") or 0)
+    minutes = int(m.group("minutes") or 0)
+    seconds = int(m.group("seconds") or 0)
+    return days * 86400 + hours * 3600 + minutes * 60 + seconds
+
+
 def load_configured_youtube_urls(date_str: str, meeting_slug: str, firestore_config: Optional[Dict] = None) -> List[str]:
     urls: List[str] = []
     if YOUTUBE_CONFIG_PATH.exists():
@@ -47,13 +72,13 @@ def load_configured_youtube_urls(date_str: str, meeting_slug: str, firestore_con
         urls.extend(day_map.get(meeting_slug, []))
         urls.extend(day_map.get("all", []))
 
-    # Deduplicate preserving order
     seen = set()
     unique: List[str] = []
     for u in urls:
-        if u and u not in seen:
-            seen.add(u)
-            unique.append(u)
+        canon = canonical_youtube_url(u) or u
+        if canon and canon not in seen:
+            seen.add(canon)
+            unique.append(canon)
     return unique
 
 
@@ -69,97 +94,10 @@ def _parse_timedtext_xml(xml_text: str) -> str:
         return ""
 
 
-def fetch_timedtext_captions(vid: str, max_chars: int = 8000, timeout: float = 8.0) -> str:
-    """
-    Lightweight fallback fetching YouTube timedtext caption tracks directly when
-    youtube-transcript-api fails or lacks manual tracks. Gracefully returns '' if blocked.
-    """
-    headers = {
-        "User-Agent": "Mozilla/5.0 (compatible; TurfEdgeAU/2.0; +https://horse-racing-app-jl.web.app)",
-        "Accept-Language": "en-AU,en;q=0.9",
-    }
-    # 1) Direct timedtext endpoints (manual + ASR English tracks)
-    for params in (
-        {"v": vid, "lang": "en"},
-        {"v": vid, "lang": "en-AU"},
-        {"v": vid, "lang": "en", "kind": "asr"},
-    ):
-        try:
-            resp = requests.get(
-                "https://www.youtube.com/api/timedtext",
-                params=params,
-                headers=headers,
-                timeout=timeout,
-            )
-            if resp.status_code == 200 and resp.text:
-                parsed = _parse_timedtext_xml(resp.text)
-                if parsed:
-                    return parsed[:max_chars]
-        except Exception:
-            continue
-
-    # 2) Watch-page captionTracks JSON fallback
-    try:
-        watch = requests.get(f"https://www.youtube.com/watch?v={vid}", headers=headers, timeout=timeout)
-        if watch.status_code == 200 and "captionTracks" in watch.text:
-            m = re.search(r'"captionTracks"\s*:\s*(\[.*?\])', watch.text)
-            if m:
-                tracks = json.loads(m.group(1))
-                for tr in tracks:
-                    if not isinstance(tr, dict):
-                        continue
-                    lang = str(tr.get("languageCode") or "").lower()
-                    base_url = str(tr.get("baseUrl") or "")
-                    if base_url and lang.startswith("en"):
-                        tr_resp = requests.get(base_url, headers=headers, timeout=timeout)
-                        if tr_resp.status_code == 200 and tr_resp.text:
-                            parsed = _parse_timedtext_xml(tr_resp.text)
-                            if parsed:
-                                return parsed[:max_chars]
-    except Exception:
-        pass
-    return ""
-
-
 def fetch_transcripts_for_urls(urls: List[str], max_chars_per_video: int = 8000) -> str:
     """
-    Fetch English YouTube preview transcripts via youtube-transcript-api with
-    YouTube timedtext caption track fallback, gracefully handling cloud IP blocks.
+    Datacenter HTTP caption scraping (timedtext / youtube-transcript-api) is disabled on cloud runners
+    because YouTube IP-blocks Azure/GitHub Actions runners. Audio/video transcription is now handled
+    natively via Gemini FileData(file_uri=watch_url) once per meeting and cached in pre_race_intel.
     """
-    if not urls:
-        return ""
-
-    yt_api_cls = None
-    try:
-        from youtube_transcript_api import YouTubeTranscriptApi
-        yt_api_cls = YouTubeTranscriptApi
-    except ImportError:
-        logger.warning("youtube-transcript-api not installed; using timedtext caption fallback.")
-
-    chunks: List[str] = []
-    for url in urls:
-        vid = extract_video_id(url)
-        if not vid:
-            continue
-        cleaned = ""
-        if yt_api_cls is not None:
-            try:
-                # Support both newer (>=1.x instance .fetch) and older (0.6.x static .get_transcript) APIs
-                if hasattr(yt_api_cls, "get_transcript"):
-                    segments = yt_api_cls.get_transcript(vid, languages=["en", "en-AU", "en-GB"])
-                    text = " ".join(seg.get("text", "") for seg in segments)
-                else:
-                    api = yt_api_cls()
-                    fetched = api.fetch(vid, languages=["en", "en-AU", "en-GB"])
-                    text = " ".join(getattr(seg, "text", "") for seg in fetched)
-                cleaned = re.sub(r"\s+", " ", text).strip()[:max_chars_per_video]
-            except Exception as exc:
-                logger.debug("youtube-transcript-api failed for %s (%s); trying timedtext fallback.", vid, exc)
-
-        if not cleaned:
-            cleaned = fetch_timedtext_captions(vid, max_chars=max_chars_per_video)
-
-        if cleaned:
-            chunks.append(f"[Video {vid}]: {cleaned}")
-
-    return "\n\n".join(chunks)
+    return ""

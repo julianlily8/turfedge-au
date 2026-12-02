@@ -5,6 +5,7 @@ import hashlib
 import html
 import json
 import logging
+import os
 import re
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
@@ -12,11 +13,20 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus
 
+import requests
+
 from pipeline.src.http_client import PoliteHttpClient
-from pipeline.src.sources.youtube import extract_video_id, fetch_transcripts_for_urls
+from pipeline.src.sources.youtube import (
+    MAX_YOUTUBE_DURATION_SECONDS,
+    canonical_youtube_url,
+    extract_video_id,
+    fetch_transcripts_for_urls,
+    parse_iso8601_duration_seconds,
+)
 
 logger = logging.getLogger(__name__)
 
+YOUTUBE_DATA_API_BASE = "https://www.googleapis.com/youtube/v3"
 CHANNELS_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "youtube_channels.json"
 ATOM_NS = {
     "atom": "http://www.w3.org/2005/Atom",
@@ -47,7 +57,7 @@ _YT_POST_RACE_PHRASES = (
     "full replay",
     "race replay",
 )
-_YT_POST_RACE_WORD_RE = re.compile(r"\b(?:result|replay|review|winner|won)\b", re.IGNORECASE)
+_YT_POST_RACE_WORD_RE = re.compile(r"\b(?:result|results|replay|replays|review|stewards|winner|won)\b", re.IGNORECASE)
 _YT_NON_THOROUGHBRED_RE = re.compile(
     r"\b(?:speedway|super rods?|supercars?|sandown 500|motogp|rally|drift|kart|nrl|afl|cricket|tennis|greyhound|harness|trot|pacer|pacers)\b",
     re.IGNORECASE,
@@ -245,37 +255,102 @@ def parse_youtube_atom_feed(
     return videos
 
 
+def channel_id_to_uploads_playlist(channel_id: str) -> str:
+    """Convert a YouTube channel ID ('UC...') to its uploads playlist ID ('UU...')."""
+    cid = (channel_id or "").strip()
+    if cid.startswith("UC") and len(cid) > 2:
+        return "UU" + cid[2:]
+    return cid
+
+
+def _parse_iso_utc(raw: str) -> Optional[datetime]:
+    s = (raw or "").strip()
+    if not s:
+        return None
+    try:
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except Exception:
+        return None
+
+
+def is_eligible_preview_duration(duration_seconds: Optional[int], max_seconds: int = MAX_YOUTUBE_DURATION_SECONDS) -> bool:
+    """Return True if video duration is unknown or within (0, max_seconds] (<= 30 minutes)."""
+    if duration_seconds is None:
+        return True
+    return 0 < int(duration_seconds) <= int(max_seconds)
+
+
+def format_youtube_sentiments_text(sentiments: Dict[str, Dict[str, Any]], max_chars: int = 3800) -> str:
+    """Format cached native-Gemini YouTube runner sentiment dict into compact grounded text."""
+    if not sentiments:
+        return ""
+    lines: List[str] = []
+    for item in sentiments.values():
+        if not isinstance(item, dict):
+            continue
+        name = (item.get("name") or "").strip()
+        note = (item.get("note") or "").strip()
+        ch = (item.get("channel") or "YouTube").strip()
+        sc = item.get("score")
+        if name and note:
+            sc_lbl = f"{float(sc):.1f}/10" if isinstance(sc, (int, float)) else ""
+            lines.append(f"[YouTube Audio Sentiment | {ch} | {name} ({sc_lbl})]: {note}")
+    return "\n".join(lines)[:max_chars]
+
+
+def _preview_priority_score(video: Dict[str, Any], venue_patterns: List[re.Pattern]) -> Tuple[int, str]:
+    """Score matched preview videos so venue-title & preview/tips videos come first."""
+    title = (video.get("title") or "").strip()
+    desc = (video.get("description") or "").strip()
+    t_low = title.lower()
+    score = 0
+    if any(p.search(title) for p in venue_patterns):
+        score += 10
+    elif any(p.search(desc) for p in venue_patterns):
+        score += 4
+    if any(kw in t_low for kw in ("preview", "tips", "best bet", "quaddie", "get on", "analyser", "form", "race day", "racing")):
+        score += 4
+    dur = video.get("duration_seconds")
+    if isinstance(dur, int) and 60 <= dur <= MAX_YOUTUBE_DURATION_SECONDS:
+        score += 2
+    return score, str(video.get("published_at") or "")
+
+
 def match_videos_to_meeting(
     videos: List[Dict[str, Any]],
     meeting_name: str,
     aliases: Optional[List[str]] = None,
     max_videos: int = 3,
 ) -> List[Dict[str, Any]]:
-    """Match feed videos whose title or <media:description> contains the meeting name or any venue alias."""
+    """Match feed videos whose title or description contains the meeting name or any venue alias, prioritizing venue/preview titles."""
     terms = []
     for raw in [meeting_name] + list(aliases or []):
         cleaned = (raw or "").strip()
         if cleaned and len(cleaned) >= 4:
             terms.append(cleaned)
-    # Deduplicate longest-first
     unique_terms = sorted(set(terms), key=len, reverse=True)
     if not unique_terms:
         return []
 
     patterns = [re.compile(rf"\b{re.escape(t)}\b", re.IGNORECASE) for t in unique_terms]
-    matched: List[Dict[str, Any]] = []
+    candidates: List[Dict[str, Any]] = []
     seen_ids = set()
     for v in videos:
-        vid = v["video_id"]
-        if vid in seen_ids:
+        vid = v.get("video_id")
+        if not vid or vid in seen_ids:
+            continue
+        if not is_eligible_preview_duration(v.get("duration_seconds")):
             continue
         searchable = f"{v.get('title') or ''}\n{v.get('description') or ''}"
         if any(p.search(searchable) for p in patterns):
-            matched.append(v)
+            candidates.append(v)
             seen_ids.add(vid)
-            if len(matched) >= max_videos:
-                break
-    return matched
+
+    candidates.sort(key=lambda v: _preview_priority_score(v, patterns), reverse=True)
+    return candidates[:max_videos]
 
 
 def extract_runner_relevant_snippets(
@@ -375,33 +450,217 @@ def count_runner_mentions(transcript_text: str, runner_names: List[str]) -> int:
 
 
 class YouTubeFeedDiscovery:
-    """Zero-key public YouTube Atom XML feed discovery for Australian racing preview videos."""
+    """
+    Quota-safe Australian racing YouTube preview discovery across our 10 allowlisted channels:
+      1) Primary: YouTube Data API v3 `playlistItems.list` (UU... uploads playlist, 1 unit / 50 videos)
+         + batched `videos.list` (1 unit / 50 IDs) filtering duration <= 30m and strict publishedAt < cutoff_utc.
+      2) Fallback: Public YouTube Atom XML feeds + allowlisted per-venue Google Video RSS.
+    """
 
-    def __init__(self, http: PoliteHttpClient) -> None:
+    def __init__(self, http: PoliteHttpClient, api_key: Optional[str] = None) -> None:
         self.http = http
         self.cfg = load_youtube_channels_config()
-        self._transcript_cache: Dict[str, str] = {}
+        self.api_key = (
+            api_key
+            if api_key is not None
+            else (os.environ.get("YOUTUBE_API_KEY") or os.environ.get("GEMINI_API_KEY") or "")
+        ).strip()
+        self._data_api_available: Optional[bool] = bool(self.api_key)
         self.last_matched_videos: List[Dict[str, Any]] = []
 
-    def _get_cached_transcript(self, url: str) -> str:
-        if url not in self._transcript_cache:
-            try:
-                self._transcript_cache[url] = fetch_transcripts_for_urls([url], max_chars_per_video=8000)
-            except Exception as exc:
-                logger.warning("YouTube caption fetch failed for %s (continuing with XML metadata): %s", url, exc)
-                self._transcript_cache[url] = ""
-        return self._transcript_cache[url]
+    def _yt_api_get(self, endpoint: str, params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        """Execute a low-quota YouTube Data API v3 GET request, cleanly degrading on 400/403."""
+        if not self.api_key or self._data_api_available is False:
+            return None
+        url = f"{YOUTUBE_DATA_API_BASE}/{endpoint}"
+        q = dict(params, key=self.api_key)
+        try:
+            resp = requests.get(url, params=q, timeout=15)
+            if resp.status_code in (400, 401, 403):
+                err_txt = resp.text[:260]
+                logger.warning(
+                    "YouTube Data API v3 unavailable (HTTP %d on %s: %s); falling back to Atom XML + RSS.",
+                    resp.status_code,
+                    endpoint,
+                    err_txt,
+                )
+                self._data_api_available = False
+                return None
+            resp.raise_for_status()
+            return resp.json()
+        except Exception as exc:
+            logger.warning("YouTube Data API v3 request failed (%s): %s", endpoint, exc)
+            return None
+
+    def _fetch_videos_metadata_batched(self, video_ids: List[str]) -> Dict[str, Dict[str, Any]]:
+        """Batch-fetch contentDetails.duration & snippet via videos.list (1 unit per 50 IDs)."""
+        out: Dict[str, Dict[str, Any]] = {}
+        unique_ids = list(dict.fromkeys(v for v in video_ids if v and len(v) == 11))
+        for i in range(0, len(unique_ids), 50):
+            batch = unique_ids[i : i + 50]
+            data = self._yt_api_get(
+                "videos",
+                {
+                    "part": "snippet,contentDetails",
+                    "id": ",".join(batch),
+                    "maxResults": 50,
+                },
+            )
+            if not data:
+                break
+            for item in data.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                vid = (item.get("id") or "").strip()
+                if not vid:
+                    continue
+                cd = item.get("contentDetails") or {}
+                sn = item.get("snippet") or {}
+                dur_s = parse_iso8601_duration_seconds(cd.get("duration"))
+                live_status = (sn.get("liveBroadcastContent") or "none").lower()
+                out[vid] = {
+                    "duration_seconds": dur_s,
+                    "live_broadcast": live_status,
+                    "description": clean_media_description(sn.get("description") or ""),
+                    "title": (sn.get("title") or "").strip(),
+                    "published_at": sn.get("publishedAt") or "",
+                }
+        return out
+
+    def _fetch_channel_videos_data_api(
+        self,
+        channels: List[Dict[str, Any]],
+        anchor_utc: datetime,
+        lookback_hours: float,
+        strict_upper_bound: bool,
+        max_pages_per_channel: int = 2,
+    ) -> Optional[List[Dict[str, Any]]]:
+        """Fetch uploads from allowlisted channel UU... playlists via playlistItems.list + batched videos.list."""
+        if not self.api_key or self._data_api_available is False:
+            return None
+
+        lower_bound = anchor_utc - timedelta(hours=lookback_hours)
+        raw_candidates: List[Dict[str, Any]] = []
+        any_api_ok = False
+
+        for ch in channels:
+            cid = (ch.get("channel_id") or "").strip()
+            cname = (ch.get("name") or cid).strip()
+            if not cid:
+                continue
+            uploads_pid = channel_id_to_uploads_playlist(cid)
+            page_token: Optional[str] = None
+            ch_count = 0
+
+            for _page in range(max_pages_per_channel):
+                params: Dict[str, Any] = {
+                    "part": "snippet,contentDetails",
+                    "playlistId": uploads_pid,
+                    "maxResults": 50,
+                }
+                if page_token:
+                    params["pageToken"] = page_token
+                payload = self._yt_api_get("playlistItems", params)
+                if payload is None:
+                    if self._data_api_available is False:
+                        return None
+                    break
+                any_api_ok = True
+                items = payload.get("items") or []
+                if not items:
+                    break
+
+                reached_older = False
+                for item in items:
+                    if not isinstance(item, dict):
+                        continue
+                    sn = item.get("snippet") or {}
+                    cd = item.get("contentDetails") or {}
+                    vid = (cd.get("videoId") or (sn.get("resourceId") or {}).get("videoId") or "").strip()
+                    title = (sn.get("title") or "").strip()
+                    pub_raw = (cd.get("videoPublishedAt") or sn.get("publishedAt") or "").strip()
+                    pub_dt = _parse_iso_utc(pub_raw)
+                    if not vid or not title or pub_dt is None:
+                        continue
+                    if pub_dt < lower_bound:
+                        reached_older = True
+                        continue
+                    if strict_upper_bound and pub_dt >= anchor_utc:
+                        continue
+                    if is_post_race_youtube_title(title):
+                        continue
+                    if _YT_NON_THOROUGHBRED_RE.search(title):
+                        continue
+                    raw_candidates.append(
+                        {
+                            "channel": cname,
+                            "video_id": vid,
+                            "title": title,
+                            "description": clean_media_description(sn.get("description") or ""),
+                            "url": f"https://www.youtube.com/watch?v={vid}",
+                            "published_at": pub_dt.isoformat(),
+                        }
+                    )
+                    ch_count += 1
+
+                page_token = payload.get("nextPageToken")
+                if reached_older or not page_token:
+                    break
+
+            logger.info("YouTube Data API v3 [%s]: %d pre-cutoff video(s) within %.0fh window", cname, ch_count, lookback_hours)
+
+        if not any_api_ok:
+            return None
+        if not raw_candidates:
+            return []
+
+        # Batched videos.list (1 unit per 50 IDs) to filter out >30m videos and active livestreams
+        meta_by_id = self._fetch_videos_metadata_batched([v["video_id"] for v in raw_candidates])
+        filtered: List[Dict[str, Any]] = []
+        skipped_long = 0
+        for v in raw_candidates:
+            meta = meta_by_id.get(v["video_id"])
+            if meta:
+                if meta.get("live_broadcast") in ("live", "upcoming"):
+                    continue
+                dur_s = meta.get("duration_seconds")
+                if not is_eligible_preview_duration(dur_s):
+                    skipped_long += 1
+                    continue
+                v["duration_seconds"] = dur_s
+                if meta.get("description"):
+                    v["description"] = meta["description"]
+            filtered.append(v)
+
+        if skipped_long:
+            logger.info("YouTube Data API v3: filtered out %d video(s) exceeding 30-minute cap.", skipped_long)
+        return filtered
 
     def fetch_recent_channel_videos(
         self,
         now_utc: Optional[datetime] = None,
         lookback_hours: Optional[float] = None,
         upper_bound_utc: Optional[datetime] = None,
+        historical: bool = False,
     ) -> List[Dict[str, Any]]:
         channels = self.cfg.get("channels") or []
         lookback = float(lookback_hours if lookback_hours is not None else self.cfg.get("lookback_hours", 36))
-        all_videos: List[Dict[str, Any]] = []
+        anchor_utc = (upper_bound_utc or now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
 
+        # Primary: quota-safe YouTube Data API v3 (playlistItems.list UU... + batched videos.list <= 30m)
+        if self.api_key and self._data_api_available is not False:
+            api_vids = self._fetch_channel_videos_data_api(
+                channels=channels,
+                anchor_utc=anchor_utc,
+                lookback_hours=lookback,
+                strict_upper_bound=upper_bound_utc is not None,
+                max_pages_per_channel=3 if historical else 1,
+            )
+            if api_vids is not None:
+                return api_vids
+
+        # Fallback: Public YouTube Atom XML feeds (zero-key)
+        all_videos: List[Dict[str, Any]] = []
         for ch in channels:
             cid = (ch.get("channel_id") or "").strip()
             cname = (ch.get("name") or cid).strip()
@@ -478,10 +737,10 @@ class YouTubeFeedDiscovery:
         historical: bool = False,
     ) -> Tuple[List[str], str]:
         """
-        Match venue-specific titles/descriptions from our 10 allowlisted channels, archived
-        pre_race_intel items, and per-venue YouTube/Google video RSS queries (strictly < cutoff_utc),
-        fetching captions via youtube-transcript-api + timedtext fallback.
-        Returns (urls_used, focused_text).
+        Match venue-specific titles/descriptions from our 10 allowlisted channels (Data API v3 or Atom XML),
+        archived pre_race_intel items, and per-venue YouTube/Google video RSS (strictly < cutoff_utc & <= 30m).
+        Populates `self.last_matched_videos` for native Gemini FileData(file_uri=url) audio/video extraction.
+        Returns (urls_used, focused_metadata_text).
         """
         max_vids = int(self.cfg.get("max_videos_per_meeting", 3))
         min_mentions = int(self.cfg.get("min_runner_mentions_for_general_video", 2))
@@ -489,8 +748,7 @@ class YouTubeFeedDiscovery:
             "best bets", "racing preview", "midweek", "saturday racing", "tips",
         ]
 
-        combined_videos = list(recent_videos or [])
-        # Augment with per-venue YouTube/Google video RSS strictly < cutoff_utc when cutoff is provided
+        combined_videos = [v for v in (recent_videos or []) if is_eligible_preview_duration(v.get("duration_seconds"))]
         if cutoff_utc is not None:
             venue_rss_vids = self.fetch_venue_video_rss(
                 meeting_name=meeting_name,
@@ -512,45 +770,54 @@ class YouTubeFeedDiscovery:
         matched_records: List[Dict[str, Any]] = []
         seen_urls = set()
 
-        # 1) Venue-matched Atom XML videos: always capture <title> + <media:description>, plus best-effort captions
+        # 1) Venue-matched videos (prioritizing venue & race-day preview titles, <= 30m)
         for v in matched_venue:
-            u = v.get("url") or ""
+            u = canonical_youtube_url(v.get("url") or v.get("video_id") or "") or (v.get("url") or "")
             if not u or u in seen_urls:
                 continue
             seen_urls.add(u)
             urls.append(u)
-            matched_records.append(v)
+            rec = dict(v, url=u)
+            matched_records.append(rec)
 
-            meta_text = build_video_metadata_text(v)
-            captions = self._get_cached_transcript(u)
-            combined_entry = "\n".join(part for part in (meta_text, captions) if part).strip()
-            if combined_entry:
-                transcript_parts.append(combined_entry)
+            meta_text = build_video_metadata_text(rec)
+            if meta_text:
+                transcript_parts.append(meta_text)
                 logger.info(
-                    "YouTube venue preview [%s] '%s' matched %s (xml_desc=%dc, captions=%dc)",
-                    v.get("channel"),
-                    v.get("title"),
+                    "YouTube venue preview [%s] '%s' matched %s (desc=%dc, dur=%ss)",
+                    rec.get("channel"),
+                    rec.get("title"),
                     meeting_name,
-                    len(v.get("description") or ""),
-                    len(captions),
+                    len(rec.get("description") or ""),
+                    rec.get("duration_seconds"),
                 )
 
         # 2) Any manually configured URLs
-        for u in list(extra_urls or []):
+        for raw_u in list(extra_urls or []):
+            u = canonical_youtube_url(raw_u) or raw_u
             if u and u not in seen_urls:
                 seen_urls.add(u)
                 urls.append(u)
-                tx = self._get_cached_transcript(u)
-                if tx:
-                    transcript_parts.append(tx)
+                vid = extract_video_id(u)
+                if vid:
+                    matched_records.append(
+                        {
+                            "channel": "Configured Preview",
+                            "video_id": vid,
+                            "title": f"{meeting_name} Configured Preview",
+                            "description": "",
+                            "url": u,
+                            "published_at": (cutoff_utc - timedelta(hours=1)).isoformat() if cutoff_utc else datetime.now(timezone.utc).isoformat(),
+                        }
+                    )
 
-        # 3) Zero-extra-HTTP scan of <media:description> across ALL recent channel videos for >=2 runner mentions
+        # 3) Zero-extra-HTTP scan of descriptions across allowlisted channel videos for >=2 runner mentions
         if runner_names and len(urls) < max_vids:
             for v in combined_videos:
                 if len(urls) >= max_vids:
                     break
                 vid = v.get("video_id")
-                u = v.get("url") or ""
+                u = canonical_youtube_url(v.get("url") or vid or "") or (v.get("url") or "")
                 if not u or vid in venue_ids or u in seen_urls:
                     continue
                 meta_text = build_video_metadata_text(v)
@@ -559,7 +826,7 @@ class YouTubeFeedDiscovery:
                 mentions = count_runner_mentions(meta_text, runner_names)
                 if mentions >= min_mentions:
                     logger.info(
-                        "YouTube XML <media:description> [%s] '%s' matched %d runners for %s!",
+                        "YouTube preview [%s] '%s' matched %d runners for %s!",
                         v.get("channel"),
                         v.get("title"),
                         mentions,
@@ -567,43 +834,27 @@ class YouTubeFeedDiscovery:
                     )
                     seen_urls.add(u)
                     urls.append(u)
-                    matched_records.append(v)
-                    captions = self._get_cached_transcript(u)
-                    combined_entry = "\n".join(part for part in (meta_text, captions) if part).strip()
-                    transcript_parts.append(combined_entry)
+                    matched_records.append(dict(v, url=u))
+                    transcript_parts.append(meta_text)
 
-        # 4) Best-effort caption scan on general daily preview titles if slots remain
-        if runner_names and len(urls) < max_vids:
-            general_candidates = match_general_preview_videos(
+        # 4) If still 0 venue/runner-matched videos, include top 1 general race-day preview video (<= 30m)
+        #    for native Gemini audio/video transcription (e.g. 'Wednesday Best Bets' covering multiple venues)
+        if not matched_records and combined_videos:
+            gen_cands = match_general_preview_videos(
                 combined_videos,
                 keywords=gen_keywords,
                 exclude_ids=venue_ids,
-                max_candidates=5,
+                max_candidates=2,
             )
-            for v in general_candidates:
-                if len(urls) >= max_vids:
-                    break
-                u = v["url"]
-                if u in seen_urls:
-                    continue
-                tx = self._get_cached_transcript(u)
-                if not tx:
-                    continue
-                mentions = count_runner_mentions(tx, runner_names)
-                if mentions >= min_mentions:
-                    logger.info(
-                        "General YouTube preview captions [%s] '%s' matched %d runners for %s!",
-                        v["channel"],
-                        v["title"],
-                        mentions,
-                        meeting_name,
-                    )
+            for v in gen_cands[:1]:
+                u = canonical_youtube_url(v.get("url") or v.get("video_id") or "")
+                if u and u not in seen_urls:
                     seen_urls.add(u)
                     urls.append(u)
-                    matched_records.append(v)
+                    matched_records.append(dict(v, url=u))
                     meta_text = build_video_metadata_text(v)
-                    combined_entry = "\n".join(part for part in (meta_text, tx) if part).strip()
-                    transcript_parts.append(combined_entry)
+                    if meta_text:
+                        transcript_parts.append(meta_text)
 
         self.last_matched_videos = matched_records
         if not transcript_parts:

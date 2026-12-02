@@ -74,7 +74,7 @@ export async function fetchAvailableDates(): Promise<string[]> {
 export async function fetchSettlements(): Promise<SettlementDoc[]> {
   const db = getDb();
   if (!db) return [];
-  const q = query(collection(db, 'settlements'), limit(500));
+  const q = query(collection(db, 'settlements'), limit(1500));
   const snap = await getDocs(q);
   return snap.docs
     .map((d) => d.data() as SettlementDoc)
@@ -84,7 +84,7 @@ export async function fetchSettlements(): Promise<SettlementDoc[]> {
 export async function fetchAllMeetingsForAudit(): Promise<MeetingDoc[]> {
   const db = getDb();
   if (!db) return [];
-  const q = query(collection(db, 'meetings'), limit(250));
+  const q = query(collection(db, 'meetings'), limit(500));
   const snap = await getDocs(q);
   return snap.docs.map((d) => d.data() as MeetingDoc);
 }
@@ -92,7 +92,7 @@ export async function fetchAllMeetingsForAudit(): Promise<MeetingDoc[]> {
 export async function fetchAllRacesForAudit(): Promise<RaceDoc[]> {
   const db = getDb();
   if (!db) return [];
-  const q = query(collection(db, 'races'), limit(800));
+  const q = query(collection(db, 'races'), limit(2000));
   const snap = await getDocs(q);
   return snap.docs.map((d) => d.data() as RaceDoc);
 }

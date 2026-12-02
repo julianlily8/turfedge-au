@@ -14,8 +14,14 @@ from pipeline.src.engine.scorer_23pt import compute_meeting_bias, score_race_23p
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.sources.ladbrokes import LadbrokesSource, normalize_track_condition_band
-from pipeline.src.sources.news_rss import NewsRssSource, archive_pre_race_intel, load_archived_pre_race_intel
-from pipeline.src.sources.youtube import fetch_transcripts_for_urls, load_configured_youtube_urls
+from pipeline.src.sources.news_rss import (
+    NewsRssSource,
+    archive_pre_race_intel,
+    load_archived_pre_race_intel,
+    load_archived_youtube_sentiments,
+)
+from pipeline.src.sources.youtube import load_configured_youtube_urls
+from pipeline.src.sources.youtube_feed import build_video_metadata_text, format_youtube_sentiments_text
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("pre_jump_analyze")
@@ -129,25 +135,13 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
         ]
         meeting_bias = compute_meeting_bias(earlier_settled)
 
-        # Pull configured + auto-discovered YouTube preview transcripts once per meeting
+        # Pull configured + auto-discovered YouTube URLs & reuse cached pre_race_intel audio sentiments (zero extra video calls)
         stored_yt = []
         for r in pending_races:
             stored_yt.extend(r.get("youtube_urls_used") or [])
         yt_urls = list(dict.fromkeys(stored_yt + load_configured_youtube_urls(date_str, slug, firestore_config=yt_fs_config)))
-        yt_transcript = fetch_transcripts_for_urls(yt_urls) if yt_urls else ""
 
-        logger.info(
-            "Pre-jump batch for %s: %d race(s) in T-%.0fm..T-%.0fm window (YT URLs: %d, earlier bias sample: %d — %s)",
-            meeting_name,
-            len(pending_races),
-            WINDOW_MIN_MINUTES,
-            WINDOW_MAX_MINUTES,
-            len(yt_urls),
-            meeting_bias["sample_size"],
-            meeting_bias["summary"],
-        )
-
-        # Strict pre-race cutoff for RSS news: min(now_utc, earliest pending jump - 15m)
+        # Strict pre-race cutoff for RSS & cached YouTube intel: min(now_utc, earliest pending jump - 15m)
         pending_jumps = [
             dt
             for dt in (parse_utc_timestamp(r.get("advertised_start") or "") for r in pending_races)
@@ -160,7 +154,23 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             for sr in (pr.get("scored_runners") or [])
             if not sr.get("is_scratched")
         ]
-        archived_rss, _ = load_archived_pre_race_intel(store, date_str, slug, cutoff_utc=rss_cutoff)
+        archived_rss, archived_yt = load_archived_pre_race_intel(store, date_str, slug, cutoff_utc=rss_cutoff)
+        cached_yt_sentiments, _ = load_archived_youtube_sentiments(store, date_str, slug, cutoff_utc=rss_cutoff)
+        yt_meta_text = "\n\n".join(build_video_metadata_text(v) for v in archived_yt if build_video_metadata_text(v))
+        yt_sentiment_text = format_youtube_sentiments_text(cached_yt_sentiments)
+        yt_transcript = "\n\n".join(part for part in (yt_sentiment_text, yt_meta_text) if part)
+
+        logger.info(
+            "Pre-jump batch for %s: %d race(s) in T-%.0fm..T-%.0fm window (YT URLs: %d, cached YT sentiments: %d, earlier bias sample: %d — %s)",
+            meeting_name,
+            len(pending_races),
+            WINDOW_MIN_MINUTES,
+            WINDOW_MAX_MINUTES,
+            len(yt_urls),
+            len(cached_yt_sentiments),
+            meeting_bias["sample_size"],
+            meeting_bias["summary"],
+        )
         news_urls, news_intel = news_rss.fetch_meeting_news(
             daily_articles=daily_news_articles,
             meeting_name=meeting_name,
@@ -256,6 +266,7 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 meeting_bias=race_bias,
                 youtube_transcript=yt_transcript,
                 news_intel=news_intel,
+                youtube_runner_sentiments=cached_yt_sentiments,
             )
             live_ev["scored_runners"] = scored
             refreshed_races.append(live_ev)

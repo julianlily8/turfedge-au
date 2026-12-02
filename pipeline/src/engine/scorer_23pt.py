@@ -996,6 +996,7 @@ def score_race_23pt(
     youtube_transcript: str = "",
     weights_cfg: Optional[Dict[str, Any]] = None,
     news_intel: str = "",
+    youtube_runner_sentiments: Optional[Dict[str, Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """
     Score every non-scratched runner across all 25 factors deterministically.
@@ -1780,8 +1781,19 @@ def score_race_23pt(
             prep_reason = "Standard preparation weighting."
         audit["target_race_prep"] = {"score": prep_score, "has_data": prize > 0, "reason": prep_reason}
 
-        # 20. YouTube Preview Transcripts (Atom XML <media:description> + captions/timedtext + venue video RSS; STRICT neutral fallback if absent)
-        if youtube_transcript and r.get("name") and r["name"].lower() in youtube_transcript.lower():
+        # 23. YouTube Preview Transcripts (Native Gemini audio/video sentiment cache + Data API/XML metadata; STRICT neutral fallback if absent)
+        norm_r_name = normalize_horse_name(r.get("name") or "")
+        yt_cached = (youtube_runner_sentiments or {}).get(norm_r_name) if norm_r_name else None
+        if isinstance(yt_cached, dict) and yt_cached.get("score") is not None:
+            yt_ch = (yt_cached.get("channel") or "YouTube").strip()
+            yt_note = (yt_cached.get("note") or "Discussed in pre-race YouTube preview.").strip()
+            audit["youtube_transcripts"] = {
+                "score": clamp(float(yt_cached["score"])),
+                "has_data": True,
+                "populated": True,
+                "reason": f"YouTube ({yt_ch}): {yt_note[:135]}",
+            }
+        elif youtube_transcript and r.get("name") and r["name"].lower() in youtube_transcript.lower():
             audit["youtube_transcripts"] = {
                 "score": 6.4,
                 "has_data": True,

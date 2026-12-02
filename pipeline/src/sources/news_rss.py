@@ -330,11 +330,14 @@ def archive_pre_race_intel(
     cutoff_utc: datetime,
     rss_articles: Optional[List[Dict[str, Any]]] = None,
     yt_videos: Optional[List[Dict[str, Any]]] = None,
+    yt_runner_sentiments: Optional[Dict[str, Dict[str, Any]]] = None,
+    yt_extracted_video_ids: Optional[List[str]] = None,
 ) -> Dict[str, int]:
     """
-    Persist verified pre-cutoff RSS articles and YouTube items with their exact pubDate/published_at
+    Persist verified pre-cutoff RSS articles, YouTube items, and native Gemini extracted
+    YouTube runner sentiment maps (`{norm_horse: {name, score, note, channel, video_id, published_at}}`)
     into the `pre_race_intel` Firestore collection (doc ID `{date_str}_{meeting_slug}`) so future
-    blind rebuilds retain full pre-race coverage without lookahead bias.
+    blind rebuilds and race-level batches reuse cached YouTube insights with zero lookahead bias.
     """
     if store is None or not date_str or not meeting_slug:
         return {"rss": 0, "youtube": 0}
@@ -373,7 +376,7 @@ def archive_pre_race_intel(
         pub_dt = _parse_pub_datetime(vid.get("published_at") or vid.get("pubDate") or "")
         if not vid_id or not title or pub_dt is None or pub_dt >= cutoff_utc or is_post_race_headline(title):
             continue
-        yt_by_key[vid_id] = {
+        rec: Dict[str, Any] = {
             "channel": (vid.get("channel") or "YouTube").strip(),
             "video_id": vid_id,
             "title": title[:220],
@@ -382,8 +385,40 @@ def archive_pre_race_intel(
             "published_at": pub_dt.isoformat(),
             "pubDate": pub_dt.isoformat(),
         }
+        if vid.get("duration_seconds") is not None:
+            rec["duration_seconds"] = int(vid["duration_seconds"])
+        yt_by_key[vid_id] = rec
 
-    if not rss_by_key and not yt_by_key:
+    merged_sentiments: Dict[str, Dict[str, Any]] = {}
+    for src_map in (existing.get("yt_runner_sentiments") or {}, yt_runner_sentiments or {}):
+        if not isinstance(src_map, dict):
+            continue
+        for hk, entry in src_map.items():
+            if not isinstance(entry, dict):
+                continue
+            pub_raw = entry.get("published_at") or ""
+            if pub_raw:
+                pub_dt = _parse_pub_datetime(pub_raw)
+                if pub_dt is not None and pub_dt >= cutoff_utc:
+                    continue
+            merged_sentiments[str(hk)] = {
+                "name": str(entry.get("name") or hk)[:80],
+                "score": round(float(entry.get("score", 5.0)), 2),
+                "note": str(entry.get("note") or "")[:220],
+                "channel": str(entry.get("channel") or "YouTube")[:60],
+                "video_id": str(entry.get("video_id") or "")[:32],
+                "published_at": pub_raw,
+            }
+
+    merged_extracted_ids = sorted(
+        {
+            str(x).strip()
+            for x in list(existing.get("yt_extracted_video_ids") or []) + list(yt_extracted_video_ids or [])
+            if str(x).strip()
+        }
+    )
+
+    if not rss_by_key and not yt_by_key and not merged_sentiments and not merged_extracted_ids:
         return {"rss": 0, "youtube": 0}
 
     payload = {
@@ -393,6 +428,8 @@ def archive_pre_race_intel(
         "cutoff_utc": cutoff_utc.isoformat(),
         "rss_articles": sorted(rss_by_key.values(), key=lambda x: x["published_at"], reverse=True)[:25],
         "youtube_videos": sorted(yt_by_key.values(), key=lambda x: x["published_at"], reverse=True)[:10],
+        "yt_runner_sentiments": merged_sentiments,
+        "yt_extracted_video_ids": merged_extracted_ids[:20],
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     try:
@@ -400,6 +437,38 @@ def archive_pre_race_intel(
     except Exception as exc:
         logger.warning("Could not archive pre_race_intel for %s: %s", doc_id, exc)
     return {"rss": len(payload["rss_articles"]), "youtube": len(payload["youtube_videos"])}
+
+
+def load_archived_youtube_sentiments(
+    store: Any,
+    date_str: str,
+    meeting_slug: str,
+    cutoff_utc: datetime,
+) -> Tuple[Dict[str, Dict[str, Any]], List[str]]:
+    """
+    Reload cached native-Gemini YouTube runner sentiment maps & already-extracted video IDs
+    from `pre_race_intel`, strictly enforcing published_at < cutoff_utc.
+    """
+    if store is None or not date_str or not meeting_slug:
+        return {}, []
+    cutoff_utc = cutoff_utc.astimezone(timezone.utc)
+    doc = store.get_doc("pre_race_intel", f"{date_str}_{meeting_slug}")
+    if not isinstance(doc, dict):
+        return {}, []
+
+    valid_sentiments: Dict[str, Dict[str, Any]] = {}
+    for hk, entry in (doc.get("yt_runner_sentiments") or {}).items():
+        if not isinstance(entry, dict):
+            continue
+        pub_raw = entry.get("published_at") or ""
+        if pub_raw:
+            pub_dt = _parse_pub_datetime(pub_raw)
+            if pub_dt is None or pub_dt >= cutoff_utc:
+                continue
+        valid_sentiments[str(hk)] = entry
+
+    extracted_ids = [str(x).strip() for x in (doc.get("yt_extracted_video_ids") or []) if str(x).strip()]
+    return valid_sentiments, extracted_ids
 
 
 def load_archived_pre_race_intel(

@@ -13,12 +13,18 @@ from pipeline.src.engine.scorer_23pt import attach_enrichment_to_runners, comput
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.jobs.pre_jump_analyze import parse_utc_timestamp
+from pipeline.src.jobs.rebuild_date_blind import scrub_event_blind
 from pipeline.src.sources.ladbrokes import LadbrokesSource
-from pipeline.src.sources.news_rss import NewsRssSource, archive_pre_race_intel, load_archived_pre_race_intel
+from pipeline.src.sources.news_rss import (
+    NewsRssSource,
+    archive_pre_race_intel,
+    load_archived_pre_race_intel,
+    load_archived_youtube_sentiments,
+)
 from pipeline.src.sources.nsw_freefields import NswFreeFieldsSource, parse_ladbrokes_blog_notes
 from pipeline.src.sources.weather import WeatherSource
 from pipeline.src.sources.youtube import load_configured_youtube_urls
-from pipeline.src.sources.youtube_feed import YouTubeFeedDiscovery
+from pipeline.src.sources.youtube_feed import YouTubeFeedDiscovery, format_youtube_sentiments_text
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("morning_ingest")
@@ -131,10 +137,20 @@ def run_morning_ingest(
 
     now_utc = datetime.now(timezone.utc)
     if evening_refresh:
-        logger.info("Running 4:30 PM AEDT pre-evening refresh for %s (skipping already-started races).", date_str)
+        logger.info("Running 4:30 PM AEDT pre-evening refresh for %s (preserving locked races & recovering any uningested races).", date_str)
 
-    # Fetch zero-key daily enrichments once for the whole day:
-    # 1) Public YouTube racing channel XML feeds (8 AU channels)
+    # Pre-load all existing Firestore race docs for date_str so no race is ever omitted or overwritten
+    existing_date_races = store.query_by_field("races", "date", date_str)
+    existing_by_race_id: Dict[str, Dict[str, Any]] = {
+        str(r["race_id"]): r for r in existing_date_races if isinstance(r, dict) and r.get("race_id")
+    }
+    existing_by_meeting_slug: Dict[str, List[Dict[str, Any]]] = {}
+    for r in existing_date_races:
+        if isinstance(r, dict) and r.get("meeting_slug"):
+            existing_by_meeting_slug.setdefault(str(r["meeting_slug"]), []).append(r)
+
+    # Fetch zero-key / quota-safe daily enrichments once for the whole day:
+    # 1) Allowlisted AU racing YouTube channels (Data API v3 UU... playlistItems + videos.list <=30m, fallback Atom XML)
     # 2) Allowlisted Australian racing news RSS feeds (strictly < now_utc)
     # 3) Racing NSW FreeFields Barrier Trials from past 21 days (strictly < date_str)
     # 4) Ladbrokes daily racing tips blog article matching date_str
@@ -164,17 +180,22 @@ def run_morning_ingest(
             race_id = r_summary["race_id"]
             if not race_id:
                 continue
-            existing = store.get_doc("races", race_id)
+            existing = existing_by_race_id.get(race_id) or store.get_doc("races", race_id)
             existing_map[race_id] = existing
             summary_map[race_id] = r_summary
 
-            # During pre-evening refresh, strictly skip races that already started/jumped/settled
-            if evening_refresh and _is_race_already_started(r_summary, existing, now_utc):
-                if existing:
-                    preserved_races.append(existing)
+            existing_locked = bool(
+                existing
+                and (existing.get("baseline_analyzed") or existing.get("pre_jump_analyzed") or existing.get("settled"))
+            )
+            already_started = _is_race_already_started(r_summary, existing, now_utc)
+
+            # NEVER overwrite locked pre-jump predictions on already-started races (preserve untouched for settlement)
+            if existing_locked and already_started:
+                preserved_races.append(existing)
                 continue
 
-            if existing and existing.get("baseline_analyzed") and not force and not evening_refresh:
+            if existing_locked and not force and not evening_refresh:
                 logger.info(
                     "Skipping already baseline-analyzed race %s R%s (force=False).",
                     meeting["display_name"],
@@ -184,15 +205,37 @@ def run_morning_ingest(
                 continue
 
             try:
-                ev = ladbrokes.fetch_race_event(race_id, use_cache=not evening_refresh)
+                raw_ev = ladbrokes.fetch_race_event(race_id, use_cache=not evening_refresh)
             except Exception as exc:
                 logger.error("Failed fetching race %s: %s", race_id, exc)
-                continue
-
-            if evening_refresh and (ev.get("status") or "").lower() in ("final", "closed", "paying", "settled", "abandoned"):
                 if existing:
                     preserved_races.append(existing)
                 continue
+
+            raw_status = (raw_ev.get("status") or "").strip()
+            ev_started = already_started or raw_status.lower() in ("final", "closed", "paying", "settled", "interim", "abandoned")
+
+            if existing_locked and ev_started:
+                preserved_races.append(existing)
+                continue
+
+            # If an uningested race has already jumped/closed/finished, NEVER omit it — recover it blind
+            # by scrubbing post-race results/dividends and reconstructing pre-jump odds from `flucs`!
+            if ev_started:
+                ev = scrub_event_blind(raw_ev, race_date_str=date_str)
+                if raw_status.lower() == "abandoned":
+                    ev["status"] = "Abandoned"
+                    ev["_recovered_abandoned"] = True
+                else:
+                    ev["_recovered_post_jump"] = True
+                logger.info(
+                    "Recovering uningested already-started race %s R%s (raw status=%s) using pre-jump flucs.",
+                    meeting["display_name"],
+                    ev.get("race_number") or r_summary.get("race_number"),
+                    raw_status or "Closed",
+                )
+            else:
+                ev = raw_ev
 
             rail_position = ev.get("rail_position") or rail_position
             latest_track_condition = ev.get("track_condition") or latest_track_condition
@@ -204,31 +247,48 @@ def run_morning_ingest(
             ev["weather"] = weather
             ev["track_meta"] = meeting["track_meta"]
 
-            existing_open_map = {}
-            if existing:
-                for er in existing.get("scored_runners") or existing.get("runners") or []:
-                    if er.get("opening_win"):
-                        existing_open_map[int(er["runner_number"])] = float(er["opening_win"])
+            if not ev_started:
+                existing_open_map = {}
+                if existing:
+                    for er in existing.get("scored_runners") or existing.get("runners") or []:
+                        if er.get("opening_win"):
+                            existing_open_map[int(er["runner_number"])] = float(er["opening_win"])
 
-            for runner in ev["runners"]:
-                rn = int(runner["runner_number"])
-                if rn in existing_open_map and existing_open_map[rn] > 1.0:
-                    runner["opening_win"] = existing_open_map[rn]
-                elif runner["opening_win"] <= 1.0 and runner["live_win"] > 1.0:
-                    runner["opening_win"] = runner["live_win"]
+                for runner in ev["runners"]:
+                    rn = int(runner["runner_number"])
+                    if rn in existing_open_map and existing_open_map[rn] > 1.0:
+                        runner["opening_win"] = existing_open_map[rn]
+                    elif runner["opening_win"] <= 1.0 and runner["live_win"] > 1.0:
+                        runner["opening_win"] = runner["live_win"]
 
             fetched_events.append(ev)
 
         if not fetched_events and preserved_races:
+            # Ensure meeting doc still reflects the complete R1..RN persisted card (never drops to 0R)
+            all_preserved_map = {str(r["race_id"]): r for r in existing_by_meeting_slug.get(slug, []) if r.get("race_id")}
+            for pr in preserved_races:
+                if pr.get("race_id"):
+                    all_preserved_map[str(pr["race_id"])] = pr
+            full_preserved = sorted(all_preserved_map.values(), key=lambda r: int(r.get("race_number") or 0))
             logger.info(
-                "No upcoming unstarted races requiring refresh for %s (%d preserved); leaving untouched.",
+                "All %d race(s) for %s already locked & preserved; ensuring meeting metadata stays intact.",
+                len(full_preserved),
                 meeting["display_name"],
-                len(preserved_races),
+            )
+            store.set_doc(
+                "meetings",
+                meeting_doc_id,
+                {
+                    "race_count": len(full_preserved),
+                    "race_ids": [r["race_id"] for r in full_preserved],
+                    "updated_at": now_iso,
+                },
+                merge=True,
             )
             continue
 
         # Enrich runners with Racing NSW Pre-Stewards/Vet comments, 21d Barrier Trials,
-        # Ladbrokes Daily Tips blog snippets, YouTube preview transcripts, and allowlisted Turf Press RSS
+        # Ladbrokes Daily Tips blog snippets, native Gemini YouTube audio/video sentiments, and allowlisted Turf Press RSS
         all_runner_names = [
             r.get("name") or ""
             for ev in fetched_events
@@ -245,10 +305,11 @@ def run_morning_ingest(
 
         rss_cutoff = _compute_meeting_rss_cutoff(fetched_events, now_utc)
         archived_rss, archived_yt = load_archived_pre_race_intel(store, date_str, slug, cutoff_utc=rss_cutoff)
+        cached_yt_sentiments, cached_yt_ids = load_archived_youtube_sentiments(store, date_str, slug, cutoff_utc=rss_cutoff)
         merged_yt_pool = list(recent_yt_videos) + [
             v for v in archived_yt if v.get("video_id") not in {x.get("video_id") for x in recent_yt_videos}
         ]
-        yt_urls, yt_transcript = yt_discovery.fetch_meeting_transcript(
+        yt_urls, yt_meta_text = yt_discovery.fetch_meeting_transcript(
             recent_videos=merged_yt_pool,
             meeting_name=meeting["display_name"],
             aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["name"]],
@@ -258,6 +319,16 @@ def run_morning_ingest(
             lookback_hours=72.0,
             historical=False,
         )
+        new_yt_sentiments, newly_extracted_yt_ids = gemini.extract_youtube_runner_sentiments(
+            meeting_name=meeting["display_name"],
+            video_records=yt_discovery.last_matched_videos,
+            runner_names=all_runner_names,
+            already_extracted_ids=cached_yt_ids,
+        )
+        yt_runner_sentiments = {**cached_yt_sentiments, **new_yt_sentiments}
+        yt_sentiment_text = format_youtube_sentiments_text(yt_runner_sentiments)
+        yt_transcript = "\n\n".join(part for part in (yt_sentiment_text, yt_meta_text) if part)
+
         news_urls, news_intel = news_rss.fetch_meeting_news(
             daily_articles=daily_news_articles,
             meeting_name=meeting["display_name"],
@@ -275,6 +346,8 @@ def run_morning_ingest(
             cutoff_utc=rss_cutoff,
             rss_articles=news_rss.last_matched_articles,
             yt_videos=yt_discovery.last_matched_videos,
+            yt_runner_sentiments=yt_runner_sentiments,
+            yt_extracted_video_ids=newly_extracted_yt_ids,
         )
 
         for ev in fetched_events:
@@ -292,6 +365,7 @@ def run_morning_ingest(
                 meeting_bias=meeting_bias,
                 youtube_transcript=yt_transcript,
                 news_intel=news_intel,
+                youtube_runner_sentiments=yt_runner_sentiments,
             )
 
         # Run Gemini meeting-level batch at 8:27 AM (or 4:30 PM pre-evening refresh) so EVERY race on the card gets full
@@ -332,13 +406,13 @@ def run_morning_ingest(
                 "track_condition": ev["track_condition"],
                 "track_condition_band": ev["track_condition_band"],
                 "rail_position": ev["rail_position"],
-                "track_direction": ev["track_direction"] or meeting["track_meta"].get("turning"),
-                "track_home_straight": ev["track_home_straight"] or meeting["track_meta"].get("home_straight_m"),
+                "track_direction": ev.get("track_direction") or meeting["track_meta"].get("turning"),
+                "track_home_straight": ev.get("track_home_straight") or meeting["track_meta"].get("home_straight_m"),
                 "weather": weather,
                 "meeting_bias": meeting_bias,
-                "race_comment": ev["race_comment"],
-                "prize_money": ev["prize_money"],
-                "positions_paid": ev["positions_paid"],
+                "race_comment": ev.get("race_comment") or "",
+                "prize_money": ev.get("prize_money", 0.0),
+                "positions_paid": ev.get("positions_paid", 3),
                 "scored_runners": ev["scored_runners"],
                 "win_selection": pricing["win_selection"],
                 "top_10": pricing["top_10"],
@@ -351,6 +425,7 @@ def run_morning_ingest(
                 "pre_jump_analyzed": bool(existing.get("pre_jump_analyzed")) if existing else False,
                 "pre_jump_stage": existing.get("pre_jump_stage") if existing else None,
                 "settled": bool(existing.get("settled")) if existing else False,
+                "recovered_post_jump": bool(ev.get("_recovered_post_jump")),
                 "ai_summary": ev.get("ai_summary") or (existing.get("ai_summary", "") if existing else ""),
                 "ai_model": ev.get("ai_model") or (existing.get("ai_model") if existing else None),
                 "youtube_urls_used": yt_urls,
@@ -361,7 +436,14 @@ def run_morning_ingest(
             store.set_doc("races", race_id, race_doc, merge=True)
             meeting_races.append(race_doc)
 
-        all_meeting_races = sorted(meeting_races + preserved_races, key=lambda r: int(r.get("race_number") or 0))
+        # Merge newly ingested, preserved, and any previously persisted races for this meeting so R1..RN never drops!
+        merged_meeting_map: Dict[str, Dict[str, Any]] = {
+            str(r["race_id"]): r for r in existing_by_meeting_slug.get(slug, []) if r.get("race_id")
+        }
+        for r in preserved_races + meeting_races:
+            if r.get("race_id"):
+                merged_meeting_map[str(r["race_id"])] = r
+        all_meeting_races = sorted(merged_meeting_map.values(), key=lambda r: int(r.get("race_number") or 0))
         quaddie_ticket = build_meeting_quaddie(meeting, all_meeting_races)
         meeting_doc = {
             "meeting_id": meeting["meeting_id"],
