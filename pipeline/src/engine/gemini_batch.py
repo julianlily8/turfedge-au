@@ -29,6 +29,8 @@ class GeminiBatchAnalyzer:
         self.api_key = (api_key or os.environ.get("GEMINI_API_KEY") or "").strip()
         self.min_spacing_seconds = max(10.0, float(min_spacing_seconds))
         self._last_call_ts: Optional[float] = None
+        self._daily_quota_exhausted: bool = False
+        self._consecutive_429_calls: int = 0
         self.weights_cfg = load_factor_weights()
 
     @property
@@ -270,7 +272,11 @@ class GeminiBatchAnalyzer:
                 types.Part(file_data=types.FileData(file_uri=watch_url)),
                 types.Part.from_text(text=prompt_text),
             ]
+            if self._daily_quota_exhausted:
+                break
             parsed = self._call_gemini_with_retry(client, types, parts)
+            if self._daily_quota_exhausted:
+                break
             newly_extracted_ids.append(vid)
             if not parsed or not isinstance(parsed, dict):
                 continue
@@ -321,7 +327,11 @@ class GeminiBatchAnalyzer:
         return sentiments, newly_extracted_ids
 
     def _call_gemini_with_retry(self, client: Any, types: Any, prompt: Any) -> Optional[Dict[str, Any]]:
+        if self._daily_quota_exhausted:
+            return None
+
         models_to_try = [PRIMARY_MODEL, FALLBACK_MODEL]
+        saw_429 = False
         for model_id in models_to_try:
             for attempt in range(3):
                 self._wait_for_spacing()
@@ -338,6 +348,7 @@ class GeminiBatchAnalyzer:
                     if text:
                         data = json.loads(text)
                         if isinstance(data, dict):
+                            self._consecutive_429_calls = 0
                             data["_model"] = model_id
                             return data
                 except Exception as exc:
@@ -346,12 +357,29 @@ class GeminiBatchAnalyzer:
                         logger.warning("Model %s not found; trying fallback model...", model_id)
                         break
                     if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
+                        saw_429 = True
+                        if any(k in err_str for k in ("PerDay", "per_day", "RequestsPerDay", "daily")):
+                            logger.warning(
+                                "Gemini daily RPD quota exhausted on %s; switching remaining races to deterministic + cached pre_race_intel scores.",
+                                model_id,
+                            )
+                            self._daily_quota_exhausted = True
+                            return None
                         wait_s = 15.0 * (attempt + 1)
                         logger.warning("Gemini 429 rate limit on %s; sleeping %.0fs...", model_id, wait_s)
                         time.sleep(wait_s)
                         continue
                     logger.warning("Gemini call error on %s (attempt %d): %s", model_id, attempt + 1, exc)
                     time.sleep(10.0)
+
+        if saw_429:
+            self._consecutive_429_calls += 1
+            if self._consecutive_429_calls >= 2:
+                logger.warning(
+                    "Gemini hit %d consecutive full-429 failures (likely daily RPD limit); switching remaining races to deterministic + cached pre_race_intel scores.",
+                    self._consecutive_429_calls,
+                )
+                self._daily_quota_exhausted = True
         return None
 
     @staticmethod
