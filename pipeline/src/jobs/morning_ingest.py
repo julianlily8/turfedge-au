@@ -254,6 +254,9 @@ def run_morning_ingest(
             aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["name"]],
             extra_urls=manual_yt_urls,
             runner_names=all_runner_names,
+            cutoff_utc=rss_cutoff,
+            lookback_hours=72.0,
+            historical=False,
         )
         news_urls, news_intel = news_rss.fetch_meeting_news(
             daily_articles=daily_news_articles,

@@ -592,9 +592,9 @@ class LadbrokesSource:
                     "trial_runs": trial_runs,
                     "blog_notes": [],
                     "nsw_freefields_checked": False,
-                    "past_performances": past_perfs_list[:8],
+                    "past_performances": past_perfs_list,
                     "past_performance_stats": past_perfs_stats,
-                    "jockey_past_performances": jockey_perfs_list[:10],
+                    "jockey_past_performances": jockey_perfs_list,
                     "jockey_stats": jockey_perfs_stats,
                 }
             )
@@ -652,13 +652,25 @@ class LadbrokesSource:
     @staticmethod
     def _extract_stewards_from_past_runs(past_perfs: List[Dict[str, Any]]) -> List[str]:
         notes: List[str] = []
-        for pp in past_perfs[:8]:
+        seen = set()
+        for pp in past_perfs:
             if not isinstance(pp, dict):
                 continue
-            for key in ("stewards_comment", "stewards_report", "comment", "notes", "summary", "in_running_comment"):
+            for key in (
+                "stewards_comment",
+                "stewards_report",
+                "stewards",
+                "in_running_comment",
+                "in_running",
+                "run_comment",
+                "comment",
+                "notes",
+                "summary",
+            ):
                 val = (pp.get(key) or "").strip() if isinstance(pp.get(key), str) else ""
-                if val and len(val) > 8:
+                if val and len(val) > 8 and val not in seen:
                     notes.append(val)
+                    seen.add(val)
         return notes
 
     @staticmethod
@@ -685,7 +697,7 @@ class LadbrokesSource:
     @staticmethod
     def _extract_trials_from_past_runs(past_perfs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         trials: List[Dict[str, Any]] = []
-        for pp in past_perfs[:10]:
+        for pp in past_perfs:
             if not isinstance(pp, dict):
                 continue
             cls = " ".join(

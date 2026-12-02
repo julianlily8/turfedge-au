@@ -331,7 +331,7 @@ export function TabUpcoming({
                           (sr.audit_23pt || []).some(
                             (a) =>
                               (a.key === 'recent_trials' || a.key === 'stewards_comments') &&
-                              a.has_data
+                              (a.populated ?? a.has_data)
                           )
                         );
                       let liveSum = 0;
@@ -339,7 +339,7 @@ export function TabUpcoming({
                       runners.forEach((sr) => {
                         const aud = sr.audit_23pt || [];
                         if (aud.length > 0) {
-                          liveSum += aud.filter((a) => a.has_data).length;
+                          liveSum += aud.filter((a) => a.populated ?? a.has_data).length;
                           sampleCount += 1;
                         }
                       });
@@ -424,7 +424,13 @@ export function TabUpcoming({
           {/* #1 Win Selection Hero Card + Exotics/Quaddie Side Panel */}
           <div className="grid gap-4 lg:grid-cols-12">
             {winSel && (
-              <div className="relative overflow-hidden rounded-2xl border border-emerald-500/35 bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/35 p-5 lg:col-span-5">
+              <div
+                className={`relative overflow-hidden rounded-2xl border p-5 lg:col-span-5 ${
+                  winSel.skipped
+                    ? 'border-amber-500/35 bg-gradient-to-br from-slate-900 via-slate-900 to-amber-950/20'
+                    : 'border-emerald-500/35 bg-gradient-to-br from-slate-900 via-slate-900 to-emerald-950/35'
+                }`}
+              >
                 <div className="flex items-start justify-between gap-3">
                   <div className="flex items-center gap-3">
                     {winSel.silk_url ? (
@@ -446,7 +452,11 @@ export function TabUpcoming({
                       </p>
                     </div>
                   </div>
-                  {winSel.is_value_overlay ? (
+                  {winSel.skipped ? (
+                    <span className="inline-flex items-center gap-1 rounded-full bg-amber-500/20 px-3 py-1 text-xs font-extrabold text-amber-300 ring-1 ring-amber-500/40">
+                      {winSel.skip_badge || 'SKIP · ODDS-ON < $1.50'}
+                    </span>
+                  ) : winSel.is_value_overlay ? (
                     <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500 px-3 py-1 text-xs font-extrabold text-slate-950 shadow-lg shadow-emerald-500/20">
                       <Flame className="h-3.5 w-3.5" /> VALUE OVERLAY (+{winSel.edge_pct}%)
                     </span>
@@ -456,6 +466,12 @@ export function TabUpcoming({
                     </span>
                   )}
                 </div>
+
+                {winSel.skipped && winSel.skip_reason && (
+                  <p className="mt-3 rounded-lg border border-amber-500/30 bg-amber-950/25 px-3 py-1.5 text-[11px] font-medium text-amber-200">
+                    {winSel.skip_reason} — excluded from $10 staking &amp; Tab 2 POT%.
+                  </p>
+                )}
 
                 <div className="mt-4 grid grid-cols-3 gap-2.5 text-center">
                   <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3">
@@ -587,6 +603,13 @@ export function TabUpcoming({
                     const ex = activeRace.exotics?.[k];
                     if (!ex) return null;
                     if (ex.skipped) {
+                      const exBadge =
+                        ex.skip_badge ||
+                        (ex.skip_reason?.includes('Anchor odds')
+                          ? 'SKIP · ODDS-ON ANCHOR'
+                          : ex.skip_reason?.includes('active runners')
+                          ? 'SKIP · MIN FIELD'
+                          : 'SKIP · LOW DIV');
                       return (
                         <div
                           key={k}
@@ -595,7 +618,7 @@ export function TabUpcoming({
                           <div className="flex items-center justify-between gap-2 text-xs">
                             <span className="font-semibold text-slate-400">{ex.type}</span>
                             <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300 ring-1 ring-amber-500/30">
-                              SKIP · LOW PAYOUT
+                              {exBadge}
                             </span>
                           </div>
                           <p className="mt-1 text-[11px] text-slate-500">

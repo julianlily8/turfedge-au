@@ -332,12 +332,14 @@ class GeminiBatchAnalyzer:
                 if key in STRICT_TEXT_FACTORS and not item.get("has_data") and not can_rss_gap_fill:
                     item["score"] = NEUTRAL_SCORE
                     item["reason"] = NO_DATA_LABEL
+                    item["populated"] = False
                 elif can_rss_gap_fill and ov is not None:
                     if ov_reason and ov_reason.lower() != NO_DATA_LABEL.lower():
                         try:
                             new_sc = clamp(float(ov.get("score", item["score"])))
                             item["score"] = clamp(0.6 * new_sc + 0.4 * float(item["score"]))
                             item["has_data"] = True
+                            item["populated"] = True
                             item["reason"] = f"Turf Press RSS: {ov_reason[:145]}"
                         except (TypeError, ValueError):
                             pass
@@ -346,13 +348,16 @@ class GeminiBatchAnalyzer:
                         if not youtube_transcript:
                             item["score"] = NEUTRAL_SCORE
                             item["reason"] = NO_DATA_LABEL
+                            item["populated"] = False
                         elif not self._is_grounded_in_media_context(youtube_transcript, runner, race, ov_reason):
                             item["score"] = NEUTRAL_SCORE
+                            item["populated"] = False
                         else:
                             try:
                                 new_sc = clamp(float(ov.get("score", item["score"])))
                                 if abs(new_sc - NEUTRAL_SCORE) > 1e-6:
                                     item["score"] = clamp(0.65 * new_sc + 0.35 * float(item["score"]))
+                                    item["populated"] = True
                                 else:
                                     item["score"] = NEUTRAL_SCORE
                             except (TypeError, ValueError):
@@ -363,13 +368,16 @@ class GeminiBatchAnalyzer:
                         if not news_intel:
                             item["score"] = NEUTRAL_SCORE
                             item["reason"] = NO_DATA_LABEL
+                            item["populated"] = False
                         elif not self._is_grounded_in_media_context(news_intel, runner, race, ov_reason):
                             item["score"] = NEUTRAL_SCORE
+                            item["populated"] = False
                         else:
                             try:
                                 new_sc = clamp(float(ov.get("score", item["score"])))
                                 if abs(new_sc - NEUTRAL_SCORE) > 1e-6:
                                     item["score"] = clamp(0.65 * new_sc + 0.35 * float(item["score"]))
+                                    item["populated"] = True
                                 else:
                                     item["score"] = NEUTRAL_SCORE
                             except (TypeError, ValueError):
@@ -381,6 +389,8 @@ class GeminiBatchAnalyzer:
                             new_sc = clamp(float(ov.get("score", item["score"])))
                             # Blend 60% Gemini / 40% deterministic for stability
                             item["score"] = clamp(0.6 * new_sc + 0.4 * float(item["score"]))
+                            if item.get("has_data"):
+                                item["populated"] = True
                         except (TypeError, ValueError):
                             pass
                         if ov_reason:

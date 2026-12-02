@@ -6,6 +6,7 @@ export interface AuditFactor {
   score: number;
   weighted_points: number;
   has_data: boolean;
+  populated?: boolean;
   reason: string;
 }
 
@@ -75,6 +76,10 @@ export interface WinSelection {
   edge_pct: number;
   market_fluc: MarketFluc;
   ai_note?: string;
+  unit_stake?: number;
+  skipped?: boolean;
+  skip_badge?: string | null;
+  skip_reason?: string | null;
 }
 
 export interface Top10Entry {
@@ -125,6 +130,7 @@ export interface ExoticTicket {
   est_anchor_return?: number | null;
   min_official_div?: number | null;
   skipped?: boolean;
+  skip_badge?: string | null;
   skip_reason?: string | null;
 }
 
@@ -242,6 +248,8 @@ export interface SettledWinBet {
   won: boolean;
   void?: boolean;
   scratched?: boolean;
+  skipped?: boolean;
+  skip_reason?: string | null;
   finish_position?: number | null;
   settled_odds: number;
   tote_sp?: number | null;
@@ -315,11 +323,14 @@ export interface SettlementDoc {
   top4_order?: number[];
   win_all?: SettledWinBet | null;
   win_overlay?: SettledWinBet | null;
+  win_skipped_reason?: string | null;
+  top_runner_won?: boolean | null;
   srm?: SettledSrmBet[];
   exacta?: SettledExoticBet | null;
   trifecta?: SettledExoticBet | null;
   first4?: SettledExoticBet | null;
   quaddie?: SettledExoticBet | null;
   top_runner_factor_scores?: Record<string, number>;
+  top_runner_factor_populated?: Record<string, boolean>;
   bsp_reconciled?: boolean;
 }

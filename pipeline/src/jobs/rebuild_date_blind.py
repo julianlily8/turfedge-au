@@ -238,6 +238,9 @@ def run_blind_two_phase_rebuild(
             aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["name"]],
             extra_urls=manual_yt_urls,
             runner_names=all_runner_names,
+            cutoff_utc=yt_cutoff_utc,
+            lookback_hours=max(yt_lookback_hours, 72.0),
+            historical=True,
         )
         news_urls, news_intel = news_rss.fetch_meeting_news(
             daily_articles=daily_news_articles,
@@ -512,10 +515,12 @@ def _log_global_firestore_audit(store: FirestoreStore) -> None:
             len(intel_docs),
         )
 
-        # 25-Factor LIVE (!= 5.0) Coverage % + 9-Strategy POT% breakdown
+        # 25-Factor Populated % + Non-Neutral (!= 5.0) % + 9-Strategy POT% breakdown
         factors = load_factor_weights().get("factors") or []
-        f_counts = {f["key"]: 0 for f in factors}
+        f_pop_counts = {f["key"]: 0 for f in factors}
+        f_live_counts = {f["key"]: 0 for f in factors}
         eligible_factor_races = 0
+        win_skipped_count = 0
 
         buckets = {
             k: {"bets": 0, "wins": 0, "staked": 0.0, "ret": 0.0}
@@ -534,19 +539,34 @@ def _log_global_firestore_audit(store: FirestoreStore) -> None:
 
         for s in settlements:
             wa = s.get("win_all")
+            w_void = False
             if isinstance(wa, dict):
                 w_void = bool(wa.get("void") or wa.get("scratched") or float(wa.get("stake") or 0) <= 0 or wa.get("finish_position") is None)
-                if not w_void:
+                if not w_void and not wa.get("skipped"):
                     _add("win_all", float(wa["stake"]), bool(wa.get("won")), float(wa.get("return") or 0.0))
-                    fscores = s.get("top_runner_factor_scores") or {}
-                    if isinstance(fscores, dict):
-                        eligible_factor_races += 1
-                        for fk, sc in fscores.items():
-                            if fk in f_counts and isinstance(sc, (int, float)) and abs(float(sc) - 5.0) > 1e-6:
-                                f_counts[fk] += 1
                     wo = s.get("win_overlay")
-                    if isinstance(wo, dict) and not wo.get("void") and float(wo.get("stake") or 0) > 0:
+                    if isinstance(wo, dict) and not wo.get("void") and not wo.get("skipped") and float(wo.get("stake") or 0) > 0:
                         _add("win_overlay", float(wo["stake"]), bool(wo.get("won")), float(wo.get("return") or 0.0))
+            elif s.get("win_skipped_reason"):
+                win_skipped_count += 1
+
+            # Count 25-factor coverage across all settled non-void race docs (including skipped odds-on races!)
+            if s.get("kind") == "race" and not w_void:
+                fscores = s.get("top_runner_factor_scores") or {}
+                fpop = s.get("top_runner_factor_populated") or {}
+                if isinstance(fscores, dict) and (fscores or fpop):
+                    eligible_factor_races += 1
+                    for f in factors:
+                        fk = f["key"]
+                        sc = fscores.get(fk)
+                        is_non_neutral = isinstance(sc, (int, float)) and abs(float(sc) - 5.0) > 1e-6
+                        if is_non_neutral:
+                            f_live_counts[fk] += 1
+                        if isinstance(fpop, dict) and fk in fpop:
+                            if bool(fpop[fk]):
+                                f_pop_counts[fk] += 1
+                        elif is_non_neutral:
+                            f_pop_counts[fk] += 1
 
             for srm in s.get("srm") or []:
                 if not isinstance(srm, dict) or srm.get("void") or srm.get("skipped") or float(srm.get("stake") or 0) <= 0:
@@ -563,6 +583,8 @@ def _log_global_firestore_audit(store: FirestoreStore) -> None:
             qd = s.get("quaddie")
             if isinstance(qd, dict) and not qd.get("void") and float(qd.get("stake") or 0) > 0:
                 _add("quaddie", float(qd["stake"]), bool(qd.get("won")), float(qd.get("return") or 0.0))
+
+        logger.info("AUDIT_WIN_GATE | Skipped odds-on (< $1.50) Win bets: %d | Factor-eligible races: %d", win_skipped_count, eligible_factor_races)
 
         for k, b in buckets.items():
             net = round(b["ret"] - b["staked"], 2)
@@ -582,9 +604,21 @@ def _log_global_firestore_audit(store: FirestoreStore) -> None:
 
         for f in factors:
             fk = f["key"]
-            cnt = f_counts[fk]
-            pct = round((cnt / eligible_factor_races) * 100.0, 1) if eligible_factor_races > 0 else 0.0
-            logger.info("AUDIT_FACTOR | %-26s | %-40s | live=%3d/%3d (%5.1f%%)", fk, f["label"], cnt, eligible_factor_races, pct)
+            pcnt = f_pop_counts[fk]
+            lcnt = f_live_counts[fk]
+            ppct = round((pcnt / eligible_factor_races) * 100.0, 1) if eligible_factor_races > 0 else 0.0
+            lpct = round((lcnt / eligible_factor_races) * 100.0, 1) if eligible_factor_races > 0 else 0.0
+            logger.info(
+                "AUDIT_FACTOR | %-26s | %-40s | pop=%3d/%3d (%5.1f%%) | non_neutral=%3d/%3d (%5.1f%%)",
+                fk,
+                f["label"],
+                pcnt,
+                eligible_factor_races,
+                ppct,
+                lcnt,
+                eligible_factor_races,
+                lpct,
+            )
     except Exception as exc:
         logger.warning("Global Firestore audit summary failed (non-fatal): %s", exc)
 

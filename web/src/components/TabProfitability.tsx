@@ -207,8 +207,13 @@ export function TabProfitability({
 
   const winAll = stats.categories.find((c) => c.key === 'win_all');
   const winOverlay = stats.categories.find((c) => c.key === 'win_overlay');
-  const liveFactorCount = stats.factorDiagnostics.filter((f) => f.hasLiveData).length;
-  const neutralFactorCount = stats.factorDiagnostics.length - liveFactorCount;
+  const populatedFactorCount = stats.factorDiagnostics.filter((f) => f.populatedCount > 0).length;
+  const unpopulatedFactorCount = stats.factorDiagnostics.length - populatedFactorCount;
+  const avgPopulatedPct =
+    stats.factorDiagnostics.length > 0
+      ? stats.factorDiagnostics.reduce((acc, f) => acc + f.populatedPct, 0) /
+        stats.factorDiagnostics.length
+      : 0;
 
   if (!loading && settlements.length === 0) {
     return (
@@ -841,17 +846,19 @@ export function TabProfitability({
         </div>
       </div>
 
-      {/* All-25 Factor Attribution (LIVE != 5.0 averages + Coverage % + 100 #1 Wins progress bar) */}
+      {/* All-25 Factor Attribution (Populated % including valid neutral readings + 100 #1 Wins progress bar) */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-sm font-bold text-white">25-Factor Attribution (Weight Tuning)</h3>
             <div className="flex flex-wrap items-center gap-1.5">
-              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
-                {liveFactorCount} LIVE
+              <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold text-emerald-300 tabular-nums">
+                {populatedFactorCount}/{stats.factorDiagnostics.length} POPULATED · {avgPopulatedPct.toFixed(0)}% AVG COVERAGE
               </span>
-              <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-400">
-                {neutralFactorCount} NEUTRAL 5.0
-              </span>
+              {unpopulatedFactorCount > 0 && (
+                <span className="rounded-full bg-slate-800 px-2 py-0.5 text-[10px] font-bold text-slate-400 tabular-nums">
+                  {unpopulatedFactorCount} MISSING
+                </span>
+              )}
               {stats.totalWinCount < MIN_SAMPLE_WINS_FOR_TUNING ? (
                 <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-300">
                   <AlertTriangle className="h-3 w-3" /> {stats.totalWinCount} / {MIN_SAMPLE_WINS_FOR_TUNING} #1 Wins
@@ -888,7 +895,7 @@ export function TabProfitability({
           </div>
 
           <p className="mb-2.5 mt-2 text-[11px] text-slate-400">
-            All 25 factors shown. <strong>Win vs Loss</strong> averages strictly include runners where the factor was LIVE (≠ 5.0 neutral fallback). Signals unlock at 100+ #1 Wins (Δ ≥ +0.5 → Boost, ≤ −0.5 → Trim).
+            All 25 factors shown. <strong>Populated %</strong> tracks genuine underlying input data (including valid neutral 5.0 readings such as fair tracks or standard spacing) separately from missing fallbacks. Signals unlock at 100+ #1 Wins (Δ ≥ +0.5 → Boost, ≤ −0.5 → Trim).
           </p>
           <div className="max-h-80 overflow-y-auto pr-1">
             <table className="w-full text-left text-[11px]">
@@ -896,42 +903,42 @@ export function TabProfitability({
                 <tr>
                   <th className="py-1.5">Factor (25)</th>
                   <th className="py-1.5">Source</th>
-                  <th className="py-1.5 text-right">Coverage %</th>
+                  <th className="py-1.5 text-right">Populated %</th>
                   <th className="py-1.5 text-right">Win vs Loss</th>
                   <th className="py-1.5 text-right">Signal</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-800/60 tabular-nums">
                 {stats.factorDiagnostics.map((f) => (
-                  <tr key={f.key} className={!f.hasLiveData ? 'opacity-65' : ''}>
+                  <tr key={f.key} className={f.populatedCount === 0 ? 'opacity-65' : ''}>
                     <td className="py-1.5 pr-2 font-medium text-slate-200">{f.label}</td>
                     <td className="py-1.5 pr-2">
-                      {f.hasLiveData ? (
+                      {f.populatedCount > 0 ? (
                         <span className="rounded bg-emerald-500/15 px-1.5 py-0.2 text-[9px] font-bold uppercase text-emerald-300 ring-1 ring-emerald-500/30">
-                          LIVE
+                          POPULATED
                         </span>
                       ) : (
                         <span className="rounded bg-slate-800 px-1.5 py-0.2 text-[9px] font-bold uppercase text-slate-400 ring-1 ring-slate-700">
-                          NEUTRAL 5.0
+                          MISSING
                         </span>
                       )}
                     </td>
                     <td className="py-1.5 pr-2 text-right text-slate-300">
                       <span
                         className={
-                          f.coveragePct >= 50
+                          f.populatedPct >= 50
                             ? 'font-semibold text-emerald-300'
-                            : f.coveragePct > 0
+                            : f.populatedPct > 0
                             ? 'text-sky-300'
                             : 'text-slate-500'
                         }
                       >
-                        {f.coveragePct.toFixed(0)}%
+                        {f.populatedPct.toFixed(0)}%
                       </span>
-                      <span className="ml-1 text-[10px] text-slate-500">({f.sampleCount})</span>
+                      <span className="ml-1 text-[10px] text-slate-500">({f.populatedCount})</span>
                     </td>
                     <td className="py-1.5 pr-2 text-right text-slate-300">
-                      {f.hasLiveData ? (
+                      {f.populatedCount > 0 ? (
                         <>
                           {f.avgWinScore.toFixed(1)} vs {f.avgLossScore.toFixed(1)}{' '}
                           <span className={f.edgeDelta >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
@@ -1108,6 +1115,13 @@ export function TabProfitability({
                                   : formatOrdinal(s.win_all.finish_position, s.win_all.void, s.win_all.scratched)}
                               </span>
                             </div>
+                          ) : s.win_skipped_reason ? (
+                            <span
+                              title={s.win_skipped_reason}
+                              className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300 ring-1 ring-amber-500/30"
+                            >
+                              SKIP · ODDS-ON &lt; $1.50
+                            </span>
                           ) : (
                             <span className="text-slate-500">—</span>
                           )}

@@ -1,5 +1,8 @@
 from __future__ import annotations
 
+import email.utils
+import hashlib
+import html
 import json
 import logging
 import re
@@ -7,9 +10,10 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote_plus
 
 from pipeline.src.http_client import PoliteHttpClient
-from pipeline.src.sources.youtube import fetch_transcripts_for_urls
+from pipeline.src.sources.youtube import extract_video_id, fetch_transcripts_for_urls
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +48,79 @@ _YT_POST_RACE_PHRASES = (
     "race replay",
 )
 _YT_POST_RACE_WORD_RE = re.compile(r"\b(?:result|replay|review|winner|won)\b", re.IGNORECASE)
+_YT_NON_THOROUGHBRED_RE = re.compile(
+    r"\b(?:speedway|super rods?|supercars?|sandown 500|motogp|rally|drift|kart|nrl|afl|cricket|tennis|greyhound|harness|trot|pacer|pacers)\b",
+    re.IGNORECASE,
+)
+_YT_RACING_CONTEXT_RE = re.compile(
+    r"\b(?:racing|tips|preview|best bets|quaddie|form|trackwork|stakes|cup|handicap|maiden|get on|analyser|sky racing|racing\.com|punters|racenet|sentrack|betfair|rsn|tab|racing nsw|racing victoria|horse)\b",
+    re.IGNORECASE,
+)
+_HTML_TAG_STRIP_RE = re.compile(r"<[^>]+>")
+
+
+def parse_venue_youtube_google_rss(
+    xml_text: str,
+    meeting_name: str,
+    cutoff_utc: datetime,
+    lookback_hours: float = 72.0,
+) -> List[Dict[str, Any]]:
+    """
+    Parse Google News `site:youtube.com` RSS for venue-level racing preview videos,
+    strictly enforcing pubDate < cutoff_utc, non-post-race titles, and thoroughbred racing context.
+    """
+    if not xml_text or not xml_text.strip():
+        return []
+    cutoff_utc = cutoff_utc.astimezone(timezone.utc)
+    lower_bound = cutoff_utc - timedelta(hours=lookback_hours)
+
+    try:
+        root = ET.fromstring(xml_text)
+    except ET.ParseError:
+        return []
+
+    out: List[Dict[str, Any]] = []
+    for item in root.findall(".//item"):
+        title = _HTML_TAG_STRIP_RE.sub(" ", html.unescape(item.findtext("title") or "")).strip()
+        title = re.sub(r"\s+", " ", title)
+        link = (item.findtext("link") or "").strip()
+        pub_raw = (item.findtext("pubDate") or "").strip()
+        desc = _HTML_TAG_STRIP_RE.sub(" ", html.unescape(item.findtext("description") or "")).strip()
+        desc = re.sub(r"\s+", " ", desc)
+
+        if not title or is_post_race_youtube_title(title):
+            continue
+        if _YT_NON_THOROUGHBRED_RE.search(f"{title} {desc}"):
+            continue
+        if not _YT_RACING_CONTEXT_RE.search(f"{title} {desc}"):
+            continue
+
+        pub_dt = None
+        if pub_raw:
+            try:
+                pub_dt = email.utils.parsedate_to_datetime(pub_raw)
+                if pub_dt is not None:
+                    if pub_dt.tzinfo is None:
+                        pub_dt = pub_dt.replace(tzinfo=timezone.utc)
+                    pub_dt = pub_dt.astimezone(timezone.utc)
+            except Exception:
+                pub_dt = None
+        if pub_dt is None or pub_dt >= cutoff_utc or pub_dt < lower_bound:
+            continue
+
+        vid = extract_video_id(link) or f"gyt_{hashlib.sha1(title.lower().encode('utf-8')).hexdigest()[:10]}"
+        clean_desc = "" if desc.lower().startswith(title.lower()[:35]) else desc[:800]
+        out.append(
+            {
+                "channel": "YouTube Racing Preview",
+                "video_id": vid,
+                "title": title[:220],
+                "description": clean_desc,
+                "url": f"https://www.youtube.com/watch?v={vid}" if len(vid) == 11 and not vid.startswith("gyt_") else link,
+                "published_at": pub_dt.isoformat(),
+            }
+        )
+    return out
 
 
 def is_post_race_youtube_title(title: str) -> bool:
@@ -352,6 +429,43 @@ class YouTubeFeedDiscovery:
 
         return all_videos
 
+    def fetch_venue_video_rss(
+        self,
+        meeting_name: str,
+        cutoff_utc: Optional[datetime] = None,
+        lookback_hours: float = 72.0,
+        historical: bool = False,
+    ) -> List[Dict[str, Any]]:
+        """Query Google News `site:youtube.com` RSS for venue-level horse racing preview videos strictly < cutoff_utc."""
+        venue_clean = (meeting_name or "").strip()
+        if not venue_clean:
+            return []
+        anchor = (cutoff_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
+        next_day_utc = (anchor + timedelta(days=1)).strftime("%Y-%m-%d")
+        prev_day_utc = (anchor - timedelta(hours=max(lookback_hours, 72.0))).strftime("%Y-%m-%d")
+        date_clause = f" after:{prev_day_utc} before:{next_day_utc}" if historical else f" before:{next_day_utc}"
+        q = f'site:youtube.com "{venue_clean}" (tips OR preview OR "best bets" OR "get on" OR "analyser") racing{date_clause}'
+        url = f"https://news.google.com/rss/search?q={quote_plus(q)}&hl=en-AU&gl=AU&ceid=AU:en"
+        try:
+            xml_text = self.http.get_text(
+                url,
+                headers={"Accept": "application/rss+xml, application/xml, text/xml, */*"},
+                allow_404=True,
+            )
+            if xml_text:
+                vids = parse_venue_youtube_google_rss(
+                    xml_text,
+                    meeting_name=venue_clean,
+                    cutoff_utc=anchor,
+                    lookback_hours=lookback_hours,
+                )
+                if vids:
+                    logger.info("YouTube venue RSS discovered %d pre-cutoff video(s) for %s.", len(vids), venue_clean)
+                return vids
+        except Exception as exc:
+            logger.warning("YouTube venue RSS lookup failed for %s: %s", venue_clean, exc)
+        return []
+
     def fetch_meeting_transcript(
         self,
         recent_videos: List[Dict[str, Any]],
@@ -359,12 +473,14 @@ class YouTubeFeedDiscovery:
         aliases: Optional[List[str]] = None,
         extra_urls: Optional[List[str]] = None,
         runner_names: Optional[List[str]] = None,
+        cutoff_utc: Optional[datetime] = None,
+        lookback_hours: float = 72.0,
+        historical: bool = False,
     ) -> Tuple[List[str], str]:
         """
-        Match venue-specific titles/descriptions AND general daily preview videos whose
-        <media:description> or captions mention >=2 runners racing at this meeting, plus any manual URLs.
-        Always uses Atom XML <title> + <media:description> (100% immune to Azure/cloud caption IP blocks),
-        and appends youtube-transcript-api captions as a graceful best-effort bonus.
+        Match venue-specific titles/descriptions from our 10 allowlisted channels, archived
+        pre_race_intel items, and per-venue YouTube/Google video RSS queries (strictly < cutoff_utc),
+        fetching captions via youtube-transcript-api + timedtext fallback.
         Returns (urls_used, focused_text).
         """
         max_vids = int(self.cfg.get("max_videos_per_meeting", 3))
@@ -373,7 +489,22 @@ class YouTubeFeedDiscovery:
             "best bets", "racing preview", "midweek", "saturday racing", "tips",
         ]
 
-        matched_venue = match_videos_to_meeting(recent_videos, meeting_name, aliases=aliases, max_videos=max_vids)
+        combined_videos = list(recent_videos or [])
+        # Augment with per-venue YouTube/Google video RSS strictly < cutoff_utc when cutoff is provided
+        if cutoff_utc is not None:
+            venue_rss_vids = self.fetch_venue_video_rss(
+                meeting_name=meeting_name,
+                cutoff_utc=cutoff_utc,
+                lookback_hours=lookback_hours,
+                historical=historical,
+            )
+            existing_ids = {v.get("video_id") for v in combined_videos}
+            for vv in venue_rss_vids:
+                if vv.get("video_id") not in existing_ids:
+                    combined_videos.append(vv)
+                    existing_ids.add(vv.get("video_id"))
+
+        matched_venue = match_videos_to_meeting(combined_videos, meeting_name, aliases=aliases, max_videos=max_vids)
         venue_ids = {v["video_id"] for v in matched_venue}
 
         urls: List[str] = []
@@ -415,7 +546,7 @@ class YouTubeFeedDiscovery:
 
         # 3) Zero-extra-HTTP scan of <media:description> across ALL recent channel videos for >=2 runner mentions
         if runner_names and len(urls) < max_vids:
-            for v in recent_videos:
+            for v in combined_videos:
                 if len(urls) >= max_vids:
                     break
                 vid = v.get("video_id")
@@ -444,7 +575,7 @@ class YouTubeFeedDiscovery:
         # 4) Best-effort caption scan on general daily preview titles if slots remain
         if runner_names and len(urls) < max_vids:
             general_candidates = match_general_preview_videos(
-                recent_videos,
+                combined_videos,
                 keywords=gen_keywords,
                 exclude_ids=venue_ids,
                 max_candidates=5,

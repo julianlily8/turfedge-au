@@ -229,22 +229,30 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
                     "scored_runners": r.get("scored_runners") or [],
                     "updated_at": now_bias_iso,
                 }
-                # Keep top_runner_factor_scores in sync for Tab 2 Factor Attribution (never alters picks/P&L)
+                # Keep top_runner_factor_scores & top_runner_factor_populated in sync for Tab 2 Factor Attribution (never alters picks/P&L)
                 top_runner = (r.get("scored_runners") or [None])[0]
                 if r.get("settled") and top_runner:
                     f_scores = {
                         a["key"]: a["score"]
                         for a in (top_runner.get("audit_23pt") or [])
-                        if a.get("has_data")
+                        if a.get("has_data") or a.get("populated")
+                    }
+                    f_pop = {
+                        a["key"]: bool(a.get("populated", a.get("has_data", False)))
+                        for a in (top_runner.get("audit_23pt") or [])
                     }
                     existing_s = r.get("settlement") or store.get_doc("settlements", r["race_id"])
                     if isinstance(existing_s, dict) and existing_s.get("settlement_id"):
                         existing_s["top_runner_factor_scores"] = f_scores
+                        existing_s["top_runner_factor_populated"] = f_pop
                         race_bias_patch["settlement"] = existing_s
                         store.set_doc(
                             "settlements",
                             existing_s["settlement_id"],
-                            {"top_runner_factor_scores": f_scores},
+                            {
+                                "top_runner_factor_scores": f_scores,
+                                "top_runner_factor_populated": f_pop,
+                            },
                             merge=True,
                         )
                 store.set_doc("races", r["race_id"], race_bias_patch, merge=True)

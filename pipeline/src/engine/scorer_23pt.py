@@ -491,6 +491,7 @@ def apply_progressive_meeting_bias(
             if factor.get("key") == "current_meeting_bias":
                 factor["score"] = round(mb_score, 2)
                 factor["has_data"] = mb_has_data
+                factor["populated"] = mb_has_data
                 factor["reason"] = mb_reason
                 factor["weighted_points"] = round((mb_score / 10.0) * float(factor.get("weight") or 5.0), 3)
                 break
@@ -805,6 +806,125 @@ def _days_since_last_run(past_perfs: List[Dict[str, Any]], race_date_str: str) -
     return min_delta
 
 
+def _days_since_last_trial(trials: List[Dict[str, Any]], race_date_str: str) -> Optional[int]:
+    """Return days since the most recent pre-race barrier trial / jumpout (strictly < race_date_str)."""
+    if not trials:
+        return None
+    min_delta: Optional[int] = None
+    for tr in trials:
+        if not isinstance(tr, dict):
+            continue
+        rd = _parse_run_iso_date(tr)
+        delta = _days_between_iso(rd, race_date_str)
+        if delta is not None and (min_delta is None or delta < min_delta):
+            min_delta = delta
+    return min_delta
+
+
+def _extract_rss_trial_snippet(news_intel: str, runner_name: str) -> Optional[str]:
+    """Extract a pre-cutoff RSS jumpout/trial mention specifically tied to runner_name."""
+    text = (news_intel or "").strip()
+    name = (runner_name or "").strip()
+    if not text or len(name) < 3:
+        return None
+    name_pat = re.compile(rf"\b{re.escape(name)}\b", re.IGNORECASE)
+    if not name_pat.search(text):
+        return None
+    trial_pat = re.compile(r"\b(?:jumpout|jump-out|jumpouts|trial|trials|trialled|trialing|barrier trial|hitout|hit-out)\b", re.IGNORECASE)
+    # Inspect individual lines/articles first, then sentences around runner_name
+    for line in re.split(r"[\r\n]+", text):
+        if name_pat.search(line) and trial_pat.search(line):
+            for sent in re.split(r"(?<=[.!?])\s+", line.strip()):
+                if name_pat.search(sent) and trial_pat.search(sent):
+                    return sent.strip()[:160]
+            return line.strip()[:160]
+    return None
+
+
+def _venue_tier_priors(tier: str) -> Tuple[float, float]:
+    """Return (prior_sr, prior_pr) calibrated by Australian meeting tier for Empirical Bayes shrinkage."""
+    t = (tier or "").strip().lower()
+    if "metro" in t:
+        return 0.11, 0.30
+    if "country" in t:
+        return 0.13, 0.34
+    return BAYESIAN_SR_PRIOR, BAYESIAN_PR_PRIOR
+
+
+def _extract_jockey_tier_stats(
+    runner: Dict[str, Any],
+    j_stats: Dict[str, Any],
+    jockey_perfs: List[Dict[str, Any]],
+    tier_lbl: str,
+) -> Optional[Tuple[int, int, int, str]]:
+    """
+    Extract (starts, wins, places, source_label) for a jockey's venue-tier strike rate fallback
+    when they have < 5 starts at the specific course.
+    """
+    tier_key = (tier_lbl or "Provincial").strip().lower()
+    tier_aliases = (
+        ("metro", "metropolitan", "city")
+        if "metro" in tier_key
+        else (("country", "country_feature", "regional") if "country" in tier_key else ("provincial", "prov"))
+    )
+
+    def _unpack_stat_dict(d: Any) -> Optional[Tuple[int, int, int]]:
+        if not isinstance(d, dict):
+            return None
+        s = int(d.get("number_of_starts") or d.get("starts") or 0)
+        if s <= 0:
+            return None
+        w = int(d.get("number_of_wins") or d.get("wins") or 0)
+        p_exp = int(d.get("number_of_placings") or d.get("places") or 0)
+        p_parts = w + int(d.get("number_of_seconds") or 0) + int(d.get("number_of_thirds") or 0)
+        p = max(p_parts, p_exp, w)
+        return s, w, p
+
+    # 1) Explicit runner-level jockey_tier_stats or j_stats[tier]
+    explicit_tier = runner.get("jockey_tier_stats")
+    if isinstance(explicit_tier, dict):
+        # Could be directly {starts, wins, ...} or nested by tier name
+        direct = _unpack_stat_dict(explicit_tier)
+        if direct:
+            return direct[0], direct[1], direct[2], f"{tier_lbl}-tier"
+        for tk in tier_aliases:
+            for k, v in explicit_tier.items():
+                if tk in str(k).lower():
+                    unpacked = _unpack_stat_dict(v)
+                    if unpacked:
+                        return unpacked[0], unpacked[1], unpacked[2], f"{tier_lbl}-tier"
+
+    if isinstance(j_stats, dict):
+        for tk in tier_aliases:
+            for k, v in j_stats.items():
+                if tk in str(k).lower():
+                    unpacked = _unpack_stat_dict(v)
+                    if unpacked:
+                        return unpacked[0], unpacked[1], unpacked[2], f"{tier_lbl}-tier"
+
+    # 2) Tier-filtered rides in jockey_past_performances
+    tier_rides = [
+        jp
+        for jp in (jockey_perfs or [])
+        if isinstance(jp, dict)
+        and any(tk in str(jp.get("tier") or jp.get("meeting_tier") or jp.get("track_tier") or "").lower() for tk in tier_aliases)
+    ]
+    if tier_rides:
+        ts = len(tier_rides)
+        tw = sum(1 for jp in tier_rides if int(jp.get("position") or 99) == 1)
+        tp = sum(1 for jp in tier_rides if int(jp.get("position") or 99) <= 3)
+        return ts, tw, tp, f"{tier_lbl}-tier"
+
+    # 3) Ladbrokes jockey last_50_starts / season / career fallback calibrated with tier-specific Bayesian prior
+    if isinstance(j_stats, dict):
+        for key, lbl in (("last_50_starts", f"{tier_lbl}-tier L50"), ("season", f"{tier_lbl}-tier season"), ("career", f"{tier_lbl}-tier career"), ("overall", f"{tier_lbl}-tier overall")):
+            unpacked = _unpack_stat_dict(j_stats.get(key))
+            if unpacked:
+                return unpacked[0], unpacked[1], unpacked[2], lbl
+
+    return None
+
+
 def _count_recent_starts_in_window(past_perfs: List[Dict[str, Any]], race_date_str: str, window_days: int = 45) -> int:
     """Count official pre-race starts occurring strictly within (0, window_days] days before race_date_str."""
     count = 0
@@ -1057,6 +1177,7 @@ def score_race_23pt(
             and re.search(r"\b(?:trial|trials|trialled|jumpout|jump-out|jumpouts)\b", combined_preview_text, re.IGNORECASE)
         )
         stewards_trial_notes = r.get("stewards_trial_notes") or []
+        rss_trial_hit = _extract_rss_trial_snippet(news_intel, r.get("name") or "")
         nsw_checked = bool(r.get("nsw_freefields_checked"))
         has_recent_cleared_trial = False
 
@@ -1084,7 +1205,7 @@ def score_race_23pt(
             else:
                 t_score = (4.9 if t_margin <= 4.0 else 4.3) + recency_adj
                 t_reason = f"Finished {t_pos}th in {t_venue} barrier trial ({t_date}{recency_lbl}, {t_margin:.1f}L)."
-            audit["recent_trials"] = {"score": clamp(t_score), "has_data": True, "reason": t_reason}
+            audit["recent_trials"] = {"score": clamp(t_score), "has_data": True, "populated": True, "reason": t_reason}
         elif preview_trial_hit:
             has_recent_cleared_trial = True
             pt_l = combined_preview_text.lower()
@@ -1099,28 +1220,48 @@ def score_race_23pt(
             audit["recent_trials"] = {
                 "score": clamp(pt_sc),
                 "has_data": True,
+                "populated": True,
                 "reason": f"Pre-race trial/jumpout note: {combined_preview_text[:130]}",
+            }
+        elif rss_trial_hit:
+            has_recent_cleared_trial = True
+            rt_l = rss_trial_hit.lower()
+            if any(k in rt_l for k in ("won", "win", "flies", "sharp", "impressive", "impressed", "dominant", "bolt", "brilliant")):
+                rt_sc = 7.5
+            elif any(k in rt_l for k in ("second", "2nd", "third", "3rd", "placed", "good", "nice", "solid", "well")):
+                rt_sc = 6.8
+            elif any(k in rt_l for k in ("quiet", "soft", "unplaced", "plain")):
+                rt_sc = 5.3
+            else:
+                rt_sc = 6.4
+            audit["recent_trials"] = {
+                "score": clamp(rt_sc),
+                "has_data": True,
+                "populated": True,
+                "reason": f"Pre-race Turf Press trial/jumpout: {rss_trial_hit[:120]}",
             }
         elif blog_trial_hit:
             has_recent_cleared_trial = True
             audit["recent_trials"] = {
                 "score": 6.8,
                 "has_data": True,
+                "populated": True,
                 "reason": f"Ladbrokes preview trial note: {blog_trial_hit[:120]}",
             }
         elif stewards_trial_notes:
             st_t = stewards_trial_notes[0]
             has_recent_cleared_trial = "has trial" in st_t.lower()
             sc = 5.6 if has_recent_cleared_trial else 4.4
-            audit["recent_trials"] = {"score": sc, "has_data": True, "reason": st_t[:130]}
+            audit["recent_trials"] = {"score": sc, "has_data": True, "populated": True, "reason": st_t[:130]}
         elif nsw_checked:
             audit["recent_trials"] = {
                 "score": NEUTRAL_SCORE,
                 "has_data": True,
+                "populated": False,
                 "reason": "Checked Racing NSW FreeFields (21d): no recent barrier trial (neutral 5.0).",
             }
         else:
-            audit["recent_trials"] = {"score": NEUTRAL_SCORE, "has_data": False, "reason": NO_DATA_LABEL}
+            audit["recent_trials"] = {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
 
         # 8. Pedigree & Sire/Dam Suitability
         if not sire_l:
@@ -1219,10 +1360,13 @@ def score_race_23pt(
                 "reason": "0 prior rides for booked jockey on this runner (neutral 5.0).",
             }
 
-        # 14. Jockey Course & Track Record (booked jockey's win/place SR at today's venue; Bayes prior=12%, k=25)
+        # 15. Jockey Course & Track Record (course record when >=5 starts, else Metro/Provincial/Country venue-tier Bayes fallback)
         venue_name = (race.get("meeting_name") or track_meta.get("name") or "").strip()
         venue_lower = venue_name.lower()
         venue_aliases = [venue_lower] + [str(a).strip().lower() for a in (track_meta.get("aliases") or []) if str(a).strip()]
+        tier_lbl = race.get("tier") or track_meta.get("tier") or "Provincial"
+        tier_prior_sr, tier_prior_pr = _venue_tier_priors(tier_lbl)
+        is_elite_jockey = any(ej in jockey_l for ej in ELITE_JOCKEYS)
         course_stat = (
             r.get("jockey_course_stats")
             or (j_stats.get("track") if isinstance(j_stats, dict) else None)
@@ -1237,58 +1381,94 @@ def score_race_23pt(
         ]
         trainer_loc = (r.get("trainer_location") or "").strip().lower()
         is_local_track_stable = bool(trainer_loc and any(va and (va in trainer_loc or trainer_loc in va) for va in venue_aliases))
+        tier_fallback = _extract_jockey_tier_stats(r, j_stats if isinstance(j_stats, dict) else {}, jockey_perfs, tier_lbl)
 
+        cs = 0
+        cw = 0
+        cp = 0
+        course_src = ""
         if isinstance(course_stat, dict) and int(course_stat.get("number_of_starts") or course_stat.get("starts") or 0) > 0:
             cs = int(course_stat.get("number_of_starts") or course_stat.get("starts") or 0)
             cw = int(course_stat.get("number_of_wins") or course_stat.get("wins") or 0)
             cp_explicit = int(course_stat.get("number_of_placings") or course_stat.get("places") or 0)
             cp_parts = cw + int(course_stat.get("number_of_seconds") or 0) + int(course_stat.get("number_of_thirds") or 0)
             cp = max(cp_parts, cp_explicit, cw)
-            raw_csr = cw / cs
-            bayes_csr = bayesian_strike_rate(cw, cs, prior_sr=BAYESIAN_SR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
-            bayes_cpr = bayesian_strike_rate(cp, cs, prior_sr=BAYESIAN_PR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
-            jcr_score = clamp(3.2 + bayes_csr * 18.0 + bayes_cpr * 3.0 + (0.4 if any(ej in jockey_l for ej in ELITE_JOCKEYS) else 0.0))
-            jcr_reason = (
-                f"{r.get('jockey')} at {venue_name}: {cw}W-{max(0, cp - cw)}P from {cs} course ride(s) "
-                f"({raw_csr*100:.0f}% raw → {bayes_csr*100:.1f}% Bayes SR, k=25)."
-            )
-            audit["jockey_course_record"] = {"score": jcr_score, "has_data": True, "reason": jcr_reason}
+            course_src = "course"
         elif venue_rides:
             cs = len(venue_rides)
             cw = sum(1 for jp in venue_rides if int(jp.get("position") or 99) == 1)
             cp = sum(1 for jp in venue_rides if int(jp.get("position") or 99) <= 3)
+            course_src = "recent"
+
+        if cs >= 5:
             raw_csr = cw / cs
             bayes_csr = bayesian_strike_rate(cw, cs, prior_sr=BAYESIAN_SR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
             bayes_cpr = bayesian_strike_rate(cp, cs, prior_sr=BAYESIAN_PR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
-            jcr_score = clamp(3.2 + bayes_csr * 18.0 + bayes_cpr * 3.0)
+            jcr_score = clamp(3.2 + bayes_csr * 18.0 + bayes_cpr * 3.0 + (0.4 if is_elite_jockey else 0.0))
             jcr_reason = (
-                f"{r.get('jockey')} at {venue_name}: {cw}W-{max(0, cp - cw)}P from {cs} recent ride(s) "
+                f"{r.get('jockey')} at {venue_name}: {cw}W-{max(0, cp - cw)}P from {cs} {course_src} ride(s) "
                 f"({raw_csr*100:.0f}% raw → {bayes_csr*100:.1f}% Bayes SR, k=25)."
             )
-            audit["jockey_course_record"] = {"score": jcr_score, "has_data": True, "reason": jcr_reason}
-        elif is_local_track_stable and isinstance(tr_combo, dict) and int(tr_combo.get("number_of_starts") or 0) > 0:
-            cs = int(tr_combo["number_of_starts"])
-            cw = int(tr_combo.get("number_of_wins") or 0)
-            cp = cw + int(tr_combo.get("number_of_seconds") or 0) + int(tr_combo.get("number_of_thirds") or 0)
+            audit["jockey_course_record"] = {"score": jcr_score, "has_data": True, "populated": True, "reason": jcr_reason}
+        elif cs > 0 and tier_fallback is not None:
+            # Fewer than 5 course starts -> blend with Metro/Provincial/Country venue-tier strike rate (Bayes shrinkage)
+            ts, tw, tp, t_src = tier_fallback
+            comb_s = cs + ts
+            comb_w = cw + tw
+            comb_p = cp + tp
+            bayes_tsr = bayesian_strike_rate(comb_w, comb_s, prior_sr=tier_prior_sr, k=BAYESIAN_PRIOR_STARTS)
+            bayes_tpr = bayesian_strike_rate(comb_p, comb_s, prior_sr=tier_prior_pr, k=BAYESIAN_PRIOR_STARTS)
+            jcr_score = clamp(3.2 + bayes_tsr * 18.0 + bayes_tpr * 3.0 + (0.4 if is_elite_jockey else 0.0))
+            jcr_reason = (
+                f"{r.get('jockey')} ({cs} course start(s) < 5 → {t_src} fallback: {tw}W/{ts} + {cw}W/{cs}, "
+                f"{bayes_tsr*100:.1f}% Bayes SR, k=25)."
+            )
+            audit["jockey_course_record"] = {"score": jcr_score, "has_data": True, "populated": True, "reason": jcr_reason}
+        elif cs > 0:
             raw_csr = cw / cs
             bayes_csr = bayesian_strike_rate(cw, cs, prior_sr=BAYESIAN_SR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
             bayes_cpr = bayesian_strike_rate(cp, cs, prior_sr=BAYESIAN_PR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
+            jcr_score = clamp(3.2 + bayes_csr * 18.0 + bayes_cpr * 3.0 + (0.4 if (course_src == "course" and is_elite_jockey) else 0.0))
+            jcr_reason = (
+                f"{r.get('jockey')} at {venue_name}: {cw}W-{max(0, cp - cw)}P from {cs} {course_src} ride(s) "
+                f"({raw_csr*100:.0f}% raw → {bayes_csr*100:.1f}% Bayes SR, k=25)."
+            )
+            audit["jockey_course_record"] = {"score": jcr_score, "has_data": True, "populated": True, "reason": jcr_reason}
+        elif is_local_track_stable and isinstance(tr_combo, dict) and int(tr_combo.get("number_of_starts") or 0) > 0:
+            ls = int(tr_combo["number_of_starts"])
+            lw = int(tr_combo.get("number_of_wins") or 0)
+            lp = lw + int(tr_combo.get("number_of_seconds") or 0) + int(tr_combo.get("number_of_thirds") or 0)
+            raw_csr = lw / ls
+            bayes_csr = bayesian_strike_rate(lw, ls, prior_sr=BAYESIAN_SR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
+            bayes_cpr = bayesian_strike_rate(lp, ls, prior_sr=BAYESIAN_PR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
             jcr_score = clamp(3.2 + bayes_csr * 18.0 + bayes_cpr * 3.0)
             jcr_reason = (
-                f"Home-course {venue_name} stable combo: {cw}W/{cs} ({raw_csr*100:.0f}% raw → {bayes_csr*100:.1f}% Bayes SR, k=25)."
+                f"Home-course {venue_name} stable combo: {lw}W/{ls} ({raw_csr*100:.0f}% raw → {bayes_csr*100:.1f}% Bayes SR, k=25)."
             )
-            audit["jockey_course_record"] = {"score": jcr_score, "has_data": True, "reason": jcr_reason}
-        elif any(ej in jockey_l for ej in ELITE_JOCKEYS):
-            tier_lbl = race.get("tier") or "Metro"
+            audit["jockey_course_record"] = {"score": jcr_score, "has_data": True, "populated": True, "reason": jcr_reason}
+        elif tier_fallback is not None:
+            ts, tw, tp, t_src = tier_fallback
+            raw_tsr = tw / ts
+            bayes_tsr = bayesian_strike_rate(tw, ts, prior_sr=tier_prior_sr, k=BAYESIAN_PRIOR_STARTS)
+            bayes_tpr = bayesian_strike_rate(tp, ts, prior_sr=tier_prior_pr, k=BAYESIAN_PRIOR_STARTS)
+            jcr_score = clamp(3.2 + bayes_tsr * 18.0 + bayes_tpr * 3.0 + (0.4 if is_elite_jockey else 0.0))
+            jcr_reason = (
+                f"{r.get('jockey')} (<5 course starts at {venue_name or 'venue'} → {t_src} fallback: "
+                f"{tw}W-{max(0, tp - tw)}P from {ts} rides, {raw_tsr*100:.0f}% raw → {bayes_tsr*100:.1f}% Bayes SR, k=25)."
+            )
+            audit["jockey_course_record"] = {"score": jcr_score, "has_data": True, "populated": True, "reason": jcr_reason}
+        elif is_elite_jockey:
             audit["jockey_course_record"] = {
                 "score": 6.4 if tier_lbl == "Metro" else 6.1,
                 "has_data": True,
+                "populated": True,
                 "reason": f"Proven {tier_lbl}-tier venue rider ({r.get('jockey')}) at {venue_name or 'course'}.",
             }
         else:
             audit["jockey_course_record"] = {
                 "score": NEUTRAL_SCORE,
                 "has_data": False,
+                "populated": False,
                 "reason": "No course-specific jockey record available (neutral 5.0).",
             }
 
@@ -1314,21 +1494,36 @@ def score_race_23pt(
                 sm_reason = f"Maps {r.get('speedmap_label')}."
         audit["speedmap_pace"] = {"score": clamp(sm_score), "has_data": bool(sm_label), "reason": sm_reason}
 
-        # 14. Days Since Last Run / Trial (strictly pre-race structured runs < race_date)
+        # 10. Days Since Last Run / Trial (strictly pre-race structured runs < race_date; first-starter trial recency fallback)
         days_since = _days_since_last_run(structured_runs or past_perfs, race_date)
+        days_since_trial = _days_since_last_trial(trials, race_date)
         starts_last_45d = _count_recent_starts_in_window(structured_runs or past_perfs, race_date, window_days=45)
         trailing_runs = _trailing_runs_since_spell(last_twenty)
         if days_since is None:
-            # Infer first-up from 'x' at end or second-last of last_twenty
-            if last_twenty.lower().endswith("x"):
+            if days_since_trial is not None:
+                ds_has = True
+                ds_populated = True
+                if 7 <= days_since_trial <= 21:
+                    ds_score, ds_reason = 7.0, f"Peak trial recency ({days_since_trial} days since last pre-race trial)."
+                elif 1 <= days_since_trial < 7:
+                    ds_score, ds_reason = 6.0, f"Quick {days_since_trial}-day turnaround off pre-race trial."
+                elif 22 <= days_since_trial <= 42:
+                    ds_score, ds_reason = 5.8, f"Fresh {days_since_trial}-day spacing off pre-race trial."
+                else:
+                    ds_score, ds_reason = 5.2, f"{days_since_trial} days since last pre-race trial."
+            elif last_twenty.lower().endswith("x"):
                 ds_score, ds_reason = 5.8, "Resuming fresh from spell."
+                ds_has, ds_populated = True, True
             elif len(last_twenty) >= 2 and last_twenty[-2].lower() == "x":
                 ds_score, ds_reason = 6.8, "Second-up fitness profile."
+                ds_has, ds_populated = True, True
             else:
                 ds_score, ds_reason = NEUTRAL_SCORE, "Days since last run unavailable."
-            ds_has = bool(last_twenty)
+                ds_has = bool(last_twenty)
+                ds_populated = False
         else:
             ds_has = True
+            ds_populated = True
             if 10 <= days_since <= 24:
                 ds_score, ds_reason = 7.2, f"Peak spacing ({days_since} days since last run)."
             elif 6 <= days_since < 10:
@@ -1339,7 +1534,7 @@ def score_race_23pt(
                 ds_score, ds_reason = 5.4, f"Resuming off {days_since}-day spell."
             else:
                 ds_score, ds_reason = 5.0, f"{days_since} days since last start."
-        audit["days_since_run"] = {"score": clamp(ds_score), "has_data": ds_has, "reason": ds_reason}
+        audit["days_since_run"] = {"score": clamp(ds_score), "has_data": ds_has, "populated": ds_populated, "reason": ds_reason}
 
         # 15. Gear Changes
         if not gear:
@@ -1358,10 +1553,24 @@ def score_race_23pt(
         vet_notes = list(r.get("vet_notes") or [])
         vet_clean_notes = list(r.get("vet_clean_notes") or [])
         stewards_notes = list(r.get("stewards_notes") or [])
-        # Also detect any vet/bleeder notes from filtered pre-race structured runs or preview text
-        for run in structured_runs[:5]:
+        # Scan ALL filtered pre-race starts (start_date < race_date) across both structured_runs and past_perfs
+        all_pre_race_for_stewards = list(structured_runs) + [pp for pp in past_perfs if pp not in structured_runs]
+        for run in all_pre_race_for_stewards:
+            if not isinstance(run, dict):
+                continue
             rc_txt = " ".join(
-                str(run.get(k) or "") for k in ("stewards_comment", "stewards_report", "comment", "notes", "summary")
+                str(run.get(k) or "")
+                for k in (
+                    "stewards_comment",
+                    "stewards_report",
+                    "stewards",
+                    "in_running_comment",
+                    "in_running",
+                    "run_comment",
+                    "comment",
+                    "notes",
+                    "summary",
+                )
             ).strip()
             if rc_txt and rc_txt not in stewards_notes:
                 stewards_notes.append(rc_txt)
@@ -1454,10 +1663,11 @@ def score_race_23pt(
                 audit["injury_history"] = {
                     "score": NEUTRAL_SCORE,
                     "has_data": True,
+                    "populated": False,
                     "reason": "Checked Racing NSW Pre-Stewards: clean vet/injury record (neutral 5.0).",
                 }
             else:
-                audit["injury_history"] = {"score": NEUTRAL_SCORE, "has_data": False, "reason": NO_DATA_LABEL}
+                audit["injury_history"] = {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
 
         # 17. Stewards Comments (Nationwide Ladbrokes comments/runs + NSW Pre-Stewards excuses & warnings)
         if combined_preview_text and not any(combined_preview_text[:60] in sn for sn in stewards_notes):
@@ -1524,10 +1734,11 @@ def score_race_23pt(
             audit["stewards_comments"] = {
                 "score": NEUTRAL_SCORE,
                 "has_data": True,
+                "populated": False,
                 "reason": "Checked Racing NSW Pre-Stewards: clean stewards record (neutral 5.0).",
             }
         else:
-            audit["stewards_comments"] = {"score": NEUTRAL_SCORE, "has_data": False, "reason": NO_DATA_LABEL}
+            audit["stewards_comments"] = {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
 
         # 18. Trainer & Jockey Commentary (Ladbrokes daily tips blog + race preview + form indicators)
         form_comment = (r.get("form_comment") or "").strip()
@@ -1569,37 +1780,41 @@ def score_race_23pt(
             prep_reason = "Standard preparation weighting."
         audit["target_race_prep"] = {"score": prep_score, "has_data": prize > 0, "reason": prep_reason}
 
-        # 20. YouTube Preview Transcripts (Atom XML <media:description> + best-effort captions; STRICT neutral fallback if absent)
+        # 20. YouTube Preview Transcripts (Atom XML <media:description> + captions/timedtext + venue video RSS; STRICT neutral fallback if absent)
         if youtube_transcript and r.get("name") and r["name"].lower() in youtube_transcript.lower():
             audit["youtube_transcripts"] = {
                 "score": 6.4,
                 "has_data": True,
+                "populated": True,
                 "reason": "Mentioned in YouTube preview description/transcript (ready for Gemini sentiment).",
             }
         elif youtube_transcript:
             audit["youtube_transcripts"] = {
                 "score": NEUTRAL_SCORE,
                 "has_data": True,
+                "populated": False,
                 "reason": "YouTube XML preview checked for meeting; runner not singled out (neutral).",
             }
         else:
-            audit["youtube_transcripts"] = {"score": NEUTRAL_SCORE, "has_data": False, "reason": NO_DATA_LABEL}
+            audit["youtube_transcripts"] = {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
 
         # 25. Reputable Turf Press & Trackwork Intel (Allowlisted AU RSS feeds; STRICT pre-race cutoff & neutral fallback)
         if news_intel and r.get("name") and r["name"].lower() in news_intel.lower():
             audit["turf_press_intel"] = {
                 "score": 6.3,
                 "has_data": True,
+                "populated": True,
                 "reason": "Mentioned in pre-race allowlisted AU turf press RSS (ready for Gemini intel synthesis).",
             }
         elif news_intel:
             audit["turf_press_intel"] = {
                 "score": NEUTRAL_SCORE,
                 "has_data": True,
+                "populated": False,
                 "reason": "Allowlisted AU turf press RSS checked for meeting; runner not singled out (neutral).",
             }
         else:
-            audit["turf_press_intel"] = {"score": NEUTRAL_SCORE, "has_data": False, "reason": NO_DATA_LABEL}
+            audit["turf_press_intel"] = {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
 
         # 21. Live Market Firming / Drifting %
         if fluc["opening_win"] > 1.0 and fluc["live_win"] > 1.0:
@@ -1665,6 +1880,7 @@ def score_race_23pt(
                     "score": round(sc, 2),
                     "weighted_points": weighted_pts,
                     "has_data": bool(entry["has_data"]),
+                    "populated": bool(entry.get("populated", entry["has_data"])),
                     "reason": entry["reason"],
                 }
             )

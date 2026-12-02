@@ -272,7 +272,10 @@ export interface FactorDiagnostic {
   label: string;
   category: string;
   sampleCount: number;
+  populatedCount: number;
   coveragePct: number;
+  populatedPct: number;
+  nonNeutralCount: number;
   hasLiveData: boolean;
   avgWinScore: number;
   avgLossScore: number;
@@ -304,7 +307,7 @@ export function getLedgerBetDetails(
 ): LedgerBetDetail[] {
   const items: LedgerBetDetail[] = [];
 
-  if (s.win_all) {
+  if (s.win_all && !s.win_all.skipped) {
     const isVoid = Boolean(
       s.win_all.void ||
         s.win_all.scratched ||
@@ -339,7 +342,7 @@ export function getLedgerBetDetails(
     });
   }
 
-  if (s.win_overlay) {
+  if (s.win_overlay && !s.win_overlay.skipped) {
     const isVoid = Boolean(
       s.win_overlay.void ||
         s.win_overlay.scratched ||
@@ -692,13 +695,27 @@ export function computeProfitability(
   let eligibleFactorRaces = 0;
   const cumulative: CumulativePoint[] = [];
 
-  // Factor attribution accumulators (strictly LIVE non-neutral scores != 5.0)
+  // Factor attribution accumulators (tracks explicit `populated` input data including valid neutral 5.0 readings)
   const factorStats: Record<
     string,
-    { winScores: number[]; lossScores: number[]; highStaked: number; highRet: number }
+    {
+      populatedCount: number;
+      nonNeutralCount: number;
+      winScores: number[];
+      lossScores: number[];
+      highStaked: number;
+      highRet: number;
+    }
   > = {};
   FACTOR_DEFINITIONS.forEach((f) => {
-    factorStats[f.key] = { winScores: [], lossScores: [], highStaked: 0, highRet: 0 };
+    factorStats[f.key] = {
+      populatedCount: 0,
+      nonNeutralCount: 0,
+      winScores: [],
+      lossScores: [],
+      highStaked: 0,
+      highRet: 0,
+    };
   });
 
   ordered.forEach((s) => {
@@ -706,37 +723,58 @@ export function computeProfitability(
       s.win_all &&
         (s.win_all.void ||
           s.win_all.scratched ||
+          s.win_all.skipped ||
           s.win_all.stake <= 0 ||
           s.win_all.finish_position === null ||
           s.win_all.finish_position === undefined)
     );
+    let winRet = 0;
 
     if (s.win_all && !winVoid) {
       const ov = overrides[overrideKey(s.settlement_id, 'win_all')];
-      const ret = effectiveReturn(s.win_all.won, s.win_all.stake, s.win_all.return, ov);
-      add('win_all', s.win_all.stake, s.win_all.won, ret, false);
-      winAllCum = Math.round((winAllCum + ret - s.win_all.stake) * 100) / 100;
+      winRet = effectiveReturn(s.win_all.won, s.win_all.stake, s.win_all.return, ov);
+      add('win_all', s.win_all.stake, s.win_all.won, winRet, false);
+      winAllCum = Math.round((winAllCum + winRet - s.win_all.stake) * 100) / 100;
       if (s.win_all.won) totalWinCount += 1;
-
-      // Factor attribution on non-void #1 Win selections:
-      // Strictly filter to LIVE non-neutral scores (!= 5.0 neutral fallback) so flat 5.0s never dilute Win vs Loss averages
-      if (s.top_runner_factor_scores) {
-        eligibleFactorRaces += 1;
-        Object.entries(s.top_runner_factor_scores).forEach(([fk, score]) => {
-          const st = factorStats[fk];
-          if (!st || typeof score !== 'number' || Number.isNaN(score)) return;
-          if (Math.abs(score - 5.0) <= 1e-6) return;
-          if (s.win_all!.won) st.winScores.push(score);
-          else st.lossScores.push(score);
-          if (score >= 6.8) {
-            st.highStaked += s.win_all!.stake;
-            st.highRet += ret;
-          }
-        });
-      }
     }
 
-    if (s.win_overlay && !winVoid) {
+    // Factor attribution across all non-void settled races (including skipped odds-on races via top_runner_won)
+    const isVoidRace = Boolean(s.win_all && (s.win_all.void || s.win_all.scratched));
+    if (s.kind === 'race' && !isVoidRace && (s.top_runner_factor_scores || s.top_runner_factor_populated)) {
+      const fScores = s.top_runner_factor_scores || {};
+      const fPop = s.top_runner_factor_populated;
+      const topWon =
+        s.win_all && !winVoid
+          ? s.win_all.won
+          : typeof s.top_runner_won === 'boolean'
+          ? s.top_runner_won
+          : null;
+      eligibleFactorRaces += 1;
+
+      FACTOR_DEFINITIONS.forEach((f) => {
+        const st = factorStats[f.key];
+        const rawScore = fScores[f.key];
+        const hasNumericScore = typeof rawScore === 'number' && !Number.isNaN(rawScore);
+        const isNonNeutral = hasNumericScore && Math.abs(rawScore - 5.0) > 1e-6;
+        const isPopulated =
+          fPop && f.key in fPop ? Boolean(fPop[f.key]) : isNonNeutral;
+
+        if (isNonNeutral) st.nonNeutralCount += 1;
+        if (!isPopulated) return;
+
+        st.populatedCount += 1;
+        const effScore = hasNumericScore ? rawScore : 5.0;
+        if (topWon === true) st.winScores.push(effScore);
+        else if (topWon === false) st.lossScores.push(effScore);
+
+        if (s.win_all && !winVoid && effScore >= 6.8) {
+          st.highStaked += s.win_all.stake;
+          st.highRet += winRet;
+        }
+      });
+    }
+
+    if (s.win_overlay && !s.win_overlay.skipped && !winVoid) {
       const ov = overrides[overrideKey(s.settlement_id, 'win_all')];
       const ret = effectiveReturn(s.win_overlay.won, s.win_overlay.stake, s.win_overlay.return, ov);
       add('win_overlay', s.win_overlay.stake, s.win_overlay.won, ret, s.win_overlay.void);
@@ -833,14 +871,13 @@ export function computeProfitability(
   const overall = toMetrics('overall', { label: 'Selected Portfolios Combined', ...overallTotals });
 
   // Strict delta threshold + 100-win minimum sample-size guard:
-  // Force 'Low Sample' whenever total settled wins < 100 so small-sample noise never shows Boost/Keep/Trim.
-  // Always return ALL 25 factors with coveragePct and explicit hasLiveData (strictly != 5.0 neutral fallback).
+  // Always return ALL 25 factors with accurate populatedPct (including valid neutral 5.0 inputs).
   const factorDiagnostics: FactorDiagnostic[] = FACTOR_DEFINITIONS.map((f) => {
     const st = factorStats[f.key];
-    const sampleCount = st.winScores.length + st.lossScores.length;
-    const coveragePct =
-      eligibleFactorRaces > 0 ? Math.round((sampleCount / eligibleFactorRaces) * 1000) / 10 : 0;
-    const hasLiveData = sampleCount > 0;
+    const populatedCount = st.populatedCount;
+    const populatedPct =
+      eligibleFactorRaces > 0 ? Math.round((populatedCount / eligibleFactorRaces) * 1000) / 10 : 0;
+    const hasLiveData = populatedCount > 0;
     const avgWin = st.winScores.length
       ? st.winScores.reduce((a, b) => a + b, 0) / st.winScores.length
       : hasLiveData
@@ -878,8 +915,11 @@ export function computeProfitability(
       key: f.key,
       label: f.label,
       category: f.category,
-      sampleCount,
-      coveragePct,
+      sampleCount: populatedCount,
+      populatedCount,
+      coveragePct: populatedPct,
+      populatedPct,
+      nonNeutralCount: st.nonNeutralCount,
       hasLiveData,
       avgWinScore: Math.round(avgWin * 100) / 100,
       avgLossScore: Math.round(avgLoss * 100) / 100,
@@ -887,7 +927,7 @@ export function computeProfitability(
       highScorePotPct,
       recommendation,
     };
-  }).sort((a, b) => Number(b.hasLiveData) - Number(a.hasLiveData) || b.edgeDelta - a.edgeDelta);
+  }).sort((a, b) => Number(b.hasLiveData) - Number(a.hasLiveData) || b.populatedPct - a.populatedPct || b.edgeDelta - a.edgeDelta);
 
   const settledRaceCount = settlements.filter((s) => s.kind === 'race').length;
   const activeCategories = categories.filter((c) => c.bets > 0);
@@ -988,18 +1028,24 @@ export function computeStateCoverageBreakdown(
       rDoc.scored_runners.forEach((sr) => {
         const audit = sr.audit_23pt || [];
         if (audit.length > 0) {
-          const live = audit.filter((a) => a.has_data).length;
+          const live = audit.filter((a) => a.populated ?? a.has_data).length;
           acc.liveFactorSum += live;
           acc.liveFactorSamples += 1;
           if (
             audit.some(
-              (a) => (a.key === 'recent_trials' || a.key === 'stewards_comments') && a.has_data
+              (a) => (a.key === 'recent_trials' || a.key === 'stewards_comments') && (a.populated ?? a.has_data)
             )
           ) {
             acc.hasTrialsAndStewards = true;
           }
         }
       });
+    } else if (s.top_runner_factor_populated) {
+      acc.liveFactorSum += Object.values(s.top_runner_factor_populated).filter(Boolean).length;
+      acc.liveFactorSamples += 1;
+      if (s.top_runner_factor_populated.recent_trials || s.top_runner_factor_populated.stewards_comments) {
+        acc.hasTrialsAndStewards = true;
+      }
     } else if (s.top_runner_factor_scores) {
       acc.liveFactorSum += Object.keys(s.top_runner_factor_scores).length;
       acc.liveFactorSamples += 1;
@@ -1009,6 +1055,7 @@ export function computeStateCoverageBreakdown(
       s.win_all &&
         (s.win_all.void ||
           s.win_all.scratched ||
+          s.win_all.skipped ||
           s.win_all.stake <= 0 ||
           s.win_all.finish_position === null ||
           s.win_all.finish_position === undefined)
@@ -1018,7 +1065,7 @@ export function computeStateCoverageBreakdown(
       const ret = effectiveReturn(s.win_all.won, s.win_all.stake, s.win_all.return, ov);
       pushBucket(acc.winAll, s.win_all.stake, s.win_all.won, ret);
     }
-    if (s.win_overlay && !winVoid && !s.win_overlay.void && s.win_overlay.stake > 0) {
+    if (s.win_overlay && !s.win_overlay.skipped && !winVoid && !s.win_overlay.void && s.win_overlay.stake > 0) {
       const ov = overrides[overrideKey(s.settlement_id, 'win_all')];
       const ret = effectiveReturn(s.win_overlay.won, s.win_overlay.stake, s.win_overlay.return, ov);
       pushBucket(acc.winOverlay, s.win_overlay.stake, s.win_overlay.won, ret);

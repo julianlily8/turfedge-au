@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional
 from pipeline.src.engine.pricing import (
     MIN_SRM_FIELD_SIZE,
     MIN_SRM_TOP4_FIELD_SIZE,
+    MIN_WIN_ODDS,
     UNIT_STAKE,
     get_srm_haircut,
     get_srm_min_odds,
@@ -58,61 +59,77 @@ def settle_race(
     win_sel = race.get("win_selection")
     win_bet = None
     overlay_bet = None
+    win_skipped_reason: Optional[str] = None
+    top_runner_won: Optional[bool] = None
 
     if win_sel:
         rn = int(win_sel["runner_number"])
         finish_pos = pos_map.get(rn)
         is_scratched = rn in scratched_set
         is_void = is_scratched or (finish_pos is None) or (finish_pos <= 0)
+        if not is_void:
+            top_runner_won = finish_pos == 1
 
-        tote_div = float(best_tote_win.get(str(rn)) or 0.0)
-        sp_div = tote_div if tote_div > 1.0 else float(win_sel.get("live_price") or win_sel.get("opening_price") or 0.0)
+        live_price_pre = float(win_sel.get("live_price") or 0.0)
+        win_is_skipped = bool(
+            win_sel.get("skipped")
+            or float(win_sel.get("unit_stake", UNIT_STAKE)) <= 0.0
+            or (1.0 < live_price_pre < MIN_WIN_ODDS)
+        )
 
-        bsp_entry = bsp_lookup.get(normalize_horse_name(win_sel.get("name") or ""))
-        win_bsp = bsp_entry.get("win_bsp") if bsp_entry else None
-        effective_odds = sp_div if sp_div > 1.0 else (win_bsp or 0.0)
-
-        if is_void:
-            won = False
-            stake = 0.0
-            ret = 0.0
-            profit = 0.0
-            bsp_ret = 0.0 if win_bsp else None
-            bsp_profit = 0.0 if win_bsp else None
+        if win_is_skipped:
+            win_skipped_reason = win_sel.get("skip_reason") or (
+                f"Skipped: Live odds ${live_price_pre:.2f} < ${MIN_WIN_ODDS:.2f} min (heavy odds-on)"
+            )
         else:
-            won = finish_pos == 1
-            stake = UNIT_STAKE
-            ret = round(UNIT_STAKE * effective_odds, 2) if (won and effective_odds > 0) else 0.0
-            profit = round(ret - UNIT_STAKE, 2)
-            bsp_ret = round(UNIT_STAKE * win_bsp, 2) if (won and win_bsp) else (0.0 if win_bsp else None)
-            bsp_profit = round(bsp_ret - UNIT_STAKE, 2) if bsp_ret is not None else None
+            tote_div = float(best_tote_win.get(str(rn)) or 0.0)
+            sp_div = tote_div if tote_div > 1.0 else float(win_sel.get("live_price") or win_sel.get("opening_price") or 0.0)
 
-        win_bet = {
-            "category": "win_all",
-            "runner_number": rn,
-            "runner_name": win_sel["name"],
-            "stake": stake,
-            "won": won,
-            "void": is_void,
-            "scratched": is_scratched,
-            "finish_position": finish_pos,
-            "settled_odds": round(effective_odds, 2),
-            "tote_sp": round(tote_div, 2) if tote_div > 0 else None,
-            "betfair_bsp": win_bsp,
-            "actual_odds_override": None,
-            "return": ret,
-            "profit": profit,
-            "bsp_return": bsp_ret,
-            "bsp_profit": bsp_profit,
-            "is_value_overlay": bool(win_sel.get("is_value_overlay")),
-            "rated_price": win_sel.get("rated_price"),
-            "live_price": win_sel.get("live_price"),
-            "fluc_direction": (win_sel.get("market_fluc") or {}).get("direction", "Steady"),
-            "fluc_pct": (win_sel.get("market_fluc") or {}).get("fluc_pct", 0.0),
-        }
+            bsp_entry = bsp_lookup.get(normalize_horse_name(win_sel.get("name") or ""))
+            win_bsp = bsp_entry.get("win_bsp") if bsp_entry else None
+            effective_odds = sp_div if sp_div > 1.0 else (win_bsp or 0.0)
 
-        if win_sel.get("is_value_overlay"):
-            overlay_bet = dict(win_bet, category="win_overlay")
+            if is_void:
+                won = False
+                stake = 0.0
+                ret = 0.0
+                profit = 0.0
+                bsp_ret = 0.0 if win_bsp else None
+                bsp_profit = 0.0 if win_bsp else None
+            else:
+                won = finish_pos == 1
+                stake = UNIT_STAKE
+                ret = round(UNIT_STAKE * effective_odds, 2) if (won and effective_odds > 0) else 0.0
+                profit = round(ret - UNIT_STAKE, 2)
+                bsp_ret = round(UNIT_STAKE * win_bsp, 2) if (won and win_bsp) else (0.0 if win_bsp else None)
+                bsp_profit = round(bsp_ret - UNIT_STAKE, 2) if bsp_ret is not None else None
+
+            win_bet = {
+                "category": "win_all",
+                "runner_number": rn,
+                "runner_name": win_sel["name"],
+                "stake": stake,
+                "won": won,
+                "void": is_void,
+                "scratched": is_scratched,
+                "finish_position": finish_pos,
+                "settled_odds": round(effective_odds, 2),
+                "tote_sp": round(tote_div, 2) if tote_div > 0 else None,
+                "betfair_bsp": win_bsp,
+                "actual_odds_override": None,
+                "return": ret,
+                "profit": profit,
+                "bsp_return": bsp_ret,
+                "bsp_profit": bsp_profit,
+                "is_value_overlay": bool(win_sel.get("is_value_overlay")),
+                "rated_price": win_sel.get("rated_price"),
+                "live_price": win_sel.get("live_price"),
+                "fluc_direction": (win_sel.get("market_fluc") or {}).get("direction", "Steady"),
+                "fluc_pct": (win_sel.get("market_fluc") or {}).get("fluc_pct", 0.0),
+            }
+
+            if win_sel.get("is_value_overlay"):
+                overlay_bet = dict(win_bet, category="win_overlay")
 
     # Same Race Multi settlement (Sportsbet field-size gates -> tiered min odds gate -> progressive haircuts & voiding)
     active_runners_count = sum(
@@ -243,12 +260,22 @@ def settle_race(
             "profit": round(ret - UNIT_STAKE, 2),
         }
 
-    # Capture top runner's 23-point factor scores so Tab 2 can run Factor Attribution diagnostics!
+    # Capture top runner's 25-point factor scores & explicit `populated` booleans for Tab 2 Factor Attribution!
     top_runner = (race.get("scored_runners") or [None])[0]
     factor_scores = (
-        {a["key"]: a["score"] for a in top_runner.get("audit_23pt", []) if a.get("has_data")}
+        {a["key"]: a["score"] for a in top_runner.get("audit_23pt", []) if a.get("has_data") or a.get("populated")}
         if top_runner
         else {}
+    )
+    factor_populated = (
+        {a["key"]: bool(a.get("populated", a.get("has_data", False))) for a in top_runner.get("audit_23pt", [])}
+        if top_runner
+        else {}
+    )
+    fluc_dir = (
+        (win_bet or {}).get("fluc_direction")
+        or ((win_sel or {}).get("market_fluc") or {}).get("direction")
+        or "Steady"
     )
 
     return {
@@ -265,16 +292,19 @@ def settle_race(
         "track_condition_band": race.get("track_condition_band", "Good"),
         "distance": race.get("distance", 0),
         "distance_band": race.get("distance_band", "Sprint"),
-        "fluc_direction": (win_bet or {}).get("fluc_direction", "Steady"),
+        "fluc_direction": fluc_dir,
         "top4_order": top4_order,
         "win_all": win_bet,
         "win_overlay": overlay_bet,
+        "win_skipped_reason": win_skipped_reason,
+        "top_runner_won": top_runner_won,
         "srm": srm_settlements,
         "exacta": exotic_settlements.get("exacta"),
         "trifecta": exotic_settlements.get("trifecta"),
         "first4": exotic_settlements.get("first4"),
         "quaddie": None,
         "top_runner_factor_scores": factor_scores,
+        "top_runner_factor_populated": factor_populated,
         "bsp_reconciled": bool(win_bet and win_bet.get("betfair_bsp") is not None),
     }
 

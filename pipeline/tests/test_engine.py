@@ -1042,7 +1042,8 @@ def test_track_transition_bias_reset_news_rss_gap_fill_and_country_feature():
     r2_aud = {a["key"]: a for a in next(r for r in race["scored_runners"] if r["runner_number"] == 2)["audit_23pt"]}
     assert r1_aud["turf_press_intel"]["has_data"] is True and r1_aud["turf_press_intel"]["score"] == 6.3
     assert r2_aud["turf_press_intel"]["has_data"] is True and r2_aud["turf_press_intel"]["score"] == NEUTRAL_SCORE
-    assert r1_aud["recent_trials"]["has_data"] is False  # before Gemini gap fill
+    assert r1_aud["recent_trials"]["has_data"] is True and r1_aud["recent_trials"]["score"] > 6.0  # deterministic RSS jumpout parse
+    assert r1_aud["gear_changes"]["has_data"] is False  # before Gemini RSS gap fill
 
     analyzer = GeminiBatchAnalyzer(api_key="")
     ai_race = {
@@ -1241,3 +1242,191 @@ def test_nationwide_extraction_lookahead_guard_venue_rss_and_pre_race_intel_arch
     assert aud_after[1]["youtube_transcripts"]["score"] > 6.0
     assert aud_after[6]["turf_press_intel"]["score"] == NEUTRAL_SCORE
     assert aud_after[6]["youtube_transcripts"]["score"] == NEUTRAL_SCORE
+
+
+def test_min_win_odds_floor_and_market_priced_exotic_anchor_gate():
+    from pipeline.src.engine.pricing import MIN_EXOTIC_ANCHOR_ODDS, MIN_WIN_ODDS
+
+    assert MIN_WIN_ODDS == 1.50
+    assert MIN_EXOTIC_ANCHOR_ODDS == 1.40
+
+    track_meta = {"name": "Sunshine Coast", "home_straight_m": 400, "turning": "Clockwise"}
+    weather = {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 5.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+
+    # 1) Heavy $1.10 odds-on favourite -> Win (All) skipped (< $1.50) AND all Exotics skipped (anchor < $1.40)
+    odds_on_race = _sample_race(field_size=9)
+    odds_on_race["runners"][0]["opening_win"] = 1.15
+    odds_on_race["runners"][0]["live_win"] = 1.10
+    odds_on_race["runners"][1]["opening_win"] = 6.0
+    odds_on_race["runners"][1]["live_win"] = 6.0
+    odds_on_race["scored_runners"] = score_race_23pt(odds_on_race, track_meta, weather)
+    priced = price_and_generate_bets(odds_on_race)
+
+    ws = priced["win_selection"]
+    assert ws["skipped"] is True
+    assert ws["unit_stake"] == 0.0
+    assert ws["skip_badge"] == "SKIP · ODDS-ON < $1.50"
+    assert "$1.50 min" in ws["skip_reason"]
+
+    for ek in ("exacta", "trifecta", "first4"):
+        assert priced["exotics"][ek]["skipped"] is True
+        assert priced["exotics"][ek]["unit_stake"] == 0.0
+        assert priced["exotics"][ek]["skip_badge"] == "SKIP · ODDS-ON ANCHOR"
+        assert "$1.40 min" in priced["exotics"][ek]["skip_reason"]
+
+    # Settlement must exclude skipped Win & Exotics while preserving top_runner_factor_populated & top_runner_won
+    odds_on_race.update(priced)
+    top_nums = [r["runner_number"] for r in odds_on_race["top_10"][:4]]
+    results = [
+        {"position": idx + 1, "runner_number": rn, "name": f"Runner {rn}", "barrier": idx + 1, "margin_length": idx * 0.5}
+        for idx, rn in enumerate(top_nums)
+    ]
+    settled = settle_race(odds_on_race, results, {"best_tote_win": {str(top_nums[0]): 1.10}, "exacta": 2.00})
+    assert settled["win_all"] is None
+    assert settled["win_overlay"] is None
+    assert settled["win_skipped_reason"] is not None
+    assert settled["top_runner_won"] is True
+    assert settled["exacta"] is None
+    assert isinstance(settled["top_runner_factor_populated"], dict)
+    assert len(settled["top_runner_factor_populated"]) == 25
+
+    # 2) $1.60 anchor (passes $1.50 Win & $1.40 anchor floor) where model #3 is market 2nd fav ($2.20):
+    # Even if model #2 is $21 (so [1,2] alone looks like $18), covered combo [1,3] has live-market $1 div < $10 -> Exacta MUST skip!
+    hidden_short_ex = {
+        "race_id": "race-market-priced-exotic",
+        "scored_runners": [
+            {"runner_number": 1, "name": "Fav A", "barrier": 1, "jockey": "J1", "trainer": "T1", "composite_score": 68.0, "opening_win": 1.65, "live_win": 1.60, "market_fluc": {"direction": "Steady", "fluc_pct": 3.1}},
+            {"runner_number": 2, "name": "Model 2nd Longie", "barrier": 2, "jockey": "J2", "trainer": "T2", "composite_score": 63.0, "opening_win": 21.0, "live_win": 21.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
+            {"runner_number": 3, "name": "Mkt 2nd Fav", "barrier": 3, "jockey": "J3", "trainer": "T3", "composite_score": 59.0, "opening_win": 2.30, "live_win": 2.20, "market_fluc": {"direction": "Steady", "fluc_pct": 4.5}},
+            {"runner_number": 4, "name": "R4", "barrier": 4, "jockey": "J4", "trainer": "T4", "composite_score": 52.0, "opening_win": 31.0, "live_win": 31.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
+            {"runner_number": 5, "name": "R5", "barrier": 5, "jockey": "J5", "trainer": "T5", "composite_score": 51.0, "opening_win": 41.0, "live_win": 41.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
+            {"runner_number": 6, "name": "R6", "barrier": 6, "jockey": "J6", "trainer": "T6", "composite_score": 50.0, "opening_win": 51.0, "live_win": 51.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
+            {"runner_number": 7, "name": "R7", "barrier": 7, "jockey": "J7", "trainer": "T7", "composite_score": 49.0, "opening_win": 61.0, "live_win": 61.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
+        ],
+    }
+    p_mkt = price_and_generate_bets(hidden_short_ex)
+    assert p_mkt["win_selection"]["skipped"] is False  # $1.60 >= $1.50
+    assert p_mkt["exotics"]["exacta"]["skipped"] is True
+    assert p_mkt["exotics"]["exacta"]["est_anchor_div"] < 10.00
+
+
+def test_first_starter_trial_recency_jockey_tier_fallback_multistart_stewards_and_populated_flags():
+    from datetime import datetime, timezone
+    from pipeline.src.engine.scorer_23pt import compute_meeting_bias
+    from pipeline.src.sources.youtube import _parse_timedtext_xml
+    from pipeline.src.sources.youtube_feed import parse_venue_youtube_google_rss
+
+    track_meta = {"name": "Bendigo", "home_straight_m": 420, "turning": "Anti-clockwise", "tier": "Provincial"}
+    weather = {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 4.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+
+    race = _sample_race(field_size=8)
+    race["date"] = "2026-12-01"
+    race["meeting_name"] = "Bendigo"
+    race["tier"] = "Provincial"
+
+    # Runner 1: First starter (no race starts) WITH pre-race trial 14 days prior -> #10 trial recency fallback (7.0, populated=True)
+    race["runners"][0]["last_twenty_starts"] = ""
+    race["runners"][0]["past_performances"] = []
+    race["runners"][0]["trial_runs"] = [
+        {"start_date": "2026-11-17", "venue": "Cranbourne", "position": 1, "margin": 0.0, "is_trial": True},
+        {"start_date": "2026-12-05", "venue": "Future", "position": 1, "margin": 0.0, "is_trial": True},  # filtered out
+    ]
+
+    # Runner 2: Jockey has 0 course starts at Bendigo, but has Provincial last_50_starts -> #15 venue-tier Bayes fallback (not 5.0!)
+    race["runners"][1]["jockey"] = "Provincial Rider"
+    race["runners"][1]["jockey_stats"] = {
+        "last_50_starts": {"number_of_starts": 50, "number_of_wins": 10, "number_of_seconds": 7, "number_of_thirds": 5},
+    }
+
+    # Runner 3: Jockey has 2 course starts (< 5) AND explicit Provincial tier stats -> blends course + tier with Bayes shrinkage
+    race["runners"][2]["jockey"] = "Apprentice Rider"
+    race["runners"][2]["jockey_stats"] = {
+        "track": {"number_of_starts": 2, "number_of_wins": 0, "number_of_seconds": 0, "number_of_thirds": 0},
+        "provincial": {"number_of_starts": 40, "number_of_wins": 8, "number_of_seconds": 6, "number_of_thirds": 4},
+    }
+
+    # Runner 4: Multi-start stewards excuse buried in start #8 (not last start) -> MUST still be captured!
+    race["runners"][3]["past_performances"] = [
+        {"start_date": f"2026-11-{20 - idx:02d}", "position": 4, "venue": "Geelong"}
+        for idx in range(7)
+    ] + [
+        {"start_date": "2026-09-10", "position": 5, "venue": "Sandown", "in_running_comment": "Badly held up and checked at the 300m."},
+    ]
+
+    # Runner 5: Dated run 55 days ago -> valid neutral 5.0 reading on #10 days_since_run MUST still have populated=True!
+    race["runners"][4]["past_performances"] = [{"start_date": "2026-10-07", "position": 3, "venue": "Geelong"}]
+
+    # Fair-track meeting bias (1 earlier race -> Neutral bias, score=5.0, MUST have populated=True!)
+    fair_bias = {
+        "sample_size": 1,
+        "pace_bias": "Neutral",
+        "barrier_bias": "Neutral",
+        "summary": "From 1 race(s): Pace=Neutral (0 on-pace / 0 closers), Rail/Draw=Neutral (0 inside / 0 wide).",
+    }
+
+    scored = score_race_23pt(race, track_meta, weather, meeting_bias=fair_bias)
+    aud = {r["runner_number"]: {a["key"]: a for a in r["audit_23pt"]} for r in scored}
+
+    # 1) First-starter trial recency fallback (#10)
+    assert aud[1]["days_since_run"]["has_data"] is True
+    assert aud[1]["days_since_run"]["populated"] is True
+    assert aud[1]["days_since_run"]["score"] == 7.0
+    assert "14 days since last pre-race trial" in aud[1]["days_since_run"]["reason"]
+
+    # 2) Jockey venue-tier Empirical Bayes fallback (#15) for 0 and <5 course starts
+    assert aud[2]["jockey_course_record"]["populated"] is True
+    assert aud[2]["jockey_course_record"]["score"] > 6.5
+    assert "Provincial-tier" in aud[2]["jockey_course_record"]["reason"]
+    assert aud[3]["jockey_course_record"]["populated"] is True
+    assert aud[3]["jockey_course_record"]["score"] > 6.0
+    assert "2 course start(s) < 5" in aud[3]["jockey_course_record"]["reason"]
+
+    # 3) Multi-start stewards capture from start #8 (#21)
+    assert aud[4]["stewards_comments"]["populated"] is True
+    assert aud[4]["stewards_comments"]["score"] >= 7.0
+    assert "checked" in aud[4]["stewards_comments"]["reason"].lower()
+
+    # 4) Valid neutral 5.0 readings tracked as populated=True (fair track #4, calm wind #3, 55d spacing #10)
+    assert aud[5]["days_since_run"]["score"] == NEUTRAL_SCORE
+    assert aud[5]["days_since_run"]["populated"] is True
+    assert aud[5]["current_meeting_bias"]["score"] == NEUTRAL_SCORE
+    assert aud[5]["current_meeting_bias"]["populated"] is True
+    assert aud[5]["wind_impact"]["score"] == NEUTRAL_SCORE
+    assert aud[5]["wind_impact"]["populated"] is True
+    # Missing text factor remains populated=False
+    assert aud[5]["youtube_transcripts"]["populated"] is False
+
+    # 5) YouTube timedtext XML parser & venue Google/YouTube RSS strict < cutoff_utc filter
+    tt_xml = """<?xml version="1.0" encoding="utf-8" ?><transcript>
+      <text start="1.2" dur="3.5">Bendigo Race 1 preview &amp; best bets.</text>
+      <text start="5.0" dur="4.0">Runner 1 flies off a sharp Cranbourne jumpout.</text>
+    </transcript>"""
+    parsed_tt = _parse_timedtext_xml(tt_xml)
+    assert "Bendigo Race 1 preview & best bets." in parsed_tt
+    assert "Runner 1 flies off a sharp Cranbourne jumpout." in parsed_tt
+
+    g_rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0"><channel>
+      <item>
+        <title>Bendigo Racing Tips &amp; Preview | Get On Extra - YouTube</title>
+        <link>https://www.youtube.com/watch?v=abcDEF12345</link>
+        <pubDate>Mon, 30 Nov 2026 21:00:00 GMT</pubDate>
+        <description>Racing.com Bendigo Tuesday thoroughbred preview and best bets.</description>
+      </item>
+      <item>
+        <title>Bendigo Post-Race Replay &amp; Results - YouTube</title>
+        <link>https://www.youtube.com/watch?v=postRACE999</link>
+        <pubDate>Mon, 30 Nov 2026 22:00:00 GMT</pubDate>
+        <description>Full race replay</description>
+      </item>
+      <item>
+        <title>Bendigo Late Tips After Jump - YouTube</title>
+        <link>https://www.youtube.com/watch?v=lateVID8888</link>
+        <pubDate>Tue, 01 Dec 2026 03:00:00 GMT</pubDate>
+        <description>Bendigo tips</description>
+      </item>
+    </channel></rss>"""
+    cutoff = datetime(2026, 12, 1, 1, 0, 0, tzinfo=timezone.utc)
+    vids = parse_venue_youtube_google_rss(g_rss, "Bendigo", cutoff_utc=cutoff, lookback_hours=72.0)
+    assert len(vids) == 1
+    assert vids[0]["video_id"] == "abcDEF12345"

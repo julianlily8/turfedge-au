@@ -21,6 +21,8 @@ SRM_MIN_ODDS_BY_LEGS = {
 MIN_SRM_FIELD_SIZE = 5
 MIN_SRM_TOP4_FIELD_SIZE = 6
 MIN_SRM_ODDS = SRM_MIN_ODDS_BY_LEGS[2]
+MIN_WIN_ODDS = 1.50
+MIN_EXOTIC_ANCHOR_ODDS = 1.40
 UNIT_STAKE = 10.0
 SHORT_FAV_ODDS_THRESHOLD = 2.30
 TAB_EXOTIC_POOL_FACTOR = 0.79
@@ -259,6 +261,8 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
         r["rank"] = idx + 1
 
     top1 = runners[0]
+    top1_live = float(top1.get("live_win") or 0.0)
+    win_skipped = bool(1.0 < top1_live < MIN_WIN_ODDS)
     win_selection = {
         "runner_number": top1["runner_number"],
         "name": top1["name"],
@@ -275,6 +279,14 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
         "edge_pct": top1["edge_pct"],
         "market_fluc": top1["market_fluc"],
         "ai_note": top1.get("ai_note") or "",
+        "unit_stake": 0.0 if win_skipped else UNIT_STAKE,
+        "skipped": win_skipped,
+        "skip_badge": "SKIP · ODDS-ON < $1.50" if win_skipped else None,
+        "skip_reason": (
+            f"Skipped: Live odds ${top1_live:.2f} < ${MIN_WIN_ODDS:.2f} min (heavy odds-on)"
+            if win_skipped
+            else None
+        ),
     }
 
     top_10 = [
@@ -451,15 +463,21 @@ def _build_srm_combos(
 
 
 def _normalized_market_probs(runners: List[Dict[str, Any]]) -> Dict[int, float]:
-    """Return normalized live market win probabilities keyed by runner_number (fallback to model win prob)."""
+    """
+    Return normalized win probabilities derived strictly from LIVE MARKET PRICES (`live_win`),
+    never model `rated_price`. Falls back to uniform field probability only if live odds are absent.
+    """
+    n = max(len(runners), 1)
+    live_entries = {
+        int(r["runner_number"]): 1.0 / float(r.get("live_win") or 0.0)
+        for r in runners
+        if float(r.get("live_win") or 0.0) > 1.0
+    }
     raw: Dict[int, float] = {}
+    fallback_p = min(live_entries.values()) * 0.5 if live_entries else (1.0 / n)
     for r in runners:
         rn = int(r["runner_number"])
-        lv = float(r.get("live_win") or 0.0)
-        if lv > 1.0:
-            raw[rn] = 1.0 / lv
-        else:
-            raw[rn] = max(0.005, float((r.get("probabilities") or {}).get("win") or 0.01))
+        raw[rn] = live_entries.get(rn, max(0.005, fallback_p))
     total = sum(raw.values()) or 1.0
     return {rn: p / total for rn, p in raw.items()}
 
@@ -486,6 +504,8 @@ def _build_single_exotic(
     n_active: int,
     is_short_fav: bool,
     mkt_probs: Dict[int, float],
+    anchor_live_win: Optional[float] = None,
+    covered_combos: Optional[List[Any]] = None,
 ) -> Dict[str, Any]:
     min_req = MIN_EXOTIC_RUNNERS[ex_key]
     display = " / ".join(",".join(map(str, leg)) for leg in legs)
@@ -503,16 +523,49 @@ def _build_single_exotic(
             "est_anchor_div": None,
             "est_anchor_return": None,
             "skipped": True,
+            "skip_badge": f"SKIP · MIN FIELD {min_req}",
             "skip_reason": f"Skipped: Only {n_active} active runners (min {min_req} required for {label})",
         }
 
+    # Strictly live-market-priced Harville $1 dividend across anchor AND all covered ticket combinations
     anchor_prob = _harville_ordered_prob(anchor_order, mkt_probs)
     est_anchor_div = round(TAB_EXOTIC_POOL_FACTOR / anchor_prob, 2)
-    est_anchor_return = round(est_anchor_div * (UNIT_STAKE / max(combos_count, 1)), 2)
-    flexi_pct = round((UNIT_STAKE / max(combos_count, 1)) * 100.0, 2)
+    effective_est_div = est_anchor_div
+    if covered_combos:
+        combo_divs = [
+            round(TAB_EXOTIC_POOL_FACTOR / _harville_ordered_prob(list(combo), mkt_probs), 2)
+            for combo in covered_combos
+        ]
+        if combo_divs:
+            effective_est_div = min(effective_est_div, min(combo_divs))
 
+    est_anchor_return = round(effective_est_div * (UNIT_STAKE / max(combos_count, 1)), 2)
+    flexi_pct = round((UNIT_STAKE / max(combos_count, 1)) * 100.0, 2)
     min_div = MIN_EXOTIC_DIVIDEND[ex_key]
-    if est_anchor_div < min_div:
+
+    # Gate 1: Anchor live odds floor (>= $1.40) so $1.10-$1.35 odds-on anchors never produce $2.00 Exactas
+    if anchor_live_win is not None and 1.0 < float(anchor_live_win) < MIN_EXOTIC_ANCHOR_ODDS:
+        return {
+            "type": label,
+            "legs": legs,
+            "combinations": combos_count,
+            "flexi_pct": flexi_pct,
+            "unit_stake": 0.0,
+            "display": display,
+            "structure": structure,
+            "est_anchor_div": effective_est_div,
+            "est_anchor_return": est_anchor_return,
+            "min_official_div": min_div,
+            "skipped": True,
+            "skip_badge": "SKIP · ODDS-ON ANCHOR",
+            "skip_reason": (
+                f"Skipped: Anchor odds ${float(anchor_live_win):.2f} < ${MIN_EXOTIC_ANCHOR_ODDS:.2f} min "
+                f"(Est. $1 div ${effective_est_div:.2f})"
+            ),
+        }
+
+    # Gate 2: Market-priced estimated $1 official dividend floor ($10 Exacta / $35 Trifecta / $80 First 4)
+    if effective_est_div < min_div:
         fav_tag = "short fav / " if is_short_fav else ""
         return {
             "type": label,
@@ -522,12 +575,13 @@ def _build_single_exotic(
             "unit_stake": 0.0,
             "display": display,
             "structure": structure,
-            "est_anchor_div": est_anchor_div,
+            "est_anchor_div": effective_est_div,
             "est_anchor_return": est_anchor_return,
             "min_official_div": min_div,
             "skipped": True,
+            "skip_badge": "SKIP · LOW DIV",
             "skip_reason": (
-                f"Skipped: Est. $1 div ${est_anchor_div:.2f} < ${min_div:.2f} min "
+                f"Skipped: Est. $1 div ${effective_est_div:.2f} < ${min_div:.2f} min "
                 f"({fav_tag}{combos_count} combos)"
             ),
         }
@@ -540,10 +594,11 @@ def _build_single_exotic(
         "unit_stake": UNIT_STAKE,
         "display": display,
         "structure": structure,
-        "est_anchor_div": est_anchor_div,
+        "est_anchor_div": effective_est_div,
         "est_anchor_return": est_anchor_return,
         "min_official_div": min_div,
         "skipped": False,
+        "skip_badge": None,
         "skip_reason": None,
     }
 
@@ -555,10 +610,15 @@ def _build_exotics(runners: List[Dict[str, Any]]) -> Dict[str, Any]:
         return {"exacta": None, "trifecta": None, "first4": None}
 
     mkt_probs = _normalized_market_probs(runners)
+    live_win_map = {int(r["runner_number"]): float(r.get("live_win") or 0.0) for r in runners}
 
     # Short-priced favourite anchored on top (< $2.30) triggers tight banker standout combos
-    top1_live = float(runners[0].get("live_win") or 0.0)
+    top1_live = live_win_map.get(nums[0], 0.0)
     is_short_fav = bool(1.0 < top1_live < SHORT_FAV_ODDS_THRESHOLD)
+
+    def _leg1_min_live(leg1_nums: List[int]) -> Optional[float]:
+        valid = [live_win_map.get(rn, 0.0) for rn in leg1_nums if live_win_map.get(rn, 0.0) > 1.0]
+        return min(valid) if valid else None
 
     # Exacta: Standard 1,2 / 1,2,3 (4 combos · 250%) | Short Fav 1 / 2,3 (2 combos · 500%)
     if is_short_fav:
@@ -575,6 +635,8 @@ def _build_exotics(runners: List[Dict[str, Any]]) -> Dict[str, Any]:
         n_active=n,
         is_short_fav=is_short_fav,
         mkt_probs=mkt_probs,
+        anchor_live_win=_leg1_min_live(ex_legs[0]),
+        covered_combos=ex_combos,
     )
 
     # Trifecta: Standard 1,2 / 1,2,3,4 / 1,2,3,4,5 (18 combos · 55.6%) | Short Fav 1 / 2,3,4 / 2,3,4 (6 combos · 166.7%)
@@ -592,6 +654,8 @@ def _build_exotics(runners: List[Dict[str, Any]]) -> Dict[str, Any]:
         n_active=n,
         is_short_fav=is_short_fav,
         mkt_probs=mkt_probs,
+        anchor_live_win=_leg1_min_live(tri_legs[0]),
+        covered_combos=tri_combos,
     )
 
     # First 4: Standard 1,2 / 1,2,3,4 / 1,2,3,4 / 1,2,3,4,5 (24 combos · 41.7%)
@@ -617,6 +681,8 @@ def _build_exotics(runners: List[Dict[str, Any]]) -> Dict[str, Any]:
         n_active=n,
         is_short_fav=is_short_fav,
         mkt_probs=mkt_probs,
+        anchor_live_win=_leg1_min_live(f4_legs[0]),
+        covered_combos=f4_combos,
     )
 
     return {"exacta": exacta, "trifecta": trifecta, "first4": first4}

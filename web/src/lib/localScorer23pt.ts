@@ -3,6 +3,8 @@ import type { AuditFactor, RaceDoc, ScoredRunner, SrmCombo, Top10Entry } from '.
 export const SRM_CORRELATION_HAIRCUT = 0.75;
 export const SRM_HAIRCUT_BY_LEGS: Record<number, number> = { 2: 0.75, 3: 0.68, 4: 0.62 };
 export const SRM_MIN_ODDS_BY_LEGS: Record<number, number> = { 2: 2.2, 3: 3.2, 4: 5.5 };
+export const MIN_WIN_ODDS = 1.5;
+export const MIN_EXOTIC_ANCHOR_ODDS = 1.4;
 export const MIN_EXOTIC_OFFICIAL_DIV: Record<string, number> = { Exacta: 10.0, Trifecta: 35.0, 'First 4': 80.0 };
 export const NEUTRAL_SCORE = 5.0;
 export const NO_DATA_LABEL = 'No data available';
@@ -219,7 +221,7 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
     const audit_23pt: AuditFactor[] = FACTOR_DEFINITIONS.map((f) => {
       const m = map[f.key];
       const weighted_points = Math.round(((m.score / 10) * f.weight) * 1000) / 1000;
-      return { ...f, ...m, weighted_points };
+      return { ...f, ...m, populated: m.has_data, weighted_points };
     });
 
     const composite = Math.round(audit_23pt.reduce((acc, a) => acc + a.weighted_points, 0) * 100) / 100;
@@ -421,11 +423,17 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
   const slug = input.meeting_name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
   const todayStr = input.date || new Date().toISOString().slice(0, 10);
 
-  // Market-implied normalized win probs for Harville anchor return estimation (0.79 TAB pool factor)
-  const rawExMkt = scored.map((r) => (r.live_win > 1 ? 1 / r.live_win : Math.max(0.005, r.probabilities.win)));
+  // Strictly live-market-priced normalized win probs for Harville exotic dividend gating (0.79 TAB pool factor)
+  const liveEntries = scored.filter((r) => r.live_win > 1).map((r) => 1 / r.live_win);
+  const fallbackP = liveEntries.length > 0 ? Math.min(...liveEntries) * 0.5 : 1 / Math.max(nActive, 1);
+  const rawExMkt = scored.map((r) => (r.live_win > 1 ? 1 / r.live_win : Math.max(0.005, fallbackP)));
   const exMktSum = rawExMkt.reduce((a, b) => a + b, 0) || 1;
   const mktProbByNum = new Map<number, number>();
-  scored.forEach((r, idx) => mktProbByNum.set(r.runner_number, rawExMkt[idx] / exMktSum));
+  const liveWinByNum = new Map<number, number>();
+  scored.forEach((r, idx) => {
+    mktProbByNum.set(r.runner_number, rawExMkt[idx] / exMktSum);
+    liveWinByNum.set(r.runner_number, r.live_win);
+  });
 
   const harvilleOrderProb = (order: number[]) => {
     let p = 1;
@@ -439,6 +447,25 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
   };
 
   const isShortFav = Boolean(scored[0] && scored[0].live_win > 1 && scored[0].live_win < 2.3);
+  const enumerateCombos = (legs: number[][]): number[][] => {
+    const out: number[][] = [];
+    const dfs = (depth: number, acc: number[]) => {
+      if (depth === legs.length) {
+        out.push([...acc]);
+        return;
+      }
+      for (const rn of legs[depth]) {
+        if (!acc.includes(rn)) {
+          acc.push(rn);
+          dfs(depth + 1, acc);
+          acc.pop();
+        }
+      }
+    };
+    dfs(0, []);
+    return out;
+  };
+
   const buildLocalExotic = (
     type: string,
     minRunners: number,
@@ -460,13 +487,42 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
         est_anchor_div: null,
         est_anchor_return: null,
         skipped: true,
+        skip_badge: `SKIP · MIN FIELD ${minRunners}`,
         skip_reason: `Skipped: Only ${nActive} active runners (min ${minRunners} required for ${type})`,
       };
     }
-    const estDiv = Math.round((0.79 / harvilleOrderProb(anchor)) * 100) / 100;
+    let estDiv = Math.round((0.79 / harvilleOrderProb(anchor)) * 100) / 100;
+    const allCombos = enumerateCombos(legs);
+    allCombos.forEach((c) => {
+      const cd = Math.round((0.79 / harvilleOrderProb(c)) * 100) / 100;
+      if (cd < estDiv) estDiv = cd;
+    });
     const estRet = Math.round(estDiv * (10 / Math.max(combosCount, 1)) * 100) / 100;
     const flexiPct = Math.round((10 / Math.max(combosCount, 1)) * 10000) / 100;
     const minDiv = MIN_EXOTIC_OFFICIAL_DIV[type] ?? 10.0;
+
+    const leg1Lives = (legs[0] || [])
+      .map((rn) => liveWinByNum.get(rn) ?? 0)
+      .filter((lv) => lv > 1);
+    const minAnchorLive = leg1Lives.length > 0 ? Math.min(...leg1Lives) : 0;
+
+    if (minAnchorLive > 1 && minAnchorLive < MIN_EXOTIC_ANCHOR_ODDS) {
+      return {
+        type,
+        legs,
+        combinations: combosCount,
+        flexi_pct: flexiPct,
+        unit_stake: 0,
+        display,
+        structure,
+        est_anchor_div: estDiv,
+        est_anchor_return: estRet,
+        min_official_div: minDiv,
+        skipped: true,
+        skip_badge: 'SKIP · ODDS-ON ANCHOR',
+        skip_reason: `Skipped: Anchor odds $${minAnchorLive.toFixed(2)} < $${MIN_EXOTIC_ANCHOR_ODDS.toFixed(2)} min (Est. $1 div $${estDiv.toFixed(2)})`,
+      };
+    }
     if (estDiv < minDiv) {
       return {
         type,
@@ -480,6 +536,7 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
         est_anchor_return: estRet,
         min_official_div: minDiv,
         skipped: true,
+        skip_badge: 'SKIP · LOW DIV',
         skip_reason: `Skipped: Est. $1 div $${estDiv.toFixed(2)} < $${minDiv.toFixed(2)} min (${isShortFav ? 'short fav / ' : ''}${combosCount} combos)`,
       };
     }
@@ -493,7 +550,9 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
       structure,
       est_anchor_div: estDiv,
       est_anchor_return: estRet,
+      min_official_div: minDiv,
       skipped: false,
+      skip_badge: null,
       skip_reason: null,
     };
   };
@@ -505,6 +564,8 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
   const f4Legs = isShortFav
     ? [nums.slice(0, 1), nums.slice(1, 3), nums.slice(1, 4), nums.slice(1, 5)]
     : [nums.slice(0, 2), nums.slice(0, 4), nums.slice(0, 4), nums.slice(0, 5)];
+
+  const top1WinSkipped = Boolean(top1 && top1.live_win > 1 && top1.live_win < MIN_WIN_ODDS);
 
   return {
     race_id: `manual-${slug}-r${input.race_number}-${Date.now()}`,
@@ -559,6 +620,12 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
           is_value_overlay: top1.is_value_overlay,
           edge_pct: top1.edge_pct,
           market_fluc: top1.market_fluc,
+          unit_stake: top1WinSkipped ? 0 : 10,
+          skipped: top1WinSkipped,
+          skip_badge: top1WinSkipped ? 'SKIP · ODDS-ON < $1.50' : null,
+          skip_reason: top1WinSkipped
+            ? `Skipped: Live odds $${top1.live_win.toFixed(2)} < $${MIN_WIN_ODDS.toFixed(2)} min (heavy odds-on)`
+            : null,
         }
       : null,
     top_10,
