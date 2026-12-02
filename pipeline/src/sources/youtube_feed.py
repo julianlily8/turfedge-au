@@ -59,7 +59,9 @@ _YT_POST_RACE_PHRASES = (
 )
 _YT_POST_RACE_WORD_RE = re.compile(r"\b(?:result|results|replay|replays|review|stewards|winner|won)\b", re.IGNORECASE)
 _YT_NON_THOROUGHBRED_RE = re.compile(
-    r"\b(?:speedway|super rods?|supercars?|sandown 500|motogp|rally|drift|kart|nrl|afl|cricket|tennis|greyhound|harness|trot|pacer|pacers)\b",
+    r"\b(?:speedway|super rods?|supercars?|sandown 500|motogp|rally|drift|kart|nrl|afl|cricket|tennis|"
+    r"greyhound|harness|trot|pacer|pacers|football|soccer|premier league|efl|coventry|match preview|"
+    r"nyra|aqueduct|saratoga|churchill downs|gulfstream|remsen stakes|chad brown|belmont at the big a)\b",
     re.IGNORECASE,
 )
 _YT_RACING_CONTEXT_RE = re.compile(
@@ -654,7 +656,7 @@ class YouTubeFeedDiscovery:
                 anchor_utc=anchor_utc,
                 lookback_hours=lookback,
                 strict_upper_bound=upper_bound_utc is not None,
-                max_pages_per_channel=3 if historical else 1,
+                max_pages_per_channel=4 if historical else 1,
             )
             if api_vids is not None:
                 return api_vids
@@ -749,7 +751,8 @@ class YouTubeFeedDiscovery:
         ]
 
         combined_videos = [v for v in (recent_videos or []) if is_eligible_preview_duration(v.get("duration_seconds"))]
-        if cutoff_utc is not None:
+        # Only fall back to Google Video RSS if YouTube Data API v3 is unavailable
+        if cutoff_utc is not None and self._data_api_available is not True:
             venue_rss_vids = self.fetch_venue_video_rss(
                 meeting_name=meeting_name,
                 cutoff_utc=cutoff_utc,
