@@ -2,11 +2,12 @@ name: Morning Ingestion & Pre-Evening Refresh
 
 on:
   schedule:
-    # Off-peak minutes to avoid top-of-hour GitHub Actions queue congestion.
-    # 21:27 UTC = 8:27 AM AEDT (primary); 22:17 UTC = 9:17 AM AEDT backup (also 8:17 AM AEST).
-    # 05:30 UTC = 4:30 PM AEDT (3:30 PM AEST) pre-evening refresh for night meetings (skips already-started races).
-    - cron: '27 21 * * *'
-    - cron: '17 22 * * *'
+    # Off-peak minutes shifted earlier so even 90-120m GitHub Actions cron jitter completes well before 10:30 AM AEDT.
+    # 20:15 UTC = 7:15 AM AEDT (6:15 AM AEST); 21:15 UTC = 8:15 AM AEDT; 22:15 UTC = 9:15 AM AEDT (idempotent backup).
+    # 05:30 UTC = 4:30 PM AEDT (3:30 PM AEST) pre-evening refresh for night meetings (preserves locked races & auto-settles any recovered races).
+    - cron: '15 20 * * *'
+    - cron: '15 21 * * *'
+    - cron: '15 22 * * *'
     - cron: '30 5 * * *'
   workflow_dispatch:
     inputs:

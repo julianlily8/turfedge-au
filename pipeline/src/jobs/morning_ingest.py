@@ -12,6 +12,7 @@ from pipeline.src.engine.pricing import build_meeting_quaddie, price_and_generat
 from pipeline.src.engine.scorer_23pt import attach_enrichment_to_runners, compute_meeting_bias, score_race_23pt
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
+from pipeline.src.jobs.post_race_settle import run_settlement_for_date
 from pipeline.src.jobs.pre_jump_analyze import parse_utc_timestamp
 from pipeline.src.jobs.rebuild_date_blind import scrub_event_blind
 from pipeline.src.sources.ladbrokes import LadbrokesSource
@@ -33,23 +34,32 @@ SYDNEY_TZ = ZoneInfo("Australia/Sydney")
 EVENING_REFRESH_CRON = "30 5 * * *"
 
 
-def should_run_morning_window(force: bool = False) -> bool:
-    """Allow morning (08:xx-09:xx) AND pre-evening refresh (15:xx-17:xx Sydney) cron runs."""
+def should_run_morning_window(force: bool = False, now_syd: Optional[datetime] = None) -> bool:
+    """
+    Allow all GitHub Actions scheduled cron triggers (even when delayed 90-120m by GitHub cron jitter)
+    plus local runs during AU daytime/evening hours (06:xx-20:xx Sydney). Duplicate runs are skipped
+    cleanly by `_already_ingested_and_analyzed`.
+    """
     if force:
         return True
-    if os.environ.get("EVENT_SCHEDULE", "").strip() == EVENING_REFRESH_CRON:
+    if os.environ.get("EVENT_SCHEDULE", "").strip():
         return True
-    now_syd = datetime.now(SYDNEY_TZ)
-    return now_syd.hour in (8, 9, 15, 16, 17)
+    cur = now_syd or datetime.now(SYDNEY_TZ)
+    return 6 <= cur.hour <= 20
 
 
-def is_evening_refresh_run(force: bool = False) -> bool:
-    """Return True when triggered as the 4:30 PM AEDT pre-evening refresh (night meeting protection)."""
-    if os.environ.get("EVENT_SCHEDULE", "").strip() == EVENING_REFRESH_CRON:
+def is_evening_refresh_run(force: bool = False, now_syd: Optional[datetime] = None) -> bool:
+    """Return True when triggered as the 4:30 PM AEDT pre-evening refresh (or an afternoon local run >= 15:00 Sydney)."""
+    sched = os.environ.get("EVENT_SCHEDULE", "").strip()
+    if sched == EVENING_REFRESH_CRON:
         return True
+    if sched:
+        # Delayed morning crons (e.g. firing at 10-11 AM AEDT) remain normal morning ingests unless delayed past 3 PM.
+        cur = now_syd or datetime.now(SYDNEY_TZ)
+        return cur.hour >= 15
     if not force:
-        now_syd = datetime.now(SYDNEY_TZ)
-        if now_syd.hour in (15, 16, 17):
+        cur = now_syd or datetime.now(SYDNEY_TZ)
+        if cur.hour >= 15:
             return True
     return False
 
@@ -112,6 +122,7 @@ def run_morning_ingest(
     max_meetings: int = 0,
     force: bool = False,
     evening_refresh: bool = False,
+    auto_settle_recovered: Optional[bool] = None,
 ) -> None:
     store = FirestoreStore(dry_run=dry_run)
     gemini = GeminiBatchAnalyzer()
@@ -160,6 +171,7 @@ def run_morning_ingest(
     ladbrokes_blog_html = nsw_ff.fetch_ladbrokes_daily_blog_html(date_str)
 
     now_iso = now_utc.isoformat()
+    any_recovered_post_jump = False
     for meeting in meetings:
         slug = meeting["meeting_slug"]
         meeting_doc_id = f"{date_str}_{slug}"
@@ -228,6 +240,7 @@ def run_morning_ingest(
                     ev["_recovered_abandoned"] = True
                 else:
                     ev["_recovered_post_jump"] = True
+                    any_recovered_post_jump = True
                 logger.info(
                     "Recovering uningested already-started race %s R%s (raw status=%s) using pre-jump flucs.",
                     meeting["display_name"],
@@ -472,6 +485,17 @@ def run_morning_ingest(
 
     logger.info("Morning/Evening ingestion completed for %s (%d meetings).", date_str, len(meetings))
 
+    should_auto_settle = (not dry_run) if auto_settle_recovered is None else bool(auto_settle_recovered)
+    if any_recovered_post_jump and should_auto_settle:
+        logger.info(
+            "Recovered post-jump race(s) on %s — triggering immediate post-race settlement so official results post to Tab 2.",
+            date_str,
+        )
+        try:
+            run_settlement_for_date(date_str, store=store, http=http)
+        except Exception as exc:
+            logger.error("Automatic post-race settlement after afternoon recovery failed for %s: %s", date_str, exc)
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description="Morning Australian horse racing ingestion & pre-evening refresh")
@@ -485,7 +509,7 @@ def main() -> None:
     force = args.force or os.environ.get("FORCE_RUN", "").lower() == "true" or args.dry_run
     evening_refresh = args.evening_refresh or is_evening_refresh_run(force=force)
     if not should_run_morning_window(force=force or evening_refresh):
-        logger.info("Skipping run: current Australia/Sydney hour is %d (outside 08-09 / 15-17 windows).", datetime.now(SYDNEY_TZ).hour)
+        logger.info("Skipping run: current Australia/Sydney hour is %d (outside 06-20 local window).", datetime.now(SYDNEY_TZ).hour)
         return
 
     date_str = args.date or datetime.now(SYDNEY_TZ).strftime("%Y-%m-%d")

@@ -1687,3 +1687,160 @@ def test_youtube_data_api_playlist_duration_filter_and_native_gemini_file_uri_ca
     assert aud[1]["youtube_transcripts"]["populated"] is True and aud[1]["youtube_transcripts"]["score"] == 8.1
     assert aud[2]["youtube_transcripts"]["populated"] is True and aud[2]["youtube_transcripts"]["score"] == 3.4
     assert aud[3]["youtube_transcripts"]["populated"] is False and aud[3]["youtube_transcripts"]["score"] == NEUTRAL_SCORE
+
+
+def test_morning_ingest_cron_jitter_guard_and_recovered_race_auto_settlement(tmp_path, monkeypatch):
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from pipeline.src.firestore_client import FirestoreStore
+    from pipeline.src.jobs import morning_ingest, post_race_settle
+
+    syd = ZoneInfo("Australia/Sydney")
+
+    # 1) Delayed morning GitHub cron firing at 10:10 AM or 11:12 AM AEDT must NEVER skip
+    monkeypatch.setenv("EVENT_SCHEDULE", "15 21 * * *")
+    delayed_1010 = datetime(2026, 12, 3, 10, 10, tzinfo=syd)
+    delayed_1112 = datetime(2026, 12, 3, 11, 12, tzinfo=syd)
+    assert morning_ingest.should_run_morning_window(force=False, now_syd=delayed_1010) is True
+    assert morning_ingest.should_run_morning_window(force=False, now_syd=delayed_1112) is True
+    assert morning_ingest.is_evening_refresh_run(force=False, now_syd=delayed_1010) is False
+    assert morning_ingest.is_evening_refresh_run(force=False, now_syd=delayed_1112) is False
+
+    # 2) Pre-evening refresh cron always runs as evening_refresh=True (even if delayed to 18:45 AEDT)
+    monkeypatch.setenv("EVENT_SCHEDULE", morning_ingest.EVENING_REFRESH_CRON)
+    delayed_1845 = datetime(2026, 12, 3, 18, 45, tzinfo=syd)
+    assert morning_ingest.should_run_morning_window(force=False, now_syd=delayed_1845) is True
+    assert morning_ingest.is_evening_refresh_run(force=False, now_syd=delayed_1845) is True
+
+    # 3) Local run without EVENT_SCHEDULE allows 06..20 Sydney and rejects 03 AM
+    monkeypatch.delenv("EVENT_SCHEDULE", raising=False)
+    assert morning_ingest.should_run_morning_window(force=False, now_syd=delayed_1010) is True
+    assert morning_ingest.should_run_morning_window(force=False, now_syd=datetime(2026, 12, 3, 3, 0, tzinfo=syd)) is False
+
+    # 4) post_race_settle settles recovered_post_jump=True races automatically (even if advertised_start were unparsed/future)
+    store = FirestoreStore(dry_run=True, local_dir=str(tmp_path))
+    race = _sample_race(field_size=7)
+    race["race_id"] = "gosford-r1-rec"
+    race["date"] = "2026-12-03"
+    race["meeting_slug"] = "gosford"
+    race["meeting_name"] = "Gosford"
+    race["state"] = "NSW"
+    race["tier"] = "Provincial"
+    race["status"] = "Open"
+    race["advertised_start"] = "2099-12-03T02:00:00Z"  # intentionally future to prove recovered_post_jump forces fetch!
+    race["baseline_analyzed"] = True
+    race["pre_jump_analyzed"] = False
+    race["settled"] = False
+    race["recovered_post_jump"] = True
+    track_meta = {"name": "Gosford", "home_straight_m": 262, "turning": "Clockwise"}
+    weather = {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 4.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+    race["scored_runners"] = score_race_23pt(race, track_meta, weather)
+    race.update(price_and_generate_bets(race))
+    store.set_doc("races", race["race_id"], race, merge=False)
+    store.set_doc("meetings", "2026-12-03_gosford", {"meeting_slug": "gosford", "date": "2026-12-03", "display_name": "Gosford", "quaddie_races": []}, merge=False)
+
+    top_num = race["win_selection"]["runner_number"]
+    fake_results = [
+        {"position": 1, "runner_number": top_num, "name": f"Runner {top_num}", "barrier": 1, "margin_length": 0.0},
+        {"position": 2, "runner_number": 2 if top_num != 2 else 3, "name": "Second", "barrier": 2, "margin_length": 1.0},
+        {"position": 3, "runner_number": 4, "name": "Third", "barrier": 4, "margin_length": 2.0},
+        {"position": 4, "runner_number": 5, "name": "Fourth", "barrier": 5, "margin_length": 3.0},
+    ]
+
+    class _FakeSettleLadbrokes:
+        def __init__(self, http): pass
+        def fetch_race_event(self, race_id, use_cache=True):
+            return {
+                "race_id": race_id,
+                "status": "Final",
+                "results": fake_results,
+                "dividends": {"best_tote_win": {str(top_num): 4.20}, "exacta": 18.50},
+                "runners": [{"runner_number": i, "is_scratched": False} for i in range(1, 8)],
+            }
+
+    class _FakeBetfair:
+        def __init__(self, http): pass
+        def fetch_daily_bsp(self, date_str): return {}
+
+    monkeypatch.setattr(post_race_settle, "LadbrokesSource", _FakeSettleLadbrokes)
+    monkeypatch.setattr(post_race_settle, "BetfairBspSource", _FakeBetfair)
+
+    post_race_settle.run_settlement_for_date("2026-12-03", store=store, http=PoliteHttpClient())
+
+    saved_race = store.get_doc("races", "gosford-r1-rec")
+    saved_settlement = store.get_doc("settlements", "gosford-r1-rec")
+    assert saved_race["settled"] is True
+    assert saved_race["status"] == "Settled"
+    assert saved_settlement is not None
+    assert saved_settlement["win_all"]["won"] is True
+    assert saved_settlement["win_all"]["return"] == 42.0
+    assert saved_settlement["win_all"]["profit"] == 32.0
+
+    # 5) Verify morning_ingest automatically triggers run_settlement_for_date when auto_settle_recovered=True
+    settled_dates = []
+    monkeypatch.setattr(morning_ingest, "run_settlement_for_date", lambda d, store, http: settled_dates.append(d))
+    fake_m = {
+        "meeting_id": "m-gos",
+        "meeting_slug": "gosford",
+        "date": "2026-12-03",
+        "name": "Gosford",
+        "display_name": "Gosford",
+        "state": "NSW",
+        "tier": "Provincial",
+        "track_condition": "Good4",
+        "track_condition_band": "Good",
+        "quaddie_races": [],
+        "track_meta": {"name": "Gosford", "state": "NSW", "tier": "Provincial", "home_straight_m": 262, "turning": "Clockwise", "aliases": ["Gosford"]},
+        "races": [{"race_id": "gos-r2-rec", "race_number": 2, "name": "R2 Late", "start_time": "2026-12-03T02:00:00Z", "status": "Final"}],
+    }
+
+    class _FakeRecLadbrokes:
+        def __init__(self, http): pass
+        def fetch_aus_meetings(self, date_str, include_country=False, include_country_features=True): return [fake_m]
+        def fetch_race_event(self, race_id, use_cache=True):
+            ev = _sample_race(field_size=7)
+            ev["race_id"] = race_id
+            ev["race_number"] = 2
+            ev["status"] = "Final"
+            ev["advertised_start"] = "2026-12-03T02:00:00Z"
+            ev["results"] = fake_results
+            ev["dividends"] = {"best_tote_win": {str(top_num): 4.20}}
+            return ev
+
+    class _FakeW:
+        def __init__(self, http): pass
+        def fetch_track_weather(self, meta): return {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 4.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+
+    class _FakeY:
+        def __init__(self, http): self.last_matched_videos = []
+        def fetch_recent_channel_videos(self, **kwargs): return []
+        def fetch_meeting_transcript(self, **kwargs): return [], ""
+
+    class _FakeN:
+        def __init__(self, http): self.last_matched_articles = []
+        def fetch_daily_articles(self, **kwargs): return []
+        def fetch_meeting_news(self, **kwargs): return [], ""
+
+    class _FakeFF:
+        def __init__(self, http): pass
+        def fetch_recent_trials(self, *args, **kwargs): return {}
+        def fetch_ladbrokes_daily_blog_html(self, *args, **kwargs): return ""
+        def fetch_meeting_pre_stewards(self, *args, **kwargs): return False, {}
+
+    monkeypatch.setattr(morning_ingest, "FirestoreStore", lambda dry_run=False: store)
+    monkeypatch.setattr(morning_ingest, "LadbrokesSource", _FakeRecLadbrokes)
+    monkeypatch.setattr(morning_ingest, "WeatherSource", _FakeW)
+    monkeypatch.setattr(morning_ingest, "YouTubeFeedDiscovery", _FakeY)
+    monkeypatch.setattr(morning_ingest, "NewsRssSource", _FakeN)
+    monkeypatch.setattr(morning_ingest, "NswFreeFieldsSource", _FakeFF)
+    monkeypatch.setattr(morning_ingest, "GeminiBatchAnalyzer", lambda: GeminiBatchAnalyzer(api_key=""))
+
+    morning_ingest.run_morning_ingest(
+        date_str="2026-12-03",
+        dry_run=True,
+        force=False,
+        evening_refresh=True,
+        auto_settle_recovered=True,
+    )
+    assert settled_dates == ["2026-12-03"]
+

@@ -135,11 +135,17 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
         needs_void_repair = _has_unvoided_null_position(existing_settlement)
 
         # Re-process if:
-        # 1) Not settled yet and past jump time, OR
+        # 1) Not settled yet and either recovered post-jump (afternoon refresh) or past jump time, OR
         # 2) Settled within the past 48h and missing an exotic dividend / needs void repair, OR
         # 3) Settled within the past 48h and Betfair BSP CSV is now available.
         needs_fetch = (
-            (not already_settled and _race_has_jumped(race.get("advertised_start") or "", now_utc))
+            (
+                not already_settled
+                and (
+                    bool(race.get("recovered_post_jump"))
+                    or _race_has_jumped(race.get("advertised_start") or "", now_utc)
+                )
+            )
             or (within_48h and (missing_exotic_div or needs_void_repair))
         )
         needs_bsp_enrich = (already_settled and within_48h and not bsp_reconciled and bool(bsp_lookup))
