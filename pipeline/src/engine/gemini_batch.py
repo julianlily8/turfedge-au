@@ -513,45 +513,59 @@ class GeminiBatchAnalyzer:
                             pass
                 elif key in allowed_override_keys and ov is not None:
                     if key == "youtube_transcripts":
+                        has_prepopulated = bool(
+                            item.get("populated") and abs(float(item.get("score", NEUTRAL_SCORE)) - NEUTRAL_SCORE) > 1e-6
+                        )
                         if not youtube_transcript:
-                            item["score"] = NEUTRAL_SCORE
-                            item["reason"] = NO_DATA_LABEL
-                            item["populated"] = False
+                            if not has_prepopulated:
+                                item["score"] = NEUTRAL_SCORE
+                                item["reason"] = NO_DATA_LABEL
+                                item["populated"] = False
                         elif not self._is_grounded_in_media_context(youtube_transcript, runner, race, ov_reason):
-                            item["score"] = NEUTRAL_SCORE
-                            item["populated"] = False
+                            if not has_prepopulated:
+                                item["score"] = NEUTRAL_SCORE
+                                item["populated"] = False
                         else:
                             try:
                                 new_sc = clamp(float(ov.get("score", item["score"])))
                                 if abs(new_sc - NEUTRAL_SCORE) > 1e-6:
                                     item["score"] = clamp(0.65 * new_sc + 0.35 * float(item["score"]))
                                     item["populated"] = True
-                                else:
+                                    if ov_reason:
+                                        item["reason"] = ov_reason[:160]
+                                elif not has_prepopulated:
                                     item["score"] = NEUTRAL_SCORE
+                                    if ov_reason:
+                                        item["reason"] = ov_reason[:160]
                             except (TypeError, ValueError):
                                 pass
-                            if ov_reason:
-                                item["reason"] = ov_reason[:160]
                     elif key == "turf_press_intel":
+                        has_prepopulated = bool(
+                            item.get("populated") and abs(float(item.get("score", NEUTRAL_SCORE)) - NEUTRAL_SCORE) > 1e-6
+                        )
                         if not news_intel:
-                            item["score"] = NEUTRAL_SCORE
-                            item["reason"] = NO_DATA_LABEL
-                            item["populated"] = False
+                            if not has_prepopulated:
+                                item["score"] = NEUTRAL_SCORE
+                                item["reason"] = NO_DATA_LABEL
+                                item["populated"] = False
                         elif not self._is_grounded_in_media_context(news_intel, runner, race, ov_reason):
-                            item["score"] = NEUTRAL_SCORE
-                            item["populated"] = False
+                            if not has_prepopulated:
+                                item["score"] = NEUTRAL_SCORE
+                                item["populated"] = False
                         else:
                             try:
                                 new_sc = clamp(float(ov.get("score", item["score"])))
                                 if abs(new_sc - NEUTRAL_SCORE) > 1e-6:
                                     item["score"] = clamp(0.65 * new_sc + 0.35 * float(item["score"]))
                                     item["populated"] = True
-                                else:
+                                    if ov_reason:
+                                        item["reason"] = ov_reason[:160]
+                                elif not has_prepopulated:
                                     item["score"] = NEUTRAL_SCORE
+                                    if ov_reason:
+                                        item["reason"] = ov_reason[:160]
                             except (TypeError, ValueError):
                                 pass
-                            if ov_reason:
-                                item["reason"] = ov_reason[:160]
                     else:
                         try:
                             new_sc = clamp(float(ov.get("score", item["score"])))

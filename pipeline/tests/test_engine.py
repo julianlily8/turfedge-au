@@ -1688,6 +1688,30 @@ def test_youtube_data_api_playlist_duration_filter_and_native_gemini_file_uri_ca
     assert aud[2]["youtube_transcripts"]["populated"] is True and aud[2]["youtube_transcripts"]["score"] == 3.4
     assert aud[3]["youtube_transcripts"]["populated"] is False and aud[3]["youtube_transcripts"]["score"] == NEUTRAL_SCORE
 
+    # Regression guard: per-race Gemini returning "No data available" MUST NOT wipe already-populated native YouTube sentiments!
+    race["scored_runners"] = scored
+    stub_ai_race = {
+        "race_id": race["race_id"],
+        "runners": [
+            {
+                "runner_number": 1,
+                "factor_overrides": {
+                    "youtube_transcripts": {"score": 5.0, "reason": "No data available"},
+                },
+            },
+            {
+                "runner_number": 3,
+                "factor_overrides": {
+                    "youtube_transcripts": {"score": 8.9, "reason": "Hallucinated video tip"},
+                },
+            },
+        ],
+    }
+    analyzer._apply_validated_overrides(race, stub_ai_race, youtube_transcript=format_youtube_sentiments_text(loaded_sent))
+    aud_after = {r["runner_number"]: {a["key"]: a for a in r["audit_23pt"]} for r in race["scored_runners"]}
+    assert aud_after[1]["youtube_transcripts"]["populated"] is True and aud_after[1]["youtube_transcripts"]["score"] == 8.1
+    assert aud_after[3]["youtube_transcripts"]["populated"] is False and aud_after[3]["youtube_transcripts"]["score"] == NEUTRAL_SCORE
+
 
 def test_morning_ingest_cron_jitter_guard_and_recovered_race_auto_settlement(tmp_path, monkeypatch):
     from datetime import datetime
