@@ -32,6 +32,7 @@ import {
   COMBINED_CATEGORY_OPTIONS,
   CORE_PROFITABLE_CATEGORIES,
   CORE_PROFITABLE_STATES,
+  CORE_UNIQUE_ROLLUP_CATEGORIES,
   MIN_SAMPLE_WINS_FOR_TUNING,
   V1_1_START_DATE,
   applyModelVersionView,
@@ -77,16 +78,18 @@ const LEDGER_BET_FILTERS: { key: string; label: string }[] = [
 ];
 
 const MODEL_VERSION_OPTIONS: { key: ModelVersionView; label: string; subLabel: string }[] = [
-  { key: 'all', label: 'All-Time (v1.0 + v1.1)', subLabel: 'Full combined ledger' },
+  { key: 'v1.1', label: 'v1.1 Boosted', subLabel: '2026-12-06+ (+20% #23 YouTube · defaults Core Only ON)' },
   { key: 'v1.0', label: 'v1.0 Uncalibrated', subLabel: '2026-11-25→12-05 + v1.0 shadow' },
-  { key: 'v1.1', label: 'v1.1 Boosted', subLabel: '2026-12-06+ (+20% #23 YouTube)' },
+  { key: 'all', label: 'All-Time (v1.0 + v1.1)', subLabel: 'Full combined ledger' },
 ];
 
-const BREAKDOWN_SECTIONS: { title: string; keys: string[] }[] = [
+const BREAKDOWN_SECTIONS: { title: string; coreTitle?: string; keys: string[] }[] = [
   { title: 'Straight Win & Overlays', keys: ['win_all', 'win_overlay'] },
   { title: 'Same Race Multis', keys: ['srm_2leg', 'srm_3leg', 'srm_4leg'] },
-  { title: 'Exotics & Quaddies', keys: ['exacta', 'trifecta', 'first4', 'quaddie'] },
+  { title: 'Exotics & Quaddies', coreTitle: 'Core Exotics', keys: ['exacta', 'trifecta', 'first4', 'quaddie'] },
 ];
+
+const CORE_BET_KEY_SET = new Set<string>(CORE_PROFITABLE_CATEGORIES);
 
 type StateBetView = 'straight' | 'srm' | 'exotics';
 
@@ -125,6 +128,7 @@ export function TabProfitability({
   loading = false,
 }: Props) {
   const [modelView, setModelView] = useState<ModelVersionView>('all');
+  const [coreOnly, setCoreOnly] = useState<boolean>(false);
   const [filters, setFilters] = useState<ProfitabilityFilters>({
     states: [],
     trackCondition: 'All',
@@ -141,23 +145,27 @@ export function TabProfitability({
   const [rollingWindow, setRollingWindow] = useState<RollingWindow>('all');
   const [stateBetView, setStateBetView] = useState<StateBetView>('straight');
 
-  const isCoreProfitableActive = useMemo(() => {
-    const sMatch =
-      filters.states.length === CORE_PROFITABLE_STATES.length &&
-      CORE_PROFITABLE_STATES.every((st) => filters.states.includes(st));
-    const cMatch =
-      selectedCombinedKeys.length === CORE_PROFITABLE_CATEGORIES.length &&
-      CORE_PROFITABLE_CATEGORIES.every((k) => selectedCombinedKeys.includes(k));
-    return sMatch && cMatch;
-  }, [filters.states, selectedCombinedKeys]);
-
-  const toggleCoreProfitablePreset = () => {
-    if (isCoreProfitableActive) {
+  const applyCoreOnlyScope = (enable: boolean) => {
+    setCoreOnly(enable);
+    if (enable) {
+      setFilters((prev) => ({ ...prev, states: [...CORE_PROFITABLE_STATES] }));
+      // Default combined KPI rollup to the 3 unique core vehicles (Win All + Exacta + Trifecta)
+      // so Win (Overlays) is never double-counted while remaining visible in its KPI card & table row.
+      setSelectedCombinedKeys([...CORE_UNIQUE_ROLLUP_CATEGORIES]);
+      setLedgerBetFilter((prev) => (prev === 'all' || CORE_BET_KEY_SET.has(prev) ? prev : 'all'));
+      setStateBetView('straight');
+    } else {
       setFilters((prev) => ({ ...prev, states: [] }));
       setSelectedCombinedKeys(['win_all']);
+    }
+  };
+
+  const handleSelectModelView = (nextView: ModelVersionView) => {
+    setModelView(nextView);
+    if (nextView === 'v1.1') {
+      applyCoreOnlyScope(true);
     } else {
-      setFilters((prev) => ({ ...prev, states: [...CORE_PROFITABLE_STATES] }));
-      setSelectedCombinedKeys([...CORE_PROFITABLE_CATEGORIES]);
+      applyCoreOnlyScope(false);
     }
   };
 
@@ -165,6 +173,10 @@ export function TabProfitability({
     setFilters((prev) => {
       const exists = prev.states.includes(st);
       const next = exists ? prev.states.filter((x) => x !== st) : [...prev.states, st];
+      if (coreOnly) {
+        const coreSubset = next.filter((x) => CORE_PROFITABLE_STATES.includes(x));
+        return { ...prev, states: coreSubset.length > 0 ? coreSubset : [...CORE_PROFITABLE_STATES] };
+      }
       return { ...prev, states: next };
     });
   };
@@ -207,17 +219,28 @@ export function TabProfitability({
     [auditMeetings, auditRaces]
   );
 
-  const filteredBase = useMemo(
-    () => filterSettlements(versionScoped, filters, stateLookup),
-    [versionScoped, filters, stateLookup]
-  );
+  const effectiveFilters = useMemo<ProfitabilityFilters>(() => {
+    if (!coreOnly) return filters;
+    const validCore = filters.states.filter((st) => CORE_PROFITABLE_STATES.includes(st));
+    return {
+      ...filters,
+      states: validCore.length > 0 ? validCore : [...CORE_PROFITABLE_STATES],
+    };
+  }, [filters, coreOnly]);
+
+  const filteredBase = useMemo(() => {
+    const base = filterSettlements(versionScoped, effectiveFilters, stateLookup);
+    return coreOnly ? base.filter((s) => s.kind === 'race') : base;
+  }, [versionScoped, effectiveFilters, stateLookup, coreOnly]);
+
   const filtered = useMemo(
     () => applyRollingWindow(filteredBase, rollingWindow),
     [filteredBase, rollingWindow]
   );
+  const allowedCategoryKeys = coreOnly ? CORE_PROFITABLE_CATEGORIES : undefined;
   const stats = useMemo(
-    () => computeProfitability(filtered, overrides, selectedCombinedKeys),
-    [filtered, overrides, selectedCombinedKeys]
+    () => computeProfitability(filtered, overrides, selectedCombinedKeys, allowedCategoryKeys),
+    [filtered, overrides, selectedCombinedKeys, allowedCategoryKeys]
   );
   const stateBreakdown = useMemo(
     () => computeStateCoverageBreakdown(filtered, auditMeetings, auditRaces, overrides),
@@ -234,10 +257,27 @@ export function TabProfitability({
   const avgStakePerRace =
     stats.settledRaceCount > 0 ? stats.overall.totalStaked / stats.settledRaceCount : 0;
 
+  const visibleStateOptions: readonly string[] = coreOnly ? CORE_PROFITABLE_STATES : ALL_AU_STATES;
+  const visibleCategoryOptions = useMemo(
+    () =>
+      coreOnly
+        ? COMBINED_CATEGORY_OPTIONS.filter((opt) => CORE_BET_KEY_SET.has(opt.key))
+        : COMBINED_CATEGORY_OPTIONS,
+    [coreOnly]
+  );
+  const visibleLedgerFilters = useMemo(
+    () =>
+      coreOnly
+        ? LEDGER_BET_FILTERS.filter((bf) => bf.key === 'all' || CORE_BET_KEY_SET.has(bf.key))
+        : LEDGER_BET_FILTERS,
+    [coreOnly]
+  );
+
   const ledgerRows = useMemo(() => {
     return filtered
       .map((s) => {
-        const allBets = getLedgerBetDetails(s, overrides);
+        const rawBets = getLedgerBetDetails(s, overrides);
+        const allBets = coreOnly ? rawBets.filter((b) => CORE_BET_KEY_SET.has(b.betKey)) : rawBets;
         const matchingBets =
           ledgerBetFilter === 'all' ? allBets : allBets.filter((b) => b.betKey === ledgerBetFilter);
         return { settlement: s, allBets, matchingBets };
@@ -247,7 +287,7 @@ export function TabProfitability({
         if (wonOnly) return matchingBets.some((b) => b.status === 'W');
         return true;
       });
-  }, [filtered, overrides, ledgerBetFilter, wonOnly]);
+  }, [filtered, overrides, ledgerBetFilter, wonOnly, coreOnly]);
 
   const updateOverrideByKey = (oKey: string, val: string) => {
     const next = { ...overrides };
@@ -290,7 +330,7 @@ export function TabProfitability({
 
   return (
     <div className="space-y-5">
-      {/* Model Version / View Switcher & Core Profitable Preset */}
+      {/* Model Version / View Switcher & Core Only Scope Toggle */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/85 p-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -311,7 +351,7 @@ export function TabProfitability({
                   <button
                     key={opt.key}
                     type="button"
-                    onClick={() => setModelView(opt.key)}
+                    onClick={() => handleSelectModelView(opt.key)}
                     title={opt.subLabel}
                     className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
                       active
@@ -333,33 +373,28 @@ export function TabProfitability({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={toggleCoreProfitablePreset}
-              title="Filter KPIs & rollups to VIC, NSW, SA and Win (All) + Win (Overlays) + Exacta + Trifecta"
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
-                isCoreProfitableActive
-                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200 shadow-sm shadow-emerald-500/15'
-                  : 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:border-amber-400 hover:bg-amber-500/20'
+          <button
+            type="button"
+            role="switch"
+            aria-checked={coreOnly}
+            onClick={() => applyCoreOnlyScope(!coreOnly)}
+            title="Restrict dashboard to Core Profitable scope: VIC, NSW, SA and Win (All), Win (Overlays), Exacta, Trifecta (all 8 states and 9 bet types remain settled in Firestore)"
+            className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+              coreOnly
+                ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200 shadow-sm shadow-emerald-500/15'
+                : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600 hover:text-white'
+            }`}
+          >
+            <Sparkles className={`h-3.5 w-3.5 ${coreOnly ? 'text-emerald-300' : 'text-slate-400'}`} />
+            <span>Core Only (VIC/NSW/SA · Win/Exacta/Trifecta)</span>
+            <span
+              className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 transition ${
+                coreOnly ? 'bg-emerald-400 justify-end' : 'bg-slate-700 justify-start'
               }`}
             >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>{isCoreProfitableActive ? 'Core Profitable Active ✓' : 'Core Profitable'}</span>
-            </button>
-            {isCoreProfitableActive && (
-              <button
-                type="button"
-                onClick={() => {
-                  setFilters((prev) => ({ ...prev, states: [] }));
-                  setSelectedCombinedKeys(['win_all']);
-                }}
-                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:border-slate-600 hover:text-white"
-              >
-                <RotateCcw className="h-3 w-3" /> Reset View
-              </button>
-            )}
-          </div>
+              <span className="h-3 w-3 rounded-full bg-slate-950 shadow" />
+            </span>
+          </button>
         </div>
 
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2.5 text-[11px] text-slate-400">
@@ -386,9 +421,9 @@ export function TabProfitability({
               </span>
             )}
           </div>
-          {isCoreProfitableActive && (
+          {coreOnly && (
             <span className="font-semibold text-emerald-300">
-              VIC · NSW · SA &amp; Win (All) + Overlays + Exacta + Trifecta
+              Core Scope Active · Non-core states &amp; SRMs/First 4/Quaddie hidden (still tracked in Firestore)
             </span>
           )}
         </div>
@@ -499,25 +534,36 @@ export function TabProfitability({
           </div>
         </div>
 
-        {/* Individually Toggleable State / Jurisdiction Pills (All 8 AU States) */}
+        {/* Individually Toggleable State / Jurisdiction Pills (Core 3 when Core Only ON, All 8 when OFF) */}
         <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="mr-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-              States ({filters.states.length === 0 ? 'All 8' : `${filters.states.length} selected`})
+              {coreOnly
+                ? `Core States (${effectiveFilters.states.length}/3)`
+                : `States (${filters.states.length === 0 ? 'All 8' : `${filters.states.length} selected`})`}
             </span>
             <button
               type="button"
-              onClick={() => setFilters((prev) => ({ ...prev, states: [] }))}
+              onClick={() =>
+                setFilters((prev) => ({
+                  ...prev,
+                  states: coreOnly ? [...CORE_PROFITABLE_STATES] : [],
+                }))
+              }
               className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
-                filters.states.length === 0
+                coreOnly
+                  ? effectiveFilters.states.length === CORE_PROFITABLE_STATES.length
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'border border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                  : filters.states.length === 0
                   ? 'bg-emerald-500 text-slate-950'
                   : 'border border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200'
               }`}
             >
-              All States
+              {coreOnly ? 'All Core (VIC/NSW/SA)' : 'All States'}
             </button>
-            {ALL_AU_STATES.map((st) => {
-              const active = filters.states.includes(st);
+            {visibleStateOptions.map((st) => {
+              const active = effectiveFilters.states.includes(st);
               return (
                 <button
                   key={st}
@@ -534,7 +580,7 @@ export function TabProfitability({
               );
             })}
           </div>
-          {filters.states.length > 0 && (
+          {!coreOnly && filters.states.length > 0 && (
             <button
               type="button"
               onClick={() => setFilters((prev) => ({ ...prev, states: [] }))}
@@ -602,10 +648,12 @@ export function TabProfitability({
       <div className="rounded-2xl border border-slate-800 bg-slate-900/70 px-4 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Combined KPI Rollup Categories (defaults to Win All)
+            {coreOnly
+              ? 'Combined KPI Rollup Categories (Core: Win All + Exacta + Trifecta · Overlays never double-counted)'
+              : 'Combined KPI Rollup Categories (defaults to Win All)'}
           </span>
           <div className="flex flex-wrap items-center gap-2">
-            {COMBINED_CATEGORY_OPTIONS.map((opt) => {
+            {visibleCategoryOptions.map((opt) => {
               const checked = selectedCombinedKeys.includes(opt.key);
               return (
                 <label
@@ -645,7 +693,7 @@ export function TabProfitability({
             {stats.overall.netProfit >= 0 ? '+' : ''}${stats.overall.netProfit.toFixed(2)}
           </div>
           <div className="mt-1 text-xs text-slate-400 tabular-nums">
-            Staked ${stats.overall.totalStaked.toFixed(0)} · Return ${stats.overall.totalReturn.toFixed(2)} ({selectedCombinedKeys.length} selected)
+            Staked ${stats.overall.totalStaked.toFixed(0)} · Return ${stats.overall.totalReturn.toFixed(2)} ({stats.effectiveRollupCount} unique vehicle{stats.effectiveRollupCount === 1 ? '' : 's'})
           </div>
         </div>
 
@@ -838,9 +886,12 @@ export function TabProfitability({
       {/* Category Breakdown Table (Grouped by Vehicle Type + Dynamic Selected Rollup Footer) */}
       <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/70">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
-          <h3 className="text-sm font-bold text-white">Profitability Breakdown by Bet Type ($10 Standardized Units)</h3>
+          <h3 className="text-sm font-bold text-white">
+            Profitability Breakdown by Bet Type ($10 Standardized Units){coreOnly ? ' · Core Scope' : ''}
+          </h3>
           <span className="text-[11px] text-slate-400">
-            Bottom rollup sums only checked categories above ({selectedCombinedKeys.length} selected)
+            Bottom rollup sums {stats.effectiveRollupCount} unique checked vehicle{stats.effectiveRollupCount === 1 ? '' : 's'}
+            {stats.dedupedOverlay ? ' (Win Overlays subset deduplicated)' : ''}
           </span>
         </div>
         <div className="overflow-x-auto">
@@ -859,9 +910,11 @@ export function TabProfitability({
             </thead>
             <tbody className="divide-y divide-slate-800/70 tabular-nums">
               {BREAKDOWN_SECTIONS.map((sec) => {
-                const sectionRows = sec.keys
+                const visibleKeys = coreOnly ? sec.keys.filter((k) => CORE_BET_KEY_SET.has(k)) : sec.keys;
+                const sectionRows = visibleKeys
                   .map((k) => stats.categories.find((c) => c.key === k))
                   .filter((c): c is NonNullable<typeof c> => Boolean(c));
+                if (sectionRows.length === 0) return null;
                 return (
                   <React.Fragment key={sec.title}>
                     <tr className="bg-slate-950/80">
@@ -869,11 +922,13 @@ export function TabProfitability({
                         colSpan={8}
                         className="px-4 py-1.5 text-[10px] font-bold uppercase tracking-wider text-emerald-400/90"
                       >
-                        {sec.title}
+                        {coreOnly && sec.coreTitle ? sec.coreTitle : sec.title}
                       </td>
                     </tr>
                     {sectionRows.map((c) => {
-                      const isIncluded = selectedCombinedKeys.includes(c.key);
+                      const isIncluded =
+                        selectedCombinedKeys.includes(c.key) &&
+                        !(c.key === 'win_overlay' && selectedCombinedKeys.includes('win_all'));
                       return (
                         <tr
                           key={c.key}
@@ -885,7 +940,13 @@ export function TabProfitability({
                                 className={`h-1.5 w-1.5 rounded-full ${
                                   isIncluded ? 'bg-emerald-400' : 'bg-slate-700'
                                 }`}
-                                title={isIncluded ? 'Included in Selected Rollup Total' : 'Not selected in rollup'}
+                                title={
+                                  c.key === 'win_overlay' && selectedCombinedKeys.includes('win_all')
+                                    ? 'Subset of Win (All) — excluded from rollup sum to prevent double-counting'
+                                    : isIncluded
+                                    ? 'Included in Selected Rollup Total'
+                                    : 'Not selected in rollup'
+                                }
                               />
                               {c.label}
                             </span>
@@ -926,7 +987,7 @@ export function TabProfitability({
             <tfoot className="border-t-2 border-slate-700 bg-slate-950/90 tabular-nums">
               <tr>
                 <td className="px-4 py-3 font-extrabold text-white">
-                  Selected Rollup Total ({selectedCombinedKeys.length} bet type{selectedCombinedKeys.length === 1 ? '' : 's'} · avg ${avgStakePerRace.toFixed(1)}/race)
+                  Selected Rollup Total ({stats.effectiveRollupCount} unique vehicle{stats.effectiveRollupCount === 1 ? '' : 's'} · avg ${avgStakePerRace.toFixed(1)}/race)
                 </td>
                 <td className="px-4 py-3 text-right font-bold text-slate-200">{stats.overall.bets}</td>
                 <td className="px-4 py-3 text-right font-bold text-slate-200">{stats.overall.wins}</td>
@@ -975,24 +1036,28 @@ export function TabProfitability({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-[11px]">
-                <span className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Bet View</span>
-                {STATE_BET_VIEW_TABS.map((tab) => (
-                  <button
-                    key={tab.key}
-                    type="button"
-                    onClick={() => setStateBetView(tab.key)}
-                    className={`rounded-md px-2.5 py-0.5 font-semibold transition ${
-                      stateBetView === tab.key
-                        ? 'bg-emerald-500 text-slate-950'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
-              </div>
-              <span className="text-[11px] text-slate-400">{stateBreakdown.length} state(s)</span>
+              {!coreOnly && (
+                <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950 p-0.5 text-[11px]">
+                  <span className="px-1.5 text-[10px] font-semibold uppercase tracking-wider text-slate-500">Bet View</span>
+                  {STATE_BET_VIEW_TABS.map((tab) => (
+                    <button
+                      key={tab.key}
+                      type="button"
+                      onClick={() => setStateBetView(tab.key)}
+                      className={`rounded-md px-2.5 py-0.5 font-semibold transition ${
+                        stateBetView === tab.key
+                          ? 'bg-emerald-500 text-slate-950'
+                          : 'text-slate-400 hover:text-slate-200'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+              <span className="text-[11px] text-slate-400">
+                {stateBreakdown.length} {coreOnly ? 'core ' : ''}state(s)
+              </span>
             </div>
           </div>
           <div className="overflow-x-auto">
@@ -1002,25 +1067,36 @@ export function TabProfitability({
                   <th className="px-4 py-2">State</th>
                   <th className="px-4 py-2">Avg Live Factors</th>
                   <th className="px-4 py-2 text-right">Settled Races</th>
-                  {stateBetView === 'straight' && (
+                  {coreOnly ? (
                     <>
                       <th className="px-4 py-2 text-right">Win (All) POT%</th>
                       <th className="px-4 py-2 text-right">Win Overlay POT%</th>
                       <th className="px-4 py-2 text-right">Exacta POT%</th>
-                    </>
-                  )}
-                  {stateBetView === 'srm' && (
-                    <>
-                      <th className="px-4 py-2 text-right">2-Leg SRM POT%</th>
-                      <th className="px-4 py-2 text-right">3-Leg SRM POT%</th>
-                      <th className="px-4 py-2 text-right">4-Leg SRM POT%</th>
-                    </>
-                  )}
-                  {stateBetView === 'exotics' && (
-                    <>
                       <th className="px-4 py-2 text-right">Trifecta POT%</th>
-                      <th className="px-4 py-2 text-right">First 4 POT%</th>
-                      <th className="px-4 py-2 text-right">Quaddie POT%</th>
+                    </>
+                  ) : (
+                    <>
+                      {stateBetView === 'straight' && (
+                        <>
+                          <th className="px-4 py-2 text-right">Win (All) POT%</th>
+                          <th className="px-4 py-2 text-right">Win Overlay POT%</th>
+                          <th className="px-4 py-2 text-right">Exacta POT%</th>
+                        </>
+                      )}
+                      {stateBetView === 'srm' && (
+                        <>
+                          <th className="px-4 py-2 text-right">2-Leg SRM POT%</th>
+                          <th className="px-4 py-2 text-right">3-Leg SRM POT%</th>
+                          <th className="px-4 py-2 text-right">4-Leg SRM POT%</th>
+                        </>
+                      )}
+                      {stateBetView === 'exotics' && (
+                        <>
+                          <th className="px-4 py-2 text-right">Trifecta POT%</th>
+                          <th className="px-4 py-2 text-right">First 4 POT%</th>
+                          <th className="px-4 py-2 text-right">Quaddie POT%</th>
+                        </>
+                      )}
                     </>
                   )}
                 </tr>
@@ -1048,25 +1124,36 @@ export function TabProfitability({
                       </span>
                     </td>
                     <td className="px-4 py-2.5 text-right text-slate-300">{row.raceCount}</td>
-                    {stateBetView === 'straight' && (
+                    {coreOnly ? (
                       <>
                         <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.winAll)}</td>
                         <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.winOverlay)}</td>
                         <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.exacta)}</td>
-                      </>
-                    )}
-                    {stateBetView === 'srm' && (
-                      <>
-                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.srm2)}</td>
-                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.srm3)}</td>
-                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.srm4)}</td>
-                      </>
-                    )}
-                    {stateBetView === 'exotics' && (
-                      <>
                         <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.trifecta)}</td>
-                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.first4)}</td>
-                        <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.quaddie)}</td>
+                      </>
+                    ) : (
+                      <>
+                        {stateBetView === 'straight' && (
+                          <>
+                            <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.winAll)}</td>
+                            <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.winOverlay)}</td>
+                            <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.exacta)}</td>
+                          </>
+                        )}
+                        {stateBetView === 'srm' && (
+                          <>
+                            <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.srm2)}</td>
+                            <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.srm3)}</td>
+                            <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.srm4)}</td>
+                          </>
+                        )}
+                        {stateBetView === 'exotics' && (
+                          <>
+                            <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.trifecta)}</td>
+                            <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.first4)}</td>
+                            <td className="px-4 py-2.5 text-right">{renderStateMetricCell(row.quaddie)}</td>
+                          </>
+                        )}
                       </>
                     )}
                   </tr>
@@ -1077,10 +1164,12 @@ export function TabProfitability({
         </div>
       )}
 
-      {/* Split Cumulative Net P/L Curves: Chart 1 (Win & SRMs) + Chart 2 (Exotics) */}
+      {/* Split Cumulative Net P/L Curves: Chart 1 (Win & SRMs / Core Win) + Chart 2 (Exotics) */}
       <div className="grid gap-4 lg:grid-cols-2">
         <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-          <h3 className="mb-3 text-sm font-bold text-white">Win &amp; Same Race Multi Cumulative P/L ($10 Units)</h3>
+          <h3 className="mb-3 text-sm font-bold text-white">
+            {coreOnly ? 'Win & Value Overlay Cumulative P/L ($10 Units)' : 'Win & Same Race Multi Cumulative P/L ($10 Units)'}
+          </h3>
           {stats.cumulative.length === 0 ? (
             <p className="py-12 text-center text-xs text-slate-500">No settled bets match the current filters.</p>
           ) : (
@@ -1101,9 +1190,13 @@ export function TabProfitability({
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
                   <Line type="monotone" dataKey="winAllCum" name="Win (All)" stroke="#38bdf8" strokeWidth={2} dot={{ r: 2 }} />
                   <Line type="monotone" dataKey="winOverlayCum" name="Win (Overlays)" stroke="#10b981" strokeWidth={2.5} dot={{ r: 2.5 }} />
-                  <Line type="monotone" dataKey="srm2Cum" name="2-Leg SRM" stroke="#a78bfa" strokeWidth={2} dot={{ r: 2 }} />
-                  <Line type="monotone" dataKey="srm3Cum" name="3-Leg SRM" stroke="#f472b6" strokeWidth={2} dot={{ r: 2 }} />
-                  <Line type="monotone" dataKey="srm4Cum" name="4-Leg SRM" stroke="#fb923c" strokeWidth={2} dot={{ r: 2 }} />
+                  {!coreOnly && (
+                    <>
+                      <Line type="monotone" dataKey="srm2Cum" name="2-Leg SRM" stroke="#a78bfa" strokeWidth={2} dot={{ r: 2 }} />
+                      <Line type="monotone" dataKey="srm3Cum" name="3-Leg SRM" stroke="#f472b6" strokeWidth={2} dot={{ r: 2 }} />
+                      <Line type="monotone" dataKey="srm4Cum" name="4-Leg SRM" stroke="#fb923c" strokeWidth={2} dot={{ r: 2 }} />
+                    </>
+                  )}
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -1111,7 +1204,9 @@ export function TabProfitability({
         </div>
 
         <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-          <h3 className="mb-3 text-sm font-bold text-white">Exotics Cumulative P/L ($10 Flexi Units)</h3>
+          <h3 className="mb-3 text-sm font-bold text-white">
+            {coreOnly ? 'Core Exotics (Exacta & Trifecta) Cumulative P/L ($10 Flexi Units)' : 'Exotics Cumulative P/L ($10 Flexi Units)'}
+          </h3>
           {stats.cumulative.length === 0 ? (
             <p className="py-12 text-center text-xs text-slate-500">No settled bets match the current filters.</p>
           ) : (
@@ -1132,8 +1227,12 @@ export function TabProfitability({
                   <Legend wrapperStyle={{ fontSize: '11px' }} />
                   <Line type="monotone" dataKey="exactaCum" name="Exacta" stroke="#f59e0b" strokeWidth={2} dot={{ r: 2 }} />
                   <Line type="monotone" dataKey="trifectaCum" name="Trifecta" stroke="#22d3ee" strokeWidth={2} dot={{ r: 2 }} />
-                  <Line type="monotone" dataKey="first4Cum" name="First 4" stroke="#34d399" strokeWidth={2.5} dot={{ r: 2.5 }} />
-                  <Line type="monotone" dataKey="quaddieCum" name="Quaddie" stroke="#c084fc" strokeWidth={2} dot={{ r: 2 }} />
+                  {!coreOnly && (
+                    <>
+                      <Line type="monotone" dataKey="first4Cum" name="First 4" stroke="#34d399" strokeWidth={2.5} dot={{ r: 2.5 }} />
+                      <Line type="monotone" dataKey="quaddieCum" name="Quaddie" stroke="#c084fc" strokeWidth={2} dot={{ r: 2 }} />
+                    </>
+                  )}
                 </LineChart>
               </ResponsiveContainer>
             </div>
@@ -1274,7 +1373,9 @@ export function TabProfitability({
                 <Edit3 className="h-4 w-4 text-emerald-400" /> Settled Bets Ledger &amp; Manual Actual-Dividend Overrides
               </h3>
               <p className="text-xs text-slate-400">
-                Click any row to inspect full combos/returns and override actual bookmaker odds or exotic dividends for all 9 bet types.
+                {coreOnly
+                  ? 'Showing Core Profitable scope (VIC, NSW, SA · Win, Overlays, Exacta, Trifecta). Click any row to inspect combos or override dividends.'
+                  : 'Click any row to inspect full combos/returns and override actual bookmaker odds or exotic dividends for all 9 bet types.'}
               </p>
             </div>
             {Object.keys(overrides).length > 0 && (
@@ -1291,7 +1392,7 @@ export function TabProfitability({
           {/* Bet Type Filter Pills + Won Only Toggle */}
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
             <div className="flex flex-wrap items-center gap-1.5">
-              {LEDGER_BET_FILTERS.map((bf) => (
+              {visibleLedgerFilters.map((bf) => (
                 <button
                   key={bf.key}
                   type="button"

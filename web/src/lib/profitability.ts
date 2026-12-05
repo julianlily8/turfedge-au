@@ -123,6 +123,7 @@ export const V1_1_START_DATE = '2026-12-06';
 export const ALL_AU_STATES = ['NSW', 'VIC', 'QLD', 'SA', 'WA', 'TAS', 'ACT', 'NT'] as const;
 export const CORE_PROFITABLE_STATES: string[] = ['VIC', 'NSW', 'SA'];
 export const CORE_PROFITABLE_CATEGORIES: string[] = ['win_all', 'win_overlay', 'exacta', 'trifecta'];
+export const CORE_UNIQUE_ROLLUP_CATEGORIES: string[] = ['win_all', 'exacta', 'trifecta'];
 
 export interface ProfitabilityFilters {
   states: string[];       // [] = All States; non-empty = subset of ALL_AU_STATES
@@ -725,10 +726,13 @@ function effectiveReturn(
 export function computeProfitability(
   settlements: SettlementDoc[],
   overrides: OddsOverrideMap,
-  selectedCombinedKeys: string[] = ['win_all']
+  selectedCombinedKeys: string[] = ['win_all'],
+  allowedCategoryKeys?: string[]
 ): {
   categories: BetCategoryMetrics[];
   overall: BetCategoryMetrics;
+  effectiveRollupCount: number;
+  dedupedOverlay: boolean;
   topVehicle: BetCategoryMetrics | null;
   settledRaceCount: number;
   cumulative: CumulativePoint[];
@@ -933,9 +937,16 @@ export function computeProfitability(
   };
 
   const categories = Object.entries(buckets).map(([k, b]) => toMetrics(k, b));
+  const allowedSet = allowedCategoryKeys && allowedCategoryKeys.length > 0 ? new Set(allowedCategoryKeys) : null;
 
-  // Combined rollup respects user-selected bet category checkboxes (defaults to ['win_all'])
-  const selectedSet = new Set(selectedCombinedKeys);
+  // Combined rollup respects user-selected bet category checkboxes (within allowed scope) and NEVER
+  // double-counts Win (Value Overlays Only) when Win (All) is also selected (since Overlays is a strict subset).
+  const scopedSelected = selectedCombinedKeys.filter((k) => !allowedSet || allowedSet.has(k));
+  const hasWinAllSelected = scopedSelected.includes('win_all');
+  const dedupedOverlay = hasWinAllSelected && scopedSelected.includes('win_overlay');
+  const effectiveSelectedKeys = scopedSelected.filter((k) => !(hasWinAllSelected && k === 'win_overlay'));
+  const selectedSet = new Set(effectiveSelectedKeys);
+
   const overallTotals = categories
     .filter((c) => selectedSet.has(c.key))
     .reduce(
@@ -1009,7 +1020,7 @@ export function computeProfitability(
   }).sort((a, b) => Number(b.hasLiveData) - Number(a.hasLiveData) || b.populatedPct - a.populatedPct || b.edgeDelta - a.edgeDelta);
 
   const settledRaceCount = settlements.filter((s) => s.kind === 'race').length;
-  const activeCategories = categories.filter((c) => c.bets > 0);
+  const activeCategories = categories.filter((c) => c.bets > 0 && (!allowedSet || allowedSet.has(c.key)));
   const topVehicle =
     activeCategories.length > 0
       ? [...activeCategories].sort(
@@ -1017,7 +1028,17 @@ export function computeProfitability(
         )[0]
       : null;
 
-  return { categories, overall, topVehicle, settledRaceCount, cumulative, factorDiagnostics, totalWinCount };
+  return {
+    categories,
+    overall,
+    effectiveRollupCount: effectiveSelectedKeys.length,
+    dedupedOverlay,
+    topVehicle,
+    settledRaceCount,
+    cumulative,
+    factorDiagnostics,
+    totalWinCount,
+  };
 }
 
 export function computeStateCoverageBreakdown(
