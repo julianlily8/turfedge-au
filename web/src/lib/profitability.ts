@@ -117,13 +117,70 @@ export function computeCoverageAudit(
 }
 
 export type RollingWindow = 'all' | '50' | '25';
+export type ModelVersionView = 'all' | 'v1.0' | 'v1.1';
+
+export const V1_1_START_DATE = '2026-12-06';
+export const ALL_AU_STATES = ['NSW', 'VIC', 'QLD', 'SA', 'WA', 'TAS', 'ACT', 'NT'] as const;
+export const CORE_PROFITABLE_STATES: string[] = ['VIC', 'NSW', 'SA'];
+export const CORE_PROFITABLE_CATEGORIES: string[] = ['win_all', 'win_overlay', 'exacta', 'trifecta'];
 
 export interface ProfitabilityFilters {
-  state: string;          // 'All' | 'NSW' | 'VIC' | 'QLD' | 'SA' | 'WA' | 'TAS'
+  states: string[];       // [] = All States; non-empty = subset of ALL_AU_STATES
   trackCondition: string; // 'All' | 'Firm' | 'Good' | 'Soft' | 'Heavy'
   distanceBand: string;   // 'All' | 'Sprint' | 'Middle' | 'Staying'
   flucDirection: string;  // 'All' | 'Firmer' | 'Steady' | 'Drifter'
   tier: string;           // 'All' | 'Metro' | 'Provincial' | 'Country Feature'
+}
+
+export function getSettlementModelVersion(s: SettlementDoc): 'v1.0' | 'v1.1' {
+  if (s.model_version === 'v1.1') return 'v1.1';
+  if (s.model_version === 'v1.0') return 'v1.0';
+  return s.date && s.date >= V1_1_START_DATE ? 'v1.1' : 'v1.0';
+}
+
+export function applyModelVersionView(
+  settlements: SettlementDoc[],
+  view: ModelVersionView
+): SettlementDoc[] {
+  if (view === 'all') return settlements;
+  if (view === 'v1.1') {
+    return settlements.filter((s) => getSettlementModelVersion(s) === 'v1.1');
+  }
+  // 'v1.0' Uncalibrated: keep historical 2026-11-25 -> 2026-12-05 records + project 2026-12-06+ via shadow_v1_0
+  const out: SettlementDoc[] = [];
+  for (const s of settlements) {
+    if (getSettlementModelVersion(s) === 'v1.0') {
+      out.push(s);
+      continue;
+    }
+    const sh = s.shadow_v1_0;
+    if (!sh) continue;
+    if (s.kind === 'quaddie') {
+      if (!sh.quaddie) continue;
+      out.push({
+        ...s,
+        model_version: 'v1.0',
+        quaddie: sh.quaddie,
+      });
+    } else {
+      out.push({
+        ...s,
+        model_version: 'v1.0',
+        fluc_direction: sh.fluc_direction || s.fluc_direction,
+        win_all: sh.win_all ?? null,
+        win_overlay: sh.win_overlay ?? null,
+        win_skipped_reason: sh.win_skipped_reason ?? null,
+        top_runner_won: sh.top_runner_won ?? null,
+        srm: sh.srm || [],
+        exacta: sh.exacta ?? null,
+        trifecta: sh.trifecta ?? null,
+        first4: sh.first4 ?? null,
+        top_runner_factor_scores: sh.top_runner_factor_scores || s.top_runner_factor_scores,
+        top_runner_factor_populated: sh.top_runner_factor_populated || s.top_runner_factor_populated,
+      });
+    }
+  }
+  return out;
 }
 
 export interface StateBetMetric {
@@ -336,9 +393,14 @@ export function getLedgerBetDetails(
           ? '1st'
           : formatOrdinal(s.win_all.finish_position, isVoid, s.win_all.scratched)
       })`,
-      subText: s.win_all.betfair_bsp
-        ? `Rated $${s.win_all.rated_price?.toFixed(2) ?? '—'} · SP $${s.win_all.settled_odds.toFixed(2)} · BSP $${s.win_all.betfair_bsp.toFixed(2)}`
-        : `Rated $${s.win_all.rated_price?.toFixed(2) ?? '—'} · SP $${s.win_all.settled_odds.toFixed(2)}`,
+      subText: [
+        `Rated $${s.win_all.rated_price?.toFixed(2) ?? '—'}`,
+        `SP $${s.win_all.settled_odds.toFixed(2)}`,
+        s.win_all.top_fluc ? `Top Fluc $${s.win_all.top_fluc.toFixed(2)}` : null,
+        s.win_all.betfair_bsp ? `BSP $${s.win_all.betfair_bsp.toFixed(2)}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
     });
   }
 
@@ -367,7 +429,13 @@ export function getLedgerBetDetails(
       overrideKey: oKey,
       hasOverride: ov !== undefined,
       comboText: `#${s.win_overlay.runner_number} ${s.win_overlay.runner_name} (Value Overlay)`,
-      subText: `Live $${s.win_overlay.live_price?.toFixed(2) ?? '—'} > Rated $${s.win_overlay.rated_price?.toFixed(2) ?? '—'}`,
+      subText: [
+        `Live $${s.win_overlay.live_price?.toFixed(2) ?? '—'} > Rated $${s.win_overlay.rated_price?.toFixed(2) ?? '—'}`,
+        `SP $${s.win_overlay.settled_odds.toFixed(2)}`,
+        s.win_overlay.top_fluc ? `Top Fluc $${s.win_overlay.top_fluc.toFixed(2)}` : null,
+      ]
+        .filter(Boolean)
+        .join(' · '),
     });
   }
 
@@ -533,8 +601,18 @@ const FALLBACK_VENUE_STATE: Record<string, string> = {
   mudgee: 'NSW',
   rockhampton: 'QLD',
   townsville: 'QLD',
+  toowoomba: 'QLD',
   kalgoorlie: 'WA',
+  bunbury: 'WA',
+  pinjarra: 'WA',
   devonport: 'TAS',
+  canberra: 'ACT',
+  darwin: 'NT',
+  'fannie bay': 'NT',
+  'alice springs': 'NT',
+  'murray bridge': 'SA',
+  gawler: 'SA',
+  strathalbyn: 'SA',
 };
 
 export function buildStateLookup(
@@ -586,10 +664,11 @@ export function filterSettlements(
   stateLookup?: Map<string, string>
 ): SettlementDoc[] {
   const lookup = stateLookup || new Map<string, string>();
+  const stateSet = filters.states && filters.states.length > 0 ? new Set(filters.states) : null;
   return settlements.filter((s) => {
-    if (filters.state && filters.state !== 'All') {
+    if (stateSet) {
       const st = resolveSettlementState(s, lookup);
-      if (st !== filters.state) return false;
+      if (!stateSet.has(st)) return false;
     }
     if (filters.tier !== 'All' && s.tier !== filters.tier) return false;
     if (filters.trackCondition !== 'All' && s.track_condition_band !== filters.trackCondition) return false;
@@ -1117,4 +1196,168 @@ export function computeStateCoverageBreakdown(
       quaddie: finishBucket(acc.quaddie),
     }))
     .sort((a, b) => b.raceCount - a.raceCount || a.state.localeCompare(b.state));
+}
+
+export interface TopFlucOverlayBenchmark {
+  bets: number;
+  wins: number;
+  staked: number;
+  fixedSpReturn: number;
+  fixedSpNet: number;
+  fixedSpPotPct: number;
+  avgWinFixedSp: number;
+  topFlucReturn: number;
+  topFlucNet: number;
+  topFlucPotPct: number;
+  avgWinTopFluc: number;
+  netDelta: number;
+  potDeltaPct: number;
+  upgradedWinCount: number;
+}
+
+export function computeTopFlucOverlayBenchmark(
+  settlements: SettlementDoc[],
+  auditRaces: RaceDoc[] = [],
+  overrides: OddsOverrideMap = {}
+): TopFlucOverlayBenchmark {
+  const raceById = new Map<string, RaceDoc>();
+  auditRaces.forEach((r) => {
+    if (r.race_id) raceById.set(r.race_id, r);
+  });
+
+  let bets = 0;
+  let wins = 0;
+  let staked = 0;
+  let fixedSpReturn = 0;
+  let topFlucReturn = 0;
+  let winFixedSum = 0;
+  let winTopFlucSum = 0;
+  let upgradedWinCount = 0;
+
+  for (const s of settlements) {
+    if (s.kind !== 'race' || !s.win_overlay || s.win_overlay.skipped) continue;
+    const wo = s.win_overlay;
+    const isVoid = Boolean(
+      wo.void ||
+        wo.scratched ||
+        wo.stake <= 0 ||
+        wo.finish_position === null ||
+        wo.finish_position === undefined
+    );
+    if (isVoid) continue;
+
+    // Resolve strictly pre-jump Top Fluc (prefer stored settlement.top_fluc, fallback to stored pre-jump race runner flucs)
+    let topFluc: number | null = wo.top_fluc && wo.top_fluc > 1 ? wo.top_fluc : null;
+    if (!topFluc && s.race_id) {
+      const rDoc = raceById.get(s.race_id);
+      const runner = rDoc?.scored_runners?.find((r) => r.runner_number === wo.runner_number);
+      if (runner) {
+        const cands: number[] = [];
+        if (runner.top_fluc && runner.top_fluc > 1) cands.push(runner.top_fluc);
+        if (runner.opening_win && runner.opening_win > 1) cands.push(runner.opening_win);
+        if (runner.live_win && runner.live_win > 1) cands.push(runner.live_win);
+        (runner.flucs || []).forEach((f) => {
+          if (typeof f === 'number' && f > 1) cands.push(f);
+        });
+        if (cands.length > 0) {
+          topFluc = Math.round(Math.max(...cands) * 100) / 100;
+        }
+      }
+    }
+    if (!topFluc && wo.live_price && wo.live_price > 1) {
+      topFluc = Math.round(wo.live_price * 100) / 100;
+    }
+    if (!topFluc || topFluc <= 1) continue;
+
+    const ov = overrides[overrideKey(s.settlement_id, 'win_all')];
+    const spRet = effectiveReturn(wo.won, wo.stake, wo.return, ov);
+    const tfRet = wo.won ? Math.round(wo.stake * topFluc * 100) / 100 : 0;
+    const effSpOdds = ov && ov > 0 ? ov : wo.settled_odds;
+
+    bets += 1;
+    staked += wo.stake;
+    fixedSpReturn += spRet;
+    topFlucReturn += tfRet;
+    if (wo.won) {
+      wins += 1;
+      winFixedSum += effSpOdds > 0 ? effSpOdds : 0;
+      winTopFlucSum += topFluc;
+      if (topFluc > effSpOdds + 0.005) upgradedWinCount += 1;
+    }
+  }
+
+  const fixedSpNet = Math.round((fixedSpReturn - staked) * 100) / 100;
+  const topFlucNet = Math.round((topFlucReturn - staked) * 100) / 100;
+  const fixedSpPotPct = staked > 0 ? Math.round((fixedSpNet / staked) * 1000) / 10 : 0;
+  const topFlucPotPct = staked > 0 ? Math.round((topFlucNet / staked) * 1000) / 10 : 0;
+  const netDelta = Math.round((topFlucNet - fixedSpNet) * 100) / 100;
+  const potDeltaPct = Math.round((topFlucPotPct - fixedSpPotPct) * 10) / 10;
+
+  return {
+    bets,
+    wins,
+    staked: Math.round(staked * 100) / 100,
+    fixedSpReturn: Math.round(fixedSpReturn * 100) / 100,
+    fixedSpNet,
+    fixedSpPotPct,
+    avgWinFixedSp: wins > 0 ? Math.round((winFixedSum / wins) * 100) / 100 : 0,
+    topFlucReturn: Math.round(topFlucReturn * 100) / 100,
+    topFlucNet,
+    topFlucPotPct,
+    avgWinTopFluc: wins > 0 ? Math.round((winTopFlucSum / wins) * 100) / 100 : 0,
+    netDelta,
+    potDeltaPct,
+    upgradedWinCount,
+  };
+}
+
+export interface HeadToHeadComparison {
+  racesCount: number;
+  rankChangedCount: number;
+  v11WinPotPct: number;
+  v10WinPotPct: number;
+  v11WinNet: number;
+  v10WinNet: number;
+  v11ExactaPotPct: number;
+  v10ExactaPotPct: number;
+}
+
+export function computeHeadToHeadComparison(
+  settlements: SettlementDoc[],
+  overrides: OddsOverrideMap = {}
+): HeadToHeadComparison {
+  const paired = settlements.filter(
+    (s) => s.kind === 'race' && getSettlementModelVersion(s) === 'v1.1' && Boolean(s.shadow_v1_0)
+  );
+  if (paired.length === 0) {
+    return {
+      racesCount: 0,
+      rankChangedCount: 0,
+      v11WinPotPct: 0,
+      v10WinPotPct: 0,
+      v11WinNet: 0,
+      v10WinNet: 0,
+      v11ExactaPotPct: 0,
+      v10ExactaPotPct: 0,
+    };
+  }
+  const v11Stats = computeProfitability(paired, overrides, ['win_all']);
+  const v10Projected = applyModelVersionView(paired, 'v1.0');
+  const v10Stats = computeProfitability(v10Projected, overrides, ['win_all']);
+
+  const v11Win = v11Stats.categories.find((c) => c.key === 'win_all');
+  const v10Win = v10Stats.categories.find((c) => c.key === 'win_all');
+  const v11Ex = v11Stats.categories.find((c) => c.key === 'exacta');
+  const v10Ex = v10Stats.categories.find((c) => c.key === 'exacta');
+
+  return {
+    racesCount: paired.length,
+    rankChangedCount: paired.filter((s) => Boolean(s.shadow_v1_0?.rank_changed)).length,
+    v11WinPotPct: v11Win?.potPct ?? 0,
+    v10WinPotPct: v10Win?.potPct ?? 0,
+    v11WinNet: v11Win?.netProfit ?? 0,
+    v10WinNet: v10Win?.netProfit ?? 0,
+    v11ExactaPotPct: v11Ex?.potPct ?? 0,
+    v10ExactaPotPct: v10Ex?.potPct ?? 0,
+  };
 }

@@ -10,7 +10,11 @@ from zoneinfo import ZoneInfo
 
 from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
 from pipeline.src.engine.pricing import build_meeting_quaddie, price_and_generate_bets
-from pipeline.src.engine.scorer_23pt import compute_meeting_bias, score_race_23pt
+from pipeline.src.engine.scorer_23pt import (
+    compute_meeting_bias,
+    resolve_model_version_for_date,
+    score_race_23pt,
+)
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.sources.ladbrokes import LadbrokesSource, normalize_track_condition_band
@@ -294,6 +298,7 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             stage = "final" if (force_all or m_to_jump is None or m_to_jump <= FINAL_LOCK_THRESHOLD_MINUTES) else "early"
             race_bias = race_bias_by_id.get(live_ev["race_id"], meeting_bias)
             update_doc = {
+                "model_version": resolve_model_version_for_date(date_str),
                 "status": live_ev["status"],
                 "track_condition": live_ev["track_condition"],
                 "track_condition_band": live_ev["track_condition_band"],

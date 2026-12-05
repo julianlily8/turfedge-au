@@ -22,21 +22,33 @@ import {
   Trophy,
   CheckCircle2,
   ShieldCheck,
+  GitBranch,
+  Sparkles,
+  Activity,
 } from 'lucide-react';
 import type { MeetingDoc, RaceDoc, SettlementDoc } from '../lib/types';
 import {
+  ALL_AU_STATES,
   COMBINED_CATEGORY_OPTIONS,
+  CORE_PROFITABLE_CATEGORIES,
+  CORE_PROFITABLE_STATES,
   MIN_SAMPLE_WINS_FOR_TUNING,
+  V1_1_START_DATE,
+  applyModelVersionView,
   applyRollingWindow,
   buildStateLookup,
   computeCoverageAudit,
+  computeHeadToHeadComparison,
   computeProfitability,
   computeStateCoverageBreakdown,
+  computeTopFlucOverlayBenchmark,
   filterSettlements,
   formatOrdinal,
   getLedgerBetDetails,
+  getSettlementModelVersion,
   loadOddsOverrides,
   saveOddsOverrides,
+  type ModelVersionView,
   type OddsOverrideMap,
   type ProfitabilityFilters,
   type RollingWindow,
@@ -64,14 +76,10 @@ const LEDGER_BET_FILTERS: { key: string; label: string }[] = [
   { key: 'quaddie', label: 'Quaddie' },
 ];
 
-const STATE_FILTER_OPTIONS = [
-  { value: 'All', label: 'All States' },
-  { value: 'NSW', label: 'NSW' },
-  { value: 'VIC', label: 'VIC' },
-  { value: 'QLD', label: 'QLD' },
-  { value: 'SA', label: 'SA' },
-  { value: 'WA', label: 'WA' },
-  { value: 'TAS', label: 'TAS' },
+const MODEL_VERSION_OPTIONS: { key: ModelVersionView; label: string; subLabel: string }[] = [
+  { key: 'all', label: 'All-Time (v1.0 + v1.1)', subLabel: 'Full combined ledger' },
+  { key: 'v1.0', label: 'v1.0 Uncalibrated', subLabel: '2026-11-25→12-05 + v1.0 shadow' },
+  { key: 'v1.1', label: 'v1.1 Boosted', subLabel: '2026-12-06+ (+20% #23 YouTube)' },
 ];
 
 const BREAKDOWN_SECTIONS: { title: string; keys: string[] }[] = [
@@ -116,8 +124,9 @@ export function TabProfitability({
   selectedDate,
   loading = false,
 }: Props) {
+  const [modelView, setModelView] = useState<ModelVersionView>('all');
   const [filters, setFilters] = useState<ProfitabilityFilters>({
-    state: 'All',
+    states: [],
     trackCondition: 'All',
     distanceBand: 'All',
     flucDirection: 'All',
@@ -131,6 +140,50 @@ export function TabProfitability({
   const [auditScope, setAuditScope] = useState<'overall' | 'selected'>('overall');
   const [rollingWindow, setRollingWindow] = useState<RollingWindow>('all');
   const [stateBetView, setStateBetView] = useState<StateBetView>('straight');
+
+  const isCoreProfitableActive = useMemo(() => {
+    const sMatch =
+      filters.states.length === CORE_PROFITABLE_STATES.length &&
+      CORE_PROFITABLE_STATES.every((st) => filters.states.includes(st));
+    const cMatch =
+      selectedCombinedKeys.length === CORE_PROFITABLE_CATEGORIES.length &&
+      CORE_PROFITABLE_CATEGORIES.every((k) => selectedCombinedKeys.includes(k));
+    return sMatch && cMatch;
+  }, [filters.states, selectedCombinedKeys]);
+
+  const toggleCoreProfitablePreset = () => {
+    if (isCoreProfitableActive) {
+      setFilters((prev) => ({ ...prev, states: [] }));
+      setSelectedCombinedKeys(['win_all']);
+    } else {
+      setFilters((prev) => ({ ...prev, states: [...CORE_PROFITABLE_STATES] }));
+      setSelectedCombinedKeys([...CORE_PROFITABLE_CATEGORIES]);
+    }
+  };
+
+  const toggleStatePill = (st: string) => {
+    setFilters((prev) => {
+      const exists = prev.states.includes(st);
+      const next = exists ? prev.states.filter((x) => x !== st) : [...prev.states, st];
+      return { ...prev, states: next };
+    });
+  };
+
+  const versionCounts = useMemo(() => {
+    let v10 = 0;
+    let v11 = 0;
+    settlements.forEach((s) => {
+      if (s.kind !== 'race') return;
+      if (getSettlementModelVersion(s) === 'v1.1') v11 += 1;
+      else v10 += 1;
+    });
+    return { v10, v11 };
+  }, [settlements]);
+
+  const versionScoped = useMemo(
+    () => applyModelVersionView(settlements, modelView),
+    [settlements, modelView]
+  );
 
   const overallAudit = useMemo(
     () => computeCoverageAudit(auditMeetings, auditRaces, settlements),
@@ -155,8 +208,8 @@ export function TabProfitability({
   );
 
   const filteredBase = useMemo(
-    () => filterSettlements(settlements, filters, stateLookup),
-    [settlements, filters, stateLookup]
+    () => filterSettlements(versionScoped, filters, stateLookup),
+    [versionScoped, filters, stateLookup]
   );
   const filtered = useMemo(
     () => applyRollingWindow(filteredBase, rollingWindow),
@@ -169,6 +222,14 @@ export function TabProfitability({
   const stateBreakdown = useMemo(
     () => computeStateCoverageBreakdown(filtered, auditMeetings, auditRaces, overrides),
     [filtered, auditMeetings, auditRaces, overrides]
+  );
+  const topFlucBenchmark = useMemo(
+    () => computeTopFlucOverlayBenchmark(filtered, auditRaces, overrides),
+    [filtered, auditRaces, overrides]
+  );
+  const headToHead = useMemo(
+    () => computeHeadToHeadComparison(settlements, overrides),
+    [settlements, overrides]
   );
   const avgStakePerRace =
     stats.settledRaceCount > 0 ? stats.overall.totalStaked / stats.settledRaceCount : 0;
@@ -229,6 +290,110 @@ export function TabProfitability({
 
   return (
     <div className="space-y-5">
+      {/* Model Version / View Switcher & Core Profitable Preset */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/85 p-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <div className="flex items-center gap-1.5 text-xs font-bold text-slate-100">
+              <GitBranch className="h-4 w-4 text-emerald-400" />
+              <span>Model Version View</span>
+            </div>
+            <div className="inline-flex flex-wrap rounded-xl border border-slate-800 bg-slate-950 p-1 text-xs">
+              {MODEL_VERSION_OPTIONS.map((opt) => {
+                const active = modelView === opt.key;
+                const countBadge =
+                  opt.key === 'all'
+                    ? versionCounts.v10 + versionCounts.v11
+                    : opt.key === 'v1.0'
+                    ? versionCounts.v10 + headToHead.racesCount
+                    : versionCounts.v11;
+                return (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setModelView(opt.key)}
+                    title={opt.subLabel}
+                    className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
+                      active
+                        ? 'bg-emerald-500 text-slate-950 shadow-sm'
+                        : 'text-slate-300 hover:bg-slate-900 hover:text-white'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    <span
+                      className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums ${
+                        active ? 'bg-slate-950/20 text-slate-950' : 'bg-slate-800 text-slate-400'
+                      }`}
+                    >
+                      {countBadge}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={toggleCoreProfitablePreset}
+              title="Filter KPIs & rollups to VIC, NSW, SA and Win (All) + Win (Overlays) + Exacta + Trifecta"
+              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                isCoreProfitableActive
+                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200 shadow-sm shadow-emerald-500/15'
+                  : 'border-amber-500/40 bg-amber-500/10 text-amber-200 hover:border-amber-400 hover:bg-amber-500/20'
+              }`}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>{isCoreProfitableActive ? 'Core Profitable Active ✓' : 'Core Profitable'}</span>
+            </button>
+            {isCoreProfitableActive && (
+              <button
+                type="button"
+                onClick={() => {
+                  setFilters((prev) => ({ ...prev, states: [] }));
+                  setSelectedCombinedKeys(['win_all']);
+                }}
+                className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300 hover:border-slate-600 hover:text-white"
+              >
+                <RotateCcw className="h-3 w-3" /> Reset View
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2.5 text-[11px] text-slate-400">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded bg-slate-950 px-2 py-0.5 text-slate-300 ring-1 ring-slate-800">
+              v1.1 Active from <strong className="text-emerald-300">{V1_1_START_DATE}</strong> (+20% rel. #23 YouTube Transcripts · 24 Keep re-normalized)
+            </span>
+            {headToHead.racesCount > 0 ? (
+              <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-emerald-200 ring-1 ring-emerald-500/30 tabular-nums">
+                Head-to-Head ({headToHead.racesCount} races · {headToHead.rankChangedCount} #1 rank change{headToHead.rankChangedCount === 1 ? '' : 's'}): Win POT%{' '}
+                <strong>
+                  v1.1 {headToHead.v11WinPotPct >= 0 ? '+' : ''}
+                  {headToHead.v11WinPotPct.toFixed(1)}%
+                </strong>{' '}
+                vs{' '}
+                <strong>
+                  v1.0 Shadow {headToHead.v10WinPotPct >= 0 ? '+' : ''}
+                  {headToHead.v10WinPotPct.toFixed(1)}%
+                </strong>
+              </span>
+            ) : (
+              <span className="text-slate-500">
+                Parallel v1.0 shadow tracking runs automatically at $0 API cost on every race from {V1_1_START_DATE} onward.
+              </span>
+            )}
+          </div>
+          {isCoreProfitableActive && (
+            <span className="font-semibold text-emerald-300">
+              VIC · NSW · SA &amp; Win (All) + Overlays + Exacta + Trifecta
+            </span>
+          )}
+        </div>
+      </div>
+
       {/* Coverage & Integrity Audit Strip */}
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-slate-800 bg-slate-900/80 px-4 py-3">
         <div className="flex flex-wrap items-center gap-3 text-xs">
@@ -334,21 +499,53 @@ export function TabProfitability({
           </div>
         </div>
 
-        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-5">
-          <div>
-            <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-400">
-              State / Jurisdiction
-            </label>
-            <select
-              value={filters.state}
-              onChange={(e) => setFilters({ ...filters, state: e.target.value })}
-              className="w-full rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-xs text-slate-100 focus:border-emerald-500 focus:outline-none"
+        {/* Individually Toggleable State / Jurisdiction Pills (All 8 AU States) */}
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="mr-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+              States ({filters.states.length === 0 ? 'All 8' : `${filters.states.length} selected`})
+            </span>
+            <button
+              type="button"
+              onClick={() => setFilters((prev) => ({ ...prev, states: [] }))}
+              className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                filters.states.length === 0
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'border border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+              }`}
             >
-              {STATE_FILTER_OPTIONS.map((o) => (
-                <option key={o.value} value={o.value}>{o.label}</option>
-              ))}
-            </select>
+              All States
+            </button>
+            {ALL_AU_STATES.map((st) => {
+              const active = filters.states.includes(st);
+              return (
+                <button
+                  key={st}
+                  type="button"
+                  onClick={() => toggleStatePill(st)}
+                  className={`rounded-md px-2 py-0.5 text-[11px] font-semibold transition ${
+                    active
+                      ? 'border border-emerald-400/70 bg-emerald-500/20 text-emerald-200'
+                      : 'border border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                  }`}
+                >
+                  {st}
+                </button>
+              );
+            })}
           </div>
+          {filters.states.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setFilters((prev) => ({ ...prev, states: [] }))}
+              className="text-[11px] text-slate-400 underline-offset-2 hover:text-slate-200 hover:underline"
+            >
+              Clear states
+            </button>
+          )}
+        </div>
+
+        <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
           <div>
             <label className="mb-1 block text-[11px] font-semibold uppercase text-slate-400">Track Condition</label>
             <select
@@ -538,6 +735,104 @@ export function TabProfitability({
             {(winAll?.strikeRatePct || 0).toFixed(1)}% ({winAll?.bets || 0} bets)
           </div>
         </div>
+      </div>
+
+      {/* Passive Top Fluc vs. Fixed SP Execution Benchmark (Win Value Overlays Only) */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/75 px-4 py-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Activity className="h-4 w-4 text-sky-400" />
+            <div>
+              <h3 className="text-xs font-bold text-white">
+                Top Fluc vs. Fixed SP — Win (Value Overlays) Execution Benchmark
+              </h3>
+              <p className="text-[11px] text-slate-400">
+                Passive informational comparison using strictly pre-jump Top Fluc · Does not alter picks, filters, or $10 flat staking.
+              </p>
+            </div>
+          </div>
+          <span className="rounded-full border border-sky-500/30 bg-sky-500/10 px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-sky-300">
+            Passive Benchmark
+          </span>
+        </div>
+
+        {topFlucBenchmark.bets === 0 ? (
+          <div className="mt-2.5 text-xs text-slate-500">
+            No settled Win (Value Overlay) bets in the current {modelView === 'v1.1' ? 'v1.1 Boosted' : 'filtered'} view yet.
+          </div>
+        ) : (
+          <div className="mt-3 grid gap-2.5 sm:grid-cols-3 tabular-nums">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Fixed SP / Best Tote (Live Ledger)
+              </div>
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                <span
+                  className={`text-base font-black ${
+                    topFlucBenchmark.fixedSpPotPct >= 0 ? 'text-emerald-400' : 'text-rose-400'
+                  }`}
+                >
+                  {topFlucBenchmark.fixedSpPotPct >= 0 ? '+' : ''}
+                  {topFlucBenchmark.fixedSpPotPct.toFixed(1)}% POT
+                </span>
+                <span className="text-xs font-semibold text-slate-200">
+                  {topFlucBenchmark.fixedSpNet >= 0 ? '+' : ''}${topFlucBenchmark.fixedSpNet.toFixed(2)}
+                </span>
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-400">
+                {topFlucBenchmark.wins}/{topFlucBenchmark.bets} won · Avg Win SP ${topFlucBenchmark.avgWinFixedSp.toFixed(2)}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-sky-500/30 bg-sky-950/20 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-300">
+                Pre-Jump Top Fluc (Passive Benchmark)
+              </div>
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                <span
+                  className={`text-base font-black ${
+                    topFlucBenchmark.topFlucPotPct >= 0 ? 'text-emerald-300' : 'text-rose-400'
+                  }`}
+                >
+                  {topFlucBenchmark.topFlucPotPct >= 0 ? '+' : ''}
+                  {topFlucBenchmark.topFlucPotPct.toFixed(1)}% POT
+                </span>
+                <span className="text-xs font-semibold text-slate-100">
+                  {topFlucBenchmark.topFlucNet >= 0 ? '+' : ''}${topFlucBenchmark.topFlucNet.toFixed(2)}
+                </span>
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-300">
+                Return ${topFlucBenchmark.topFlucReturn.toFixed(2)} · Avg Win Top Fluc ${topFlucBenchmark.avgWinTopFluc.toFixed(2)}
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                Execution Lift (Top Fluc − Fixed SP)
+              </div>
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                <span
+                  className={`text-base font-black ${
+                    topFlucBenchmark.potDeltaPct >= 0 ? 'text-emerald-400' : 'text-amber-300'
+                  }`}
+                >
+                  {topFlucBenchmark.potDeltaPct >= 0 ? '+' : ''}
+                  {topFlucBenchmark.potDeltaPct.toFixed(1)}pp
+                </span>
+                <span
+                  className={`text-xs font-bold ${
+                    topFlucBenchmark.netDelta >= 0 ? 'text-emerald-300' : 'text-amber-300'
+                  }`}
+                >
+                  {topFlucBenchmark.netDelta >= 0 ? '+' : ''}${topFlucBenchmark.netDelta.toFixed(2)}
+                </span>
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-400">
+                {topFlucBenchmark.upgradedWinCount}/{topFlucBenchmark.wins} winning overlays beat SP pre-jump
+              </div>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* Category Breakdown Table (Grouped by Vehicle Type + Dynamic Selected Rollup Footer) */}
@@ -1066,8 +1361,27 @@ export function TabProfitability({
                           <div className="font-semibold text-slate-100">
                             {s.meeting_name} {s.kind === 'quaddie' ? 'Quaddie' : `R${s.race_number}`}
                           </div>
-                          <div className="text-[11px] text-slate-400">
-                            {s.date} · {s.tier}
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-slate-400">
+                            <span>
+                              {s.date} · {s.tier}
+                            </span>
+                            <span
+                              className={`rounded px-1 py-0.2 text-[9px] font-bold uppercase ${
+                                getSettlementModelVersion(s) === 'v1.1'
+                                  ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
+                                  : 'bg-slate-800 text-slate-400'
+                              }`}
+                            >
+                              {getSettlementModelVersion(s)}
+                            </span>
+                            {modelView !== 'v1.0' && s.shadow_v1_0?.rank_changed && (
+                              <span
+                                title={`Shadow v1.0 #1 pick was #${s.shadow_v1_0.top_runner_number} ${s.shadow_v1_0.top_runner_name || ''}`}
+                                className="rounded bg-sky-500/15 px-1 py-0.2 text-[9px] font-semibold text-sky-300 ring-1 ring-sky-500/30"
+                              >
+                                ≠ v1.0 (#{s.shadow_v1_0.top_runner_number})
+                              </span>
+                            )}
                           </div>
                         </td>
                         <td className="px-3 py-2.5 text-[11px] text-slate-300">

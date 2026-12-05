@@ -8,7 +8,12 @@ from typing import Any, Dict, List
 
 from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
 from pipeline.src.engine.pricing import build_meeting_quaddie, price_and_generate_bets
-from pipeline.src.engine.scorer_23pt import attach_enrichment_to_runners, compute_meeting_bias, score_race_23pt
+from pipeline.src.engine.scorer_23pt import (
+    attach_enrichment_to_runners,
+    compute_meeting_bias,
+    resolve_model_version_for_date,
+    score_race_23pt,
+)
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.jobs.post_race_settle import run_settlement_for_date
@@ -344,6 +349,7 @@ def run_blind_two_phase_rebuild(
             race_doc = {
                 "race_id": race_id,
                 "date": date_str,
+                "model_version": resolve_model_version_for_date(date_str),
                 "meeting_id": meeting["meeting_id"],
                 "meeting_slug": slug,
                 "meeting_name": meeting["display_name"],
@@ -429,6 +435,7 @@ def run_blind_two_phase_rebuild(
             "meeting_id": meeting["meeting_id"],
             "meeting_slug": slug,
             "date": date_str,
+            "model_version": resolve_model_version_for_date(date_str),
             "name": meeting["name"],
             "display_name": meeting["display_name"],
             "state": meeting["state"],

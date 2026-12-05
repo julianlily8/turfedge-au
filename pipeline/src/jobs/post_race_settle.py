@@ -8,7 +8,11 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-from pipeline.src.engine.scorer_23pt import apply_progressive_meeting_bias, compute_meeting_bias
+from pipeline.src.engine.scorer_23pt import (
+    apply_progressive_meeting_bias,
+    compute_meeting_bias,
+    extract_pre_jump_top_fluc,
+)
 from pipeline.src.engine.settlement import settle_meeting_quaddie, settle_race
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
@@ -163,6 +167,7 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
             if r.get("is_scratched")
         }
 
+        post_race_runners_by_num: Dict[int, Dict[str, Any]] = {}
         if needs_fetch:
             try:
                 ev = ladbrokes.fetch_race_event(race["race_id"])
@@ -170,8 +175,11 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
                 dividends = ev.get("dividends") or {}
                 status = ev.get("status") or status
                 for lr in ev.get("runners") or []:
+                    lr_num = int(lr.get("runner_number") or 0)
+                    if lr_num > 0:
+                        post_race_runners_by_num[lr_num] = lr
                     if lr.get("is_scratched"):
-                        scratched_numbers.add(int(lr.get("runner_number") or 0))
+                        scratched_numbers.add(lr_num)
             except Exception as exc:
                 logger.error("Failed fetching post-race results for %s: %s", race["race_id"], exc)
                 by_meeting[slug].append(race)
@@ -181,12 +189,23 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
             by_meeting[slug].append(race)
             continue
 
+        # Record strictly pre-jump Top Fluc (excludes post-jump SP) for passive execution benchmarking
+        top_fluc_by_runner: Dict[int, float] = {}
+        for sr in race.get("scored_runners") or []:
+            rn_i = int(sr.get("runner_number") or 0)
+            if rn_i <= 0:
+                continue
+            tf_val = extract_pre_jump_top_fluc(sr, post_race_runners_by_num.get(rn_i))
+            if tf_val is not None:
+                top_fluc_by_runner[rn_i] = tf_val
+
         settlement_doc = settle_race(
             race,
             results=results,
             dividends=dividends,
             bsp_lookup=bsp_lookup,
             scratched_numbers=scratched_numbers,
+            top_fluc_by_runner=top_fluc_by_runner,
         )
         now_iso = datetime.now(timezone.utc).isoformat()
         settlement_doc["settled_at"] = race.get("settled_at") or now_iso
@@ -297,10 +316,83 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
     )
 
 
+def _log_coverage_audit(store: FirestoreStore) -> None:
+    """Log compact global coverage audit (Tracked Races Settled, Quaddies Settled, Missing count)."""
+    races = store.list_collection("races")
+    meetings = store.list_collection("meetings")
+    settlements = store.list_collection("settlements")
+    settled_race_ids = {s.get("race_id") for s in settlements if s.get("kind") == "race" and s.get("race_id")}
+    settled_q_keys = {f"{s.get('date')}_{s.get('meeting_slug')}" for s in settlements if s.get("kind") == "quaddie"}
+
+    tracked_finished = 0
+    tracked_settled = 0
+    missing_races: List[str] = []
+    race_by_id: Dict[str, Dict[str, Any]] = {}
+    for r in races:
+        rid = r.get("race_id")
+        if rid:
+            race_by_id[rid] = r
+        st = (r.get("status") or "").lower()
+        if st == "abandoned":
+            continue
+        is_tracked = bool(r.get("pre_jump_analyzed") or r.get("baseline_analyzed"))
+        finished = bool(r.get("settled") or st in ("final", "settled", "closed", "paying") or (r.get("results") or []))
+        if is_tracked and finished:
+            tracked_finished += 1
+            if rid in settled_race_ids:
+                tracked_settled += 1
+            else:
+                missing_races.append(f"{r.get('meeting_name')} R{r.get('race_number')} ({r.get('date')})")
+
+    q_eligible = 0
+    q_settled = 0
+    missing_q: List[str] = []
+    for m in meetings:
+        m_key = f"{m.get('date')}_{m.get('meeting_slug')}"
+        has_q = m_key in settled_q_keys
+        legs = (m.get("quaddie_ticket") or {}).get("legs") or []
+        all_4 = len(legs) == 4 and all(
+            bool(
+                (race_by_id.get(leg.get("race_id")) or {}).get("pre_jump_analyzed")
+                or (race_by_id.get(leg.get("race_id")) or {}).get("baseline_analyzed")
+            )
+            and bool(
+                (race_by_id.get(leg.get("race_id")) or {}).get("settled")
+                or ((race_by_id.get(leg.get("race_id")) or {}).get("status") or "").lower()
+                in ("final", "settled", "closed", "paying")
+                or ((race_by_id.get(leg.get("race_id")) or {}).get("results") or [])
+            )
+            for leg in legs
+        )
+        if all_4 or has_q:
+            q_eligible += 1
+            if has_q:
+                q_settled += 1
+            else:
+                missing_q.append(f"{m.get('display_name') or m.get('name')} ({m.get('date')})")
+
+    logger.info(
+        "SETTLE_AUDIT_SUMMARY | Tracked Races Settled: %d/%d | Quaddies Settled: %d/%d | Missing: %d (races=%s, quaddies=%s)",
+        tracked_settled,
+        tracked_finished,
+        q_settled,
+        q_eligible,
+        len(missing_races) + len(missing_q),
+        missing_races,
+        missing_q,
+    )
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Post-race settlement & Betfair BSP reconciliation")
     parser.add_argument("--date", default=os.environ.get("TARGET_DATE", "").strip(), help="YYYY-MM-DD")
     parser.add_argument("--dry-run", action="store_true", help="Use local JSON store")
+    parser.add_argument(
+        "--audit",
+        action="store_true",
+        default=os.environ.get("PRINT_AUDIT", "").lower() == "true",
+        help="Print global Firestore coverage audit summary after settlement",
+    )
     args = parser.parse_args()
 
     store = FirestoreStore(dry_run=args.dry_run)
@@ -316,6 +408,9 @@ def main() -> None:
 
     for d in dates:
         run_settlement_for_date(d, store=store, http=http)
+
+    if args.audit:
+        _log_coverage_audit(store)
 
 
 if __name__ == "__main__":

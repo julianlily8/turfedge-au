@@ -48,6 +48,8 @@ export interface ScoredRunner {
   opening_win: number;
   live_win: number;
   live_place?: number;
+  top_fluc?: number | null;
+  flucs?: number[];
   rated_price: number;
   is_value_overlay: boolean;
   edge_pct: number;
@@ -72,6 +74,7 @@ export interface WinSelection {
   rated_price: number;
   opening_price: number;
   live_price: number;
+  top_fluc?: number | null;
   is_value_overlay: boolean;
   edge_pct: number;
   market_fluc: MarketFluc;
@@ -179,6 +182,7 @@ export interface MeetingDoc {
   meeting_id?: string;
   meeting_slug: string;
   date: string;
+  model_version?: string;
   name: string;
   display_name: string;
   state: string;
@@ -204,6 +208,7 @@ export interface RaceResultEntry {
 export interface RaceDoc {
   race_id: string;
   date: string;
+  model_version?: string;
   meeting_slug: string;
   meeting_name: string;
   state: string;
@@ -254,6 +259,9 @@ export interface SettledWinBet {
   settled_odds: number;
   tote_sp?: number | null;
   betfair_bsp?: number | null;
+  top_fluc?: number | null;
+  top_fluc_return?: number | null;
+  top_fluc_profit?: number | null;
   actual_odds_override?: number | null;
   return: number;
   profit: number;
@@ -305,9 +313,29 @@ export interface SettledExoticBet {
   profit: number;
 }
 
+export interface ShadowV1Settlement {
+  model_version?: string;
+  top_runner_number?: number | null;
+  top_runner_name?: string | null;
+  rank_changed?: boolean;
+  fluc_direction?: string;
+  win_all?: SettledWinBet | null;
+  win_overlay?: SettledWinBet | null;
+  win_skipped_reason?: string | null;
+  top_runner_won?: boolean | null;
+  srm?: SettledSrmBet[];
+  exacta?: SettledExoticBet | null;
+  trifecta?: SettledExoticBet | null;
+  first4?: SettledExoticBet | null;
+  quaddie?: SettledExoticBet | null;
+  top_runner_factor_scores?: Record<string, number>;
+  top_runner_factor_populated?: Record<string, boolean>;
+}
+
 export interface SettlementDoc {
   settlement_id: string;
   kind: 'race' | 'quaddie';
+  model_version?: string;
   race_id?: string;
   date: string;
   meeting_slug: string;
@@ -330,6 +358,7 @@ export interface SettlementDoc {
   trifecta?: SettledExoticBet | null;
   first4?: SettledExoticBet | null;
   quaddie?: SettledExoticBet | null;
+  shadow_v1_0?: ShadowV1Settlement | null;
   top_runner_factor_scores?: Record<string, number>;
   top_runner_factor_populated?: Record<string, boolean>;
   bsp_reconciled?: boolean;

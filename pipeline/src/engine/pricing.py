@@ -5,7 +5,7 @@ import math
 import statistics
 from typing import Any, Dict, List, Optional
 
-from pipeline.src.engine.scorer_23pt import load_factor_weights
+from pipeline.src.engine.scorer_23pt import extract_pre_jump_top_fluc, load_factor_weights
 
 SRM_CORRELATION_HAIRCUT = 0.75
 SRM_HAIRCUT_BY_LEGS = {
@@ -275,6 +275,7 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
         "rated_price": top1["rated_price"],
         "opening_price": top1["opening_win"],
         "live_price": top1["live_win"],
+        "top_fluc": top1.get("top_fluc") or extract_pre_jump_top_fluc(top1),
         "is_value_overlay": top1["is_value_overlay"],
         "edge_pct": top1["edge_pct"],
         "market_fluc": top1["market_fluc"],

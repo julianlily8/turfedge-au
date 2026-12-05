@@ -11,6 +11,8 @@ from pipeline.src.sources.betfair_bsp import normalize_horse_name
 from pipeline.src.sources.ladbrokes import _parse_run_iso_date, filter_runs_before_date
 
 WEIGHTS_PATH = Path(__file__).resolve().parents[2] / "config" / "factor_weights.json"
+WEIGHTS_V1_PATH = Path(__file__).resolve().parents[2] / "config" / "factor_weights_v1.json"
+V1_1_START_DATE = "2026-12-06"
 NEUTRAL_SCORE = 5.0
 NO_DATA_LABEL = "No data available"
 
@@ -58,6 +60,102 @@ ELITE_TRAINERS = {
 
 def load_factor_weights() -> Dict[str, Any]:
     return json.loads(WEIGHTS_PATH.read_text(encoding="utf-8"))
+
+
+def load_factor_weights_v1() -> Dict[str, Any]:
+    if WEIGHTS_V1_PATH.exists():
+        return json.loads(WEIGHTS_V1_PATH.read_text(encoding="utf-8"))
+    return load_factor_weights()
+
+
+def get_active_model_version() -> str:
+    cfg = load_factor_weights()
+    return str(cfg.get("model_version") or "v1.1")
+
+
+def resolve_model_version_for_date(date_str: Optional[str]) -> str:
+    """Return 'v1.1' for races on/after 2026-12-06 and 'v1.0' for historical uncalibrated dates."""
+    d = (date_str or "").strip()[:10]
+    if d and d < V1_1_START_DATE:
+        return "v1.0"
+    return get_active_model_version()
+
+
+def extract_pre_jump_top_fluc(
+    scored_runner: Optional[Dict[str, Any]] = None,
+    post_race_runner: Optional[Dict[str, Any]] = None,
+) -> Optional[float]:
+    """
+    Compute strictly pre-jump Top Fluc (highest valid bookmaker win price > 1.0 offered before jump).
+    When inspecting post-race Ladbrokes `flucs`, strictly excludes the final SP element (`flucs[-1]`)
+    whenever >= 2 fluctuations exist so no post-jump price can ever leak in.
+    """
+    candidates: List[float] = []
+    if isinstance(scored_runner, dict):
+        for k in ("top_fluc", "opening_win", "live_win"):
+            try:
+                v = float(scored_runner.get(k) or 0.0)
+                if v > 1.0:
+                    candidates.append(v)
+            except (TypeError, ValueError):
+                pass
+        for x in (scored_runner.get("flucs") or []):
+            try:
+                fx = float(x)
+                if fx > 1.0:
+                    candidates.append(fx)
+            except (TypeError, ValueError):
+                pass
+    if isinstance(post_race_runner, dict):
+        raw_flucs: List[float] = []
+        for x in (post_race_runner.get("flucs") or []):
+            try:
+                fx = float(x)
+                if fx > 1.0:
+                    raw_flucs.append(fx)
+            except (TypeError, ValueError):
+                pass
+        pre_jump_flucs = raw_flucs[:-1] if len(raw_flucs) >= 2 else raw_flucs
+        candidates.extend(pre_jump_flucs)
+    return round(max(candidates), 2) if candidates else None
+
+
+def rescore_runners_with_weights(
+    scored_runners: List[Dict[str, Any]],
+    weights_cfg: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """
+    Re-weight already-scored runners purely from their stored 25-point factor scores (`audit_23pt`)
+    under an alternative weight table (e.g., archived `v1.0` shadow tracking at $0 extra API cost).
+    Does NOT mutate input runner dicts.
+    """
+    if not scored_runners:
+        return []
+    factors_meta = weights_cfg.get("factors") or []
+    weight_map = {str(f["key"]): float(f["weight"]) for f in factors_meta if f.get("key")}
+    total_weight = sum(weight_map.values()) or 100.0
+
+    rescored: List[Dict[str, Any]] = []
+    for r in scored_runners:
+        if not isinstance(r, dict):
+            continue
+        clone = json.loads(json.dumps(r))
+        audit_list = clone.get("audit_23pt") or []
+        if audit_list:
+            composite = 0.0
+            for item in audit_list:
+                key = str(item.get("key") or "")
+                w = float(weight_map.get(key, item.get("weight", 0.0)))
+                sc = float(item.get("score", NEUTRAL_SCORE))
+                wp = round((sc / 10.0) * w, 3)
+                item["weight"] = w
+                item["weighted_points"] = wp
+                composite += wp
+            clone["composite_score"] = round((composite / total_weight) * 100.0, 2)
+        rescored.append(clone)
+
+    rescored.sort(key=lambda x: float(x.get("composite_score") or 0.0), reverse=True)
+    return rescored
 
 
 def clamp(val: float, lo: float = 0.5, hi: float = 10.0) -> float:
@@ -1902,6 +2000,7 @@ def score_race_23pt(
         enriched = dict(r)
         enriched["last_twenty_starts"] = last_twenty
         enriched["market_fluc"] = fluc
+        enriched["top_fluc"] = extract_pre_jump_top_fluc(enriched)
         enriched["audit_23pt"] = audit_list
         enriched["composite_score"] = composite_100
         # Drop heavyweight raw arrays before persisting to Firestore (keeps docs lean on Spark tier!)

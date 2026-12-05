@@ -7,8 +7,16 @@ from pipeline.src.engine.pricing import (
     MIN_SRM_TOP4_FIELD_SIZE,
     MIN_WIN_ODDS,
     UNIT_STAKE,
+    build_meeting_quaddie,
     get_srm_haircut,
     get_srm_min_odds,
+    price_and_generate_bets,
+)
+from pipeline.src.engine.scorer_23pt import (
+    extract_pre_jump_top_fluc,
+    load_factor_weights_v1,
+    rescore_runners_with_weights,
+    resolve_model_version_for_date,
 )
 from pipeline.src.sources.betfair_bsp import normalize_horse_name
 
@@ -38,20 +46,30 @@ def settle_race(
     dividends: Dict[str, Any],
     bsp_lookup: Optional[Dict[str, Dict[str, Any]]] = None,
     scratched_numbers: Optional[set] = None,
+    top_fluc_by_runner: Optional[Dict[int, float]] = None,
+    compute_shadow_v1: bool = True,
 ) -> Dict[str, Any]:
     """
     Settle all pre-race recommendations on standardized $10 unit stakes.
     - Voids bets ($0 stake / $0 return) when the selection or any SRM leg is scratched or lacks a valid finishing position.
-    - Applies conservative 0.75x correlation haircut on SRM Harville odds.
+    - Applies progressive correlation haircuts (0.75x / 0.68x / 0.62x) on SRM Harville odds.
     - Preserves actual_odds_override hook for manual settlement edits in Tab 2.
-    - Attaches Betfair BSP Win/Place prices when published.
+    - Attaches Betfair BSP Win/Place prices and passive pre-jump Top Fluc execution benchmark.
+    - For v1.1 races (2026-12-06+), attaches `shadow_v1_0` re-ranked & settled from stored 25-point factor scores at $0 API cost.
     """
     pos_map = _finish_position_map(results)
     bsp_lookup = bsp_lookup or {}
+    top_fluc_map = top_fluc_by_runner or {}
     scratched_set = set(scratched_numbers or set())
+    runner_by_num: Dict[int, Dict[str, Any]] = {}
     for r in race.get("scored_runners") or []:
+        rn_i = int(r.get("runner_number") or 0)
+        if rn_i > 0:
+            runner_by_num[rn_i] = r
         if r.get("is_scratched"):
-            scratched_set.add(int(r.get("runner_number") or 0))
+            scratched_set.add(rn_i)
+
+    model_version = str(race.get("model_version") or resolve_model_version_for_date(race.get("date")))
 
     top4_order = [r["runner_number"] for r in sorted(results, key=lambda x: x["position"])[:4]]
     best_tote_win = dividends.get("best_tote_win") or {}
@@ -89,6 +107,20 @@ def settle_race(
             win_bsp = bsp_entry.get("win_bsp") if bsp_entry else None
             effective_odds = sp_div if sp_div > 1.0 else (win_bsp or 0.0)
 
+            # Strictly pre-jump Top Fluc (passive execution benchmark only; never alters picks or $10 flat stake)
+            top_fluc_val = top_fluc_map.get(rn)
+            if not top_fluc_val:
+                top_fluc_val = extract_pre_jump_top_fluc(runner_by_num.get(rn))
+            if not top_fluc_val:
+                tf_cands = [
+                    float(v)
+                    for v in (win_sel.get("top_fluc"), win_sel.get("opening_price"), win_sel.get("live_price"))
+                    if v is not None and float(v) > 1.0
+                ]
+                top_fluc_val = round(max(tf_cands), 2) if tf_cands else None
+            else:
+                top_fluc_val = round(float(top_fluc_val), 2)
+
             if is_void:
                 won = False
                 stake = 0.0
@@ -96,6 +128,8 @@ def settle_race(
                 profit = 0.0
                 bsp_ret = 0.0 if win_bsp else None
                 bsp_profit = 0.0 if win_bsp else None
+                tf_ret = 0.0 if top_fluc_val else None
+                tf_profit = 0.0 if top_fluc_val else None
             else:
                 won = finish_pos == 1
                 stake = UNIT_STAKE
@@ -103,6 +137,8 @@ def settle_race(
                 profit = round(ret - UNIT_STAKE, 2)
                 bsp_ret = round(UNIT_STAKE * win_bsp, 2) if (won and win_bsp) else (0.0 if win_bsp else None)
                 bsp_profit = round(bsp_ret - UNIT_STAKE, 2) if bsp_ret is not None else None
+                tf_ret = round(UNIT_STAKE * top_fluc_val, 2) if (won and top_fluc_val and top_fluc_val > 1.0) else (0.0 if top_fluc_val else None)
+                tf_profit = round(tf_ret - UNIT_STAKE, 2) if tf_ret is not None else None
 
             win_bet = {
                 "category": "win_all",
@@ -116,6 +152,9 @@ def settle_race(
                 "settled_odds": round(effective_odds, 2),
                 "tote_sp": round(tote_div, 2) if tote_div > 0 else None,
                 "betfair_bsp": win_bsp,
+                "top_fluc": top_fluc_val,
+                "top_fluc_return": tf_ret,
+                "top_fluc_profit": tf_profit,
                 "actual_odds_override": None,
                 "return": ret,
                 "profit": profit,
@@ -278,9 +317,10 @@ def settle_race(
         or "Steady"
     )
 
-    return {
+    settlement_doc: Dict[str, Any] = {
         "settlement_id": race["race_id"],
         "kind": "race",
+        "model_version": model_version,
         "race_id": race["race_id"],
         "date": race.get("date"),
         "meeting_slug": race.get("meeting_slug"),
@@ -307,6 +347,51 @@ def settle_race(
         "top_runner_factor_populated": factor_populated,
         "bsp_reconciled": bool(win_bet and win_bet.get("betfair_bsp") is not None),
     }
+
+    # Shadow v1.0 parallel tracking for every v1.1 race ($0 extra API cost using stored 25-point factor scores)
+    if compute_shadow_v1 and model_version != "v1.0":
+        scored_list = race.get("scored_runners") or []
+        if scored_list and any(isinstance(r, dict) and r.get("audit_23pt") for r in scored_list):
+            v1_cfg = load_factor_weights_v1()
+            shadow_runners = rescore_runners_with_weights(scored_list, v1_cfg)
+            shadow_race = {
+                **race,
+                "model_version": "v1.0",
+                "scored_runners": shadow_runners,
+            }
+            shadow_pricing = price_and_generate_bets(shadow_race, weights_cfg=v1_cfg)
+            shadow_race.update(shadow_pricing)
+            shadow_settled = settle_race(
+                shadow_race,
+                results=results,
+                dividends=dividends,
+                bsp_lookup=bsp_lookup,
+                scratched_numbers=scratched_set,
+                top_fluc_by_runner=top_fluc_map,
+                compute_shadow_v1=False,
+            )
+            v11_top_num = int((win_sel or {}).get("runner_number") or 0)
+            v10_sel = shadow_pricing.get("win_selection") or {}
+            v10_top_num = int(v10_sel.get("runner_number") or 0)
+            settlement_doc["shadow_v1_0"] = {
+                "model_version": "v1.0",
+                "top_runner_number": v10_top_num or None,
+                "top_runner_name": v10_sel.get("name"),
+                "rank_changed": bool(v11_top_num and v10_top_num and v11_top_num != v10_top_num),
+                "fluc_direction": shadow_settled.get("fluc_direction", "Steady"),
+                "win_all": shadow_settled.get("win_all"),
+                "win_overlay": shadow_settled.get("win_overlay"),
+                "win_skipped_reason": shadow_settled.get("win_skipped_reason"),
+                "top_runner_won": shadow_settled.get("top_runner_won"),
+                "srm": shadow_settled.get("srm") or [],
+                "exacta": shadow_settled.get("exacta"),
+                "trifecta": shadow_settled.get("trifecta"),
+                "first4": shadow_settled.get("first4"),
+                "top_runner_factor_scores": shadow_settled.get("top_runner_factor_scores") or {},
+                "top_runner_factor_populated": shadow_settled.get("top_runner_factor_populated") or {},
+            }
+
+    return settlement_doc
 
 
 def settle_meeting_quaddie(
@@ -339,9 +424,11 @@ def settle_meeting_quaddie(
     flexi = float(ticket["flexi_pct"]) / 100.0
     ret = round(quaddie_div * flexi, 2) if (won and quaddie_div) else 0.0
 
-    return {
+    model_version = str(meeting.get("model_version") or resolve_model_version_for_date(meeting.get("date")))
+    quaddie_doc: Dict[str, Any] = {
         "settlement_id": f"quaddie_{meeting['date']}_{meeting['meeting_slug']}",
         "kind": "quaddie",
+        "model_version": model_version,
         "date": meeting["date"],
         "meeting_slug": meeting["meeting_slug"],
         "meeting_name": meeting.get("display_name") or meeting.get("name"),
@@ -372,3 +459,57 @@ def settle_meeting_quaddie(
             "profit": round(ret - UNIT_STAKE, 2),
         },
     }
+
+    # Shadow v1.0 parallel Quaddie settlement for v1.1 meetings (2026-12-06+) at $0 extra API cost
+    if model_version != "v1.0":
+        v1_cfg = load_factor_weights_v1()
+        shadow_races: List[Dict[str, Any]] = []
+        for r in meeting_races:
+            scored_list = r.get("scored_runners") or []
+            if scored_list and any(isinstance(x, dict) and x.get("audit_23pt") for x in scored_list):
+                s_runners = rescore_runners_with_weights(scored_list, v1_cfg)
+                s_race = {**r, "scored_runners": s_runners}
+                s_pricing = price_and_generate_bets(s_race, weights_cfg=v1_cfg)
+                s_race.update(s_pricing)
+                shadow_races.append(s_race)
+            else:
+                shadow_races.append(r)
+        shadow_ticket = build_meeting_quaddie(meeting, shadow_races)
+        if shadow_ticket and len(shadow_ticket.get("legs") or []) == 4:
+            s_by_id = {sr["race_id"]: sr for sr in shadow_races}
+            s_hits = []
+            for s_leg in shadow_ticket["legs"]:
+                sr = s_by_id.get(s_leg["race_id"])
+                if sr and (sr.get("results") or []):
+                    w_num = int(sr["results"][0]["runner_number"])
+                    s_hits.append(w_num in [int(x) for x in s_leg["runner_numbers"]])
+            if len(s_hits) == 4:
+                s_won = all(s_hits)
+                s_flexi = float(shadow_ticket["flexi_pct"]) / 100.0
+                s_ret = round(quaddie_div * s_flexi, 2) if (s_won and quaddie_div) else 0.0
+                quaddie_doc["shadow_v1_0"] = {
+                    "model_version": "v1.0",
+                    "quaddie": {
+                        "category": "quaddie",
+                        "display": shadow_ticket["display"],
+                        "legs": [
+                            {
+                                "race_number": leg["race_number"],
+                                "runner_numbers": leg["runner_numbers"],
+                                "runner_names": leg.get("runner_names") or [],
+                            }
+                            for leg in shadow_ticket["legs"]
+                        ],
+                        "combinations": shadow_ticket["combinations"],
+                        "flexi_pct": shadow_ticket["flexi_pct"],
+                        "legs_won": sum(1 for h in s_hits if h),
+                        "stake": UNIT_STAKE,
+                        "won": s_won,
+                        "dividend": quaddie_div,
+                        "actual_odds_override": None,
+                        "return": s_ret,
+                        "profit": round(s_ret - UNIT_STAKE, 2),
+                    },
+                }
+
+    return quaddie_doc

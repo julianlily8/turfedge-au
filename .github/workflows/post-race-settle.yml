@@ -14,6 +14,10 @@ on:
         description: 'Optional date YYYY-MM-DD (defaults to today & yesterday in Australia/Sydney)'
         required: false
         default: ''
+      audit:
+        description: 'Print global coverage audit summary after settlement (true/false)'
+        required: false
+        default: 'false'
 
 concurrency:
   group: post-race-settle
@@ -43,4 +47,5 @@ jobs:
           FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
           LADBROKES_FROM_EMAIL: ${{ secrets.LADBROKES_FROM_EMAIL }}
           TARGET_DATE: ${{ github.event.inputs.date || '' }}
+          PRINT_AUDIT: ${{ github.event.inputs.audit || 'false' }}
         run: python -m pipeline.src.jobs.post_race_settle
