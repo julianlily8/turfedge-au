@@ -474,6 +474,7 @@ class LadbrokesSource:
                     "name": name,
                     "display_name": track_meta.get("name", name),
                     "state": m.get("state") or track_meta.get("state", "AUS"),
+                    "status": (m.get("status") or "").strip(),
                     "tier": tier,
                     "meeting_tier": tier,
                     "total_prize_money": total_prize_money,

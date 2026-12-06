@@ -10,6 +10,7 @@ export interface CoverageAuditStats {
   missingQuaddies: string[];
   untrackedNoPick: number;
   upcomingTracked: number;
+  abandonedCount: number;
 }
 
 function parseStartTimeMs(ts?: string): number | null {
@@ -22,9 +23,13 @@ function parseStartTimeMs(ts?: string): number | null {
   return Number.isNaN(ms) ? null : ms;
 }
 
+function isRaceAbandoned(r: RaceDoc): boolean {
+  return (r.status || '').trim().toLowerCase() === 'abandoned';
+}
+
 function isRaceFinished(r: RaceDoc, nowMs: number): boolean {
-  const st = (r.status || '').toLowerCase();
-  if (st === 'abandoned') return false;
+  if (isRaceAbandoned(r)) return false;
+  const st = (r.status || '').trim().toLowerCase();
   if (r.settled || ['final', 'settled', 'closed', 'paying'].includes(st)) return true;
   if (r.results && r.results.length > 0) return true;
   const startMs = parseStartTimeMs(r.advertised_start);
@@ -56,11 +61,16 @@ export function computeCoverageAudit(
   let trackedSettled = 0;
   let untrackedNoPick = 0;
   let upcomingTracked = 0;
+  let abandonedCount = 0;
   const missingRaces: string[] = [];
 
   const raceById = new Map<string, RaceDoc>();
   scopedRaces.forEach((r) => {
     raceById.set(r.race_id, r);
+    if (isRaceAbandoned(r)) {
+      abandonedCount += 1;
+      return;
+    }
     const isTracked = Boolean(r.pre_jump_analyzed || r.baseline_analyzed);
     const finished = isRaceFinished(r, nowMs);
     if (isTracked) {
@@ -91,7 +101,7 @@ export function computeCoverageAudit(
       legs.length === 4 &&
       legs.every((leg) => {
         const r = raceById.get(leg.race_id);
-        return Boolean(r && (r.pre_jump_analyzed || r.baseline_analyzed) && isRaceFinished(r, nowMs));
+        return Boolean(r && !isRaceAbandoned(r) && (r.pre_jump_analyzed || r.baseline_analyzed) && isRaceFinished(r, nowMs));
       });
 
     if (all4LegsTrackedAndFinished || hasSettledQ) {
@@ -113,6 +123,7 @@ export function computeCoverageAudit(
     missingQuaddies,
     untrackedNoPick,
     upcomingTracked,
+    abandonedCount,
   };
 }
 

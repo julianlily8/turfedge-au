@@ -69,6 +69,16 @@ def is_evening_refresh_run(force: bool = False, now_syd: Optional[datetime] = No
     return False
 
 
+def _is_meeting_abandoned(meeting: Dict[str, Any]) -> bool:
+    """Return True if a meeting's official feed status is ABANDONED or every race on the card is ABANDONED."""
+    if (meeting.get("status") or "").strip().lower() == "abandoned":
+        return True
+    races = meeting.get("races") or []
+    if races and all((r.get("status") or "").strip().lower() == "abandoned" for r in races):
+        return True
+    return False
+
+
 def _is_race_already_started(r_summary: Dict[str, Any], existing: Optional[Dict[str, Any]], now_utc: datetime) -> bool:
     """Return True if a race is closed/finished/settled or within 2 minutes of jump."""
     for src in (r_summary, existing or {}):
@@ -180,6 +190,41 @@ def run_morning_ingest(
     for meeting in meetings:
         slug = meeting["meeting_slug"]
         meeting_doc_id = f"{date_str}_{slug}"
+        existing_meeting_doc = store.get_doc("meetings", meeting_doc_id)
+        existing_meeting_races = existing_by_meeting_slug.get(slug, [])
+
+        if _is_meeting_abandoned(meeting):
+            if not existing_meeting_doc and not existing_meeting_races:
+                logger.info(
+                    "Skipping new ABANDONED meeting %s (%s, %s) — not ingesting or tracking.",
+                    meeting["display_name"],
+                    meeting["state"],
+                    date_str,
+                )
+                continue
+            logger.info(
+                "Existing meeting %s (%s) is now ABANDONED — updating meeting and %d unsettled race(s) to Abandoned.",
+                meeting["display_name"],
+                date_str,
+                len(existing_meeting_races),
+            )
+            store.set_doc(
+                "meetings",
+                meeting_doc_id,
+                {"status": "Abandoned", "updated_at": now_iso},
+                merge=True,
+            )
+            for er in existing_meeting_races:
+                rid = er.get("race_id")
+                if rid and not er.get("settled") and (er.get("status") or "").strip().lower() != "abandoned":
+                    store.set_doc(
+                        "races",
+                        str(rid),
+                        {"status": "Abandoned", "updated_at": now_iso},
+                        merge=True,
+                    )
+            continue
+
         logger.info("Ingesting %s (%s, %s) — %d races", meeting["display_name"], meeting["state"], meeting["tier"], len(meeting["races"]))
 
         weather = weather_src.fetch_track_weather(meeting["track_meta"])
@@ -200,6 +245,17 @@ def run_morning_ingest(
             existing = existing_by_race_id.get(race_id) or store.get_doc("races", race_id)
             existing_map[race_id] = existing
             summary_map[race_id] = r_summary
+
+            summary_abandoned = (r_summary.get("status") or "").strip().lower() == "abandoned"
+            if summary_abandoned:
+                if existing:
+                    if not existing.get("settled") and (existing.get("status") or "").strip().lower() != "abandoned":
+                        store.set_doc("races", race_id, {"status": "Abandoned", "updated_at": now_iso}, merge=True)
+                        existing = {**existing, "status": "Abandoned", "updated_at": now_iso}
+                    preserved_races.append(existing)
+                else:
+                    logger.info("Skipping new ABANDONED race %s R%s.", meeting["display_name"], r_summary.get("race_number"))
+                continue
 
             existing_locked = bool(
                 existing
@@ -230,7 +286,17 @@ def run_morning_ingest(
                 continue
 
             raw_status = (raw_ev.get("status") or "").strip()
-            ev_started = already_started or raw_status.lower() in ("final", "closed", "paying", "settled", "interim", "abandoned")
+            if raw_status.lower() == "abandoned":
+                if existing:
+                    if not existing.get("settled") and (existing.get("status") or "").strip().lower() != "abandoned":
+                        store.set_doc("races", race_id, {"status": "Abandoned", "updated_at": now_iso}, merge=True)
+                        existing = {**existing, "status": "Abandoned", "updated_at": now_iso}
+                    preserved_races.append(existing)
+                else:
+                    logger.info("Skipping new ABANDONED race %s R%s.", meeting["display_name"], raw_ev.get("race_number") or r_summary.get("race_number"))
+                continue
+
+            ev_started = already_started or raw_status.lower() in ("final", "closed", "paying", "settled", "interim")
 
             if existing_locked and ev_started:
                 preserved_races.append(existing)
@@ -240,12 +306,8 @@ def run_morning_ingest(
             # by scrubbing post-race results/dividends and reconstructing pre-jump odds from `flucs`!
             if ev_started:
                 ev = scrub_event_blind(raw_ev, race_date_str=date_str)
-                if raw_status.lower() == "abandoned":
-                    ev["status"] = "Abandoned"
-                    ev["_recovered_abandoned"] = True
-                else:
-                    ev["_recovered_post_jump"] = True
-                    any_recovered_post_jump = True
+                ev["_recovered_post_jump"] = True
+                any_recovered_post_jump = True
                 logger.info(
                     "Recovering uningested already-started race %s R%s (raw status=%s) using pre-jump flucs.",
                     meeting["display_name"],

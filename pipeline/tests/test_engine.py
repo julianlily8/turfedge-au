@@ -2031,3 +2031,113 @@ def test_v1_1_weights_shadow_v1_0_tracking_and_pre_jump_top_fluc_benchmark():
     assert q_settled.get("shadow_v1_0") is not None
     assert q_settled["shadow_v1_0"]["quaddie"]["category"] == "quaddie"
 
+
+def test_morning_ingest_skips_new_abandoned_meetings_and_updates_existing_abandoned(tmp_path, monkeypatch):
+    from pipeline.src.firestore_client import FirestoreStore
+    from pipeline.src.jobs import morning_ingest
+
+    store = FirestoreStore(dry_run=True, local_dir=str(tmp_path))
+
+    # Pre-seed an existing morning-ingested meeting (Murray Bridge) that gets heat-abandoned later in the day
+    store.set_doc(
+        "meetings",
+        "2026-12-06_murray-bridge",
+        {"meeting_slug": "murray-bridge", "date": "2026-12-06", "display_name": "Murray Bridge", "status": "Open"},
+        merge=False,
+    )
+    store.set_doc(
+        "races",
+        "mb-r1",
+        {
+            "race_id": "mb-r1",
+            "date": "2026-12-06",
+            "meeting_slug": "murray-bridge",
+            "meeting_name": "Murray Bridge",
+            "race_number": 1,
+            "status": "Open",
+            "baseline_analyzed": True,
+            "settled": False,
+        },
+        merge=False,
+    )
+
+    abandoned_existing = {
+        "meeting_id": "m-mb",
+        "meeting_slug": "murray-bridge",
+        "date": "2026-12-06",
+        "name": "Murray Bridge",
+        "display_name": "Murray Bridge",
+        "state": "SA",
+        "status": "Abandoned",
+        "tier": "Provincial",
+        "track_condition": "Good4",
+        "track_condition_band": "Good",
+        "quaddie_races": [],
+        "track_meta": {"name": "Murray Bridge", "state": "SA", "tier": "Provincial", "home_straight_m": 400, "turning": "Anti-clockwise", "aliases": ["Murray Bridge"]},
+        "races": [{"race_id": "mb-r1", "race_number": 1, "name": "R1", "start_time": "2026-12-06T02:00:00Z", "status": "Abandoned"}],
+    }
+    abandoned_new = {
+        "meeting_id": "m-new-ab",
+        "meeting_slug": "gawler",
+        "date": "2026-12-06",
+        "name": "Gawler",
+        "display_name": "Gawler",
+        "state": "SA",
+        "status": "Abandoned",
+        "tier": "Provincial",
+        "track_condition": "Good4",
+        "track_condition_band": "Good",
+        "quaddie_races": [],
+        "track_meta": {"name": "Gawler", "state": "SA", "tier": "Provincial", "home_straight_m": 320, "turning": "Anti-clockwise", "aliases": ["Gawler"]},
+        "races": [{"race_id": "gaw-r1", "race_number": 1, "name": "R1", "start_time": "2026-12-06T02:30:00Z", "status": "Abandoned"}],
+    }
+
+    fetched_race_ids = []
+
+    class _FakeAbLadbrokes:
+        def __init__(self, http): pass
+        def fetch_aus_meetings(self, date_str, include_country=False, include_country_features=True):
+            return [abandoned_existing, abandoned_new]
+        def fetch_race_event(self, race_id, use_cache=True):
+            fetched_race_ids.append(race_id)
+            return {}
+
+    class _FakeW:
+        def __init__(self, http): pass
+        def fetch_track_weather(self, meta): return {"source": "BOM", "headwind_kmh": 0.0, "wind_speed_kmh": 4.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+
+    class _FakeY:
+        def __init__(self, http): self.last_matched_videos = []
+        def fetch_recent_channel_videos(self, **kwargs): return []
+        def fetch_meeting_transcript(self, **kwargs): return [], ""
+
+    class _FakeN:
+        def __init__(self, http): self.last_matched_articles = []
+        def fetch_daily_articles(self, **kwargs): return []
+        def fetch_meeting_news(self, **kwargs): return [], ""
+
+    class _FakeFF:
+        def __init__(self, http): pass
+        def fetch_recent_trials(self, *args, **kwargs): return {}
+        def fetch_ladbrokes_daily_blog_html(self, *args, **kwargs): return ""
+        def fetch_meeting_pre_stewards(self, *args, **kwargs): return False, {}
+
+    monkeypatch.setattr(morning_ingest, "FirestoreStore", lambda dry_run=False: store)
+    monkeypatch.setattr(morning_ingest, "LadbrokesSource", _FakeAbLadbrokes)
+    monkeypatch.setattr(morning_ingest, "WeatherSource", _FakeW)
+    monkeypatch.setattr(morning_ingest, "YouTubeFeedDiscovery", _FakeY)
+    monkeypatch.setattr(morning_ingest, "NewsRssSource", _FakeN)
+    monkeypatch.setattr(morning_ingest, "NswFreeFieldsSource", _FakeFF)
+    monkeypatch.setattr(morning_ingest, "GeminiBatchAnalyzer", lambda: GeminiBatchAnalyzer(api_key=""))
+
+    morning_ingest.run_morning_ingest(date_str="2026-12-06", dry_run=True, force=True, evening_refresh=True)
+
+    # 1) New abandoned meeting (Gawler) was NEVER ingested or fetched
+    assert store.get_doc("meetings", "2026-12-06_gawler") is None
+    assert store.get_doc("races", "gaw-r1") is None
+    assert fetched_race_ids == []
+
+    # 2) Existing meeting (Murray Bridge) & its unsettled race were updated to status="Abandoned"
+    assert store.get_doc("meetings", "2026-12-06_murray-bridge")["status"] == "Abandoned"
+    assert store.get_doc("races", "mb-r1")["status"] == "Abandoned"
+

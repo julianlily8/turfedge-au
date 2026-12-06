@@ -184,12 +184,17 @@ export function TabProfitability({
   const versionCounts = useMemo(() => {
     let v10 = 0;
     let v11 = 0;
+    let v10Shadow = 0;
     settlements.forEach((s) => {
       if (s.kind !== 'race') return;
-      if (getSettlementModelVersion(s) === 'v1.1') v11 += 1;
-      else v10 += 1;
+      if (getSettlementModelVersion(s) === 'v1.1') {
+        v11 += 1;
+        if (s.shadow_v1_0) v10Shadow += 1;
+      } else {
+        v10 += 1;
+      }
     });
-    return { v10, v11 };
+    return { v10, v11, v10Shadow };
   }, [settlements]);
 
   const versionScoped = useMemo(
@@ -250,9 +255,13 @@ export function TabProfitability({
     () => computeTopFlucOverlayBenchmark(filtered, auditRaces, overrides),
     [filtered, auditRaces, overrides]
   );
+  const headToHeadScoped = useMemo(() => {
+    const base = filterSettlements(settlements, effectiveFilters, stateLookup);
+    return applyRollingWindow(base, rollingWindow);
+  }, [settlements, effectiveFilters, stateLookup, rollingWindow]);
   const headToHead = useMemo(
-    () => computeHeadToHeadComparison(settlements, overrides),
-    [settlements, overrides]
+    () => computeHeadToHeadComparison(headToHeadScoped, overrides),
+    [headToHeadScoped, overrides]
   );
   const avgStakePerRace =
     stats.settledRaceCount > 0 ? stats.overall.totalStaked / stats.settledRaceCount : 0;
@@ -345,7 +354,7 @@ export function TabProfitability({
                   opt.key === 'all'
                     ? versionCounts.v10 + versionCounts.v11
                     : opt.key === 'v1.0'
-                    ? versionCounts.v10 + headToHead.racesCount
+                    ? versionCounts.v10 + versionCounts.v10Shadow
                     : versionCounts.v11;
                 return (
                   <button
@@ -404,7 +413,7 @@ export function TabProfitability({
             </span>
             {headToHead.racesCount > 0 ? (
               <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-emerald-200 ring-1 ring-emerald-500/30 tabular-nums">
-                Head-to-Head ({headToHead.racesCount} races · {headToHead.rankChangedCount} #1 rank change{headToHead.rankChangedCount === 1 ? '' : 's'}): Win POT%{' '}
+                Head-to-Head{coreOnly ? ' · Core' : ''} ({headToHead.racesCount} races · {headToHead.rankChangedCount} #1 rank change{headToHead.rankChangedCount === 1 ? '' : 's'}): Win POT%{' '}
                 <strong>
                   v1.1 {headToHead.v11WinPotPct >= 0 ? '+' : ''}
                   {headToHead.v11WinPotPct.toFixed(1)}%
@@ -482,6 +491,14 @@ export function TabProfitability({
             {activeAudit.upcomingTracked > 0 && (
               <span className="rounded-lg border border-sky-500/25 bg-sky-500/10 px-2.5 py-1 text-sky-300">
                 Upcoming Tracked: <strong>{activeAudit.upcomingTracked}</strong>
+              </span>
+            )}
+            {activeAudit.abandonedCount > 0 && (
+              <span
+                className="rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1 text-slate-400"
+                title="Abandoned races are excluded from Upcoming Tracked, Awaiting Settlement, and POT%."
+              >
+                Abandoned: <strong className="text-slate-300">{activeAudit.abandonedCount}</strong>
               </span>
             )}
           </div>
