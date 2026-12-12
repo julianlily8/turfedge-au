@@ -244,8 +244,8 @@ export function TabProfitability({
   );
   const allowedCategoryKeys = coreOnly ? CORE_PROFITABLE_CATEGORIES : undefined;
   const stats = useMemo(
-    () => computeProfitability(filtered, overrides, selectedCombinedKeys, allowedCategoryKeys),
-    [filtered, overrides, selectedCombinedKeys, allowedCategoryKeys]
+    () => computeProfitability(filtered, overrides, selectedCombinedKeys, allowedCategoryKeys, auditRaces),
+    [filtered, overrides, selectedCombinedKeys, allowedCategoryKeys, auditRaces]
   );
   const stateBreakdown = useMemo(
     () => computeStateCoverageBreakdown(filtered, auditMeetings, auditRaces, overrides),

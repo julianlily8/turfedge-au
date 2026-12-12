@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Any, Dict, Optional
+from datetime import datetime
+from typing import Any, Dict, List, Optional
+from zoneinfo import ZoneInfo
 
 from pipeline.src.http_client import PoliteHttpClient
 
 logger = logging.getLogger(__name__)
+
+SYDNEY_TZ = ZoneInfo("Australia/Sydney")
 
 COMPASS_TO_DEG = {
     "N": 0, "NNE": 22.5, "NE": 45, "ENE": 67.5,
@@ -20,6 +24,30 @@ def deg_to_compass(deg: float) -> str:
     dirs = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE", "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
     idx = int(((deg % 360) / 22.5) + 0.5) % 16
     return dirs[idx]
+
+
+def has_valid_weather_wind(weather: Optional[Dict[str, Any]]) -> bool:
+    """
+    Return True iff `weather` contains a real numeric wind observation from a valid provider
+    (including calm winds like 0-9 km/h that score a valid neutral 5.0), and False for genuine
+    fetch failures ('Unavailable' / 'No data available' / missing wind_speed_kmh).
+    """
+    if not isinstance(weather, dict) or not weather:
+        return False
+    source = str(weather.get("source") or "").strip().lower()
+    if not source or source == "unavailable":
+        return False
+    effect = str(weather.get("effect") or "").strip().lower()
+    if effect in ("no data available", "unavailable"):
+        return False
+    raw_ws = weather.get("wind_kph") if weather.get("wind_kph") is not None else weather.get("wind_speed_kmh")
+    if raw_ws is None:
+        return False
+    try:
+        val = float(raw_ws)
+        return not math.isnan(val) and val >= 0.0
+    except (TypeError, ValueError):
+        return False
 
 
 def compute_wind_straight_impact(
@@ -60,8 +88,10 @@ def compute_wind_straight_impact(
         effect = "Light Breeze"
         pace_bias = "Minimal wind bias"
 
+    speed_rounded = round(wind_speed_kmh, 1)
     return {
-        "wind_speed_kmh": round(wind_speed_kmh, 1),
+        "wind_speed_kmh": speed_rounded,
+        "wind_kph": speed_rounded,
         "wind_from_deg": round(wind_from_deg % 360, 1),
         "wind_compass": deg_to_compass(wind_from_deg),
         "home_straight_bearing": home_straight_bearing,
@@ -72,13 +102,135 @@ def compute_wind_straight_impact(
     }
 
 
+def _safe_float_or_none(val: Any) -> Optional[float]:
+    if val is None:
+        return None
+    try:
+        f = float(val)
+        return None if math.isnan(f) else f
+    except (TypeError, ValueError):
+        return None
+
+
+def _extract_open_meteo_slot(
+    hourly: Dict[str, Any],
+    bearing: float,
+    source_label: str,
+    target_date: Optional[str] = None,
+    preferred_hour: int = 14,
+) -> Optional[Dict[str, Any]]:
+    """
+    Safely extract an afternoon racing-window weather slot from an Open-Meteo `hourly` payload.
+    Returns None (never crashes on NoneType or fabricates wind) if no valid wind observation exists.
+    """
+    if not isinstance(hourly, dict) or not hourly:
+        return None
+    times: List[str] = hourly.get("time") or []
+    temps: List[Any] = hourly.get("temperature_2m") or []
+    precs: List[Any] = hourly.get("precipitation") or []
+    probs: List[Any] = hourly.get("precipitation_probability") or []
+    speeds: List[Any] = hourly.get("wind_speed_10m") or []
+    dirs: List[Any] = hourly.get("wind_direction_10m") or []
+
+    n = min(len(speeds), len(dirs))
+    if n == 0:
+        return None
+
+    # Restrict candidate indices to target_date when provided and `time` strings are present
+    day_indices: List[int] = []
+    if target_date and times:
+        prefix = str(target_date).strip()[:10]
+        day_indices = [i for i, t in enumerate(times[:n]) if isinstance(t, str) and t.startswith(prefix)]
+    if not day_indices:
+        day_indices = list(range(n))
+
+    # Order indices closest to preferred_hour (14:00 local racing afternoon)
+    def _hour_of(i: int) -> int:
+        if i < len(times) and isinstance(times[i], str) and "T" in times[i]:
+            try:
+                return int(times[i].split("T", 1)[1][:2])
+            except (TypeError, ValueError):
+                pass
+        return i % 24
+
+    ordered = sorted(day_indices, key=lambda i: (abs(_hour_of(i) - preferred_hour), i))
+    chosen_idx: Optional[int] = None
+    speed_val: Optional[float] = None
+    dir_val: Optional[float] = None
+    for idx in ordered:
+        sp = _safe_float_or_none(speeds[idx])
+        wd = _safe_float_or_none(dirs[idx])
+        if sp is not None and wd is not None:
+            chosen_idx = idx
+            speed_val = sp
+            dir_val = wd
+            break
+
+    if chosen_idx is None or speed_val is None or dir_val is None:
+        return None
+
+    # Temperature: use chosen slot or nearest non-null temperature on that day
+    temp_val = _safe_float_or_none(temps[chosen_idx]) if chosen_idx < len(temps) else None
+    if temp_val is None:
+        for idx in ordered:
+            if idx < len(temps):
+                tv = _safe_float_or_none(temps[idx])
+                if tv is not None:
+                    temp_val = tv
+                    break
+    temp_round = round(temp_val, 1) if temp_val is not None else None
+
+    # Racing-window (08:00..18:00) precipitation & probability
+    racing_indices = [i for i in day_indices if 8 <= _hour_of(i) <= 18] or day_indices
+    prec_vals = [_safe_float_or_none(precs[i]) for i in racing_indices if i < len(precs)]
+    rain_mm = round(sum(v for v in prec_vals if v is not None), 1)
+    prob_vals = [_safe_float_or_none(probs[i]) for i in racing_indices if i < len(probs)]
+    valid_probs = [v for v in prob_vals if v is not None]
+    rain_chance = int(max(valid_probs)) if valid_probs else (60 if rain_mm >= 1.0 else 10)
+
+    wind_impact = compute_wind_straight_impact(dir_val, speed_val, bearing)
+    temp_str = f"{temp_round:.0f}°C" if temp_round is not None else "N/A°C"
+    return {
+        "source": source_label,
+        "temperature_c": temp_round,
+        "rain_chance_pct": rain_chance,
+        "rain_expected_mm": rain_mm,
+        "summary": f"{temp_str}, {rain_mm:.1f}mm forecast, {speed_val:.0f} km/h {wind_impact['wind_compass']}",
+        **wind_impact,
+    }
+
+
+def _unavailable_weather(bearing: float) -> Dict[str, Any]:
+    return {
+        "source": "Unavailable",
+        "temperature_c": None,
+        "rain_chance_pct": 0,
+        "rain_expected_mm": 0.0,
+        "wind_speed_kmh": None,
+        "wind_kph": None,
+        "wind_from_deg": None,
+        "wind_compass": "N/A",
+        "home_straight_bearing": bearing,
+        "headwind_kmh": 0.0,
+        "crosswind_kmh": 0.0,
+        "effect": "No data available",
+        "pace_bias": "Neutral",
+        "summary": "No weather data available",
+    }
+
+
 class WeatherSource:
-    """Fetches BOM hourly forecast with automatic Open-Meteo BOM ACCESS-G fallback."""
+    """Fetches BOM hourly forecast with automatic Open-Meteo BOM ACCESS-G & Best-Match fallbacks."""
 
     def __init__(self, http: PoliteHttpClient) -> None:
         self.http = http
 
-    def fetch_track_weather(self, track_meta: Dict[str, Any]) -> Dict[str, Any]:
+    def fetch_track_weather(self, track_meta: Dict[str, Any], target_date: Optional[str] = None) -> Dict[str, Any]:
+        today_syd = datetime.now(SYDNEY_TZ).strftime("%Y-%m-%d")
+        eff_date = (target_date or "").strip()[:10]
+        if eff_date and eff_date < today_syd:
+            return self.fetch_historical_track_weather(track_meta, eff_date)
+
         geohash = track_meta.get("bom_geohash")
         lat = float(track_meta.get("lat", -33.8688))
         lon = float(track_meta.get("lon", 151.2093))
@@ -91,77 +243,119 @@ class WeatherSource:
                 data = self.http.get_json(bom_url)
                 entries = (data or {}).get("data") or []
                 if entries:
-                    # Select midday/afternoon racing window entry (around index 3-5)
                     slot = entries[min(3, len(entries) - 1)]
                     wind = slot.get("wind") or {}
-                    speed = float(wind.get("speed_kilometre") or 0.0)
-                    compass = (wind.get("direction") or "N").upper()
-                    wind_deg = float(COMPASS_TO_DEG.get(compass, 0.0))
-                    rain = slot.get("rain") or {}
-                    rain_chance = int(rain.get("chance") or 0)
-                    rain_mm = float((rain.get("amount") or {}).get("max") or 0.0)
-                    temp = float(slot.get("temp") or 20.0)
-                    wind_impact = compute_wind_straight_impact(wind_deg, speed, bearing)
-                    return {
-                        "source": "BOM Hourly API",
-                        "temperature_c": round(temp, 1),
-                        "rain_chance_pct": rain_chance,
-                        "rain_expected_mm": round(rain_mm, 1),
-                        "summary": f"{temp:.0f}°C, {rain_chance}% rain ({rain_mm:.1f}mm), {speed:.0f} km/h {compass}",
-                        **wind_impact,
-                    }
+                    speed = _safe_float_or_none(wind.get("speed_kilometre"))
+                    if speed is not None:
+                        compass = (wind.get("direction") or "N").upper()
+                        wind_deg = float(COMPASS_TO_DEG.get(compass, 0.0))
+                        rain = slot.get("rain") or {}
+                        rain_chance = int(rain.get("chance") or 0)
+                        rain_mm = float((rain.get("amount") or {}).get("max") or 0.0)
+                        temp = _safe_float_or_none(slot.get("temp"))
+                        temp_round = round(temp, 1) if temp is not None else 20.0
+                        wind_impact = compute_wind_straight_impact(wind_deg, speed, bearing)
+                        return {
+                            "source": "BOM Hourly API",
+                            "temperature_c": temp_round,
+                            "rain_chance_pct": rain_chance,
+                            "rain_expected_mm": round(rain_mm, 1),
+                            "summary": f"{temp_round:.0f}°C, {rain_chance}% rain ({rain_mm:.1f}mm), {speed:.0f} km/h {compass}",
+                            **wind_impact,
+                        }
             except Exception as exc:
-                logger.warning("BOM native API unavailable for %s (%s); falling back to Open-Meteo BOM ACCESS-G", geohash, exc)
+                logger.warning("BOM native API unavailable for %s (%s); falling back to Open-Meteo", geohash, exc)
 
-        # 2) Fallback: Open-Meteo BOM ACCESS-G (zero-key, never blocks GitHub Actions runners)
-        try:
-            om_url = "https://api.open-meteo.com/v1/forecast"
-            params = {
-                "latitude": lat,
-                "longitude": lon,
-                "hourly": "temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
-                "models": "bom_access_global",
-                "forecast_days": 1,
-                "timezone": "Australia/Sydney",
-            }
-            data = self.http.get_json(om_url, params=params) or {}
-            hourly = data.get("hourly") or {}
-            temps = hourly.get("temperature_2m") or []
-            precs = hourly.get("precipitation") or []
-            probs = hourly.get("precipitation_probability") or []
-            speeds = hourly.get("wind_speed_10m") or []
-            dirs = hourly.get("wind_direction_10m") or []
+        # 2) Fallback: Open-Meteo BOM ACCESS-G, then automatic Open-Meteo Best-Match if BOM model returns null slots
+        om_url = "https://api.open-meteo.com/v1/forecast"
+        attempts = [
+            (
+                "Open-Meteo (BOM ACCESS-G)",
+                {
+                    "latitude": lat,
+                    "longitude": lon,
+                    "hourly": "temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
+                    "models": "bom_access_global",
+                    "forecast_days": 1,
+                    "timezone": "Australia/Sydney",
+                },
+            ),
+            (
+                "Open-Meteo (Best Match)",
+                {
+                    "latitude": lat,
+                    "longitude": lon,
+                    "hourly": "temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
+                    "forecast_days": 1,
+                    "timezone": "Australia/Sydney",
+                },
+            ),
+        ]
+        for label, params in attempts:
+            try:
+                data = self.http.get_json(om_url, params=params) or {}
+                parsed = _extract_open_meteo_slot(
+                    data.get("hourly") or {},
+                    bearing=bearing,
+                    source_label=label,
+                    target_date=eff_date or today_syd,
+                )
+                if parsed is not None:
+                    return parsed
+                logger.warning("%s returned null wind slots for lat=%s lon=%s; trying next provider.", label, lat, lon)
+            except Exception as exc:
+                logger.warning("%s fetch failed for lat=%s lon=%s: %s", label, lat, lon, exc)
 
-            # Pick ~14:00 local race-afternoon slot if available
-            idx = min(14, max(0, len(temps) - 1))
-            temp = float(temps[idx]) if temps else 20.0
-            rain_mm = round(sum(float(x or 0.0) for x in precs[8:19]), 1) if precs else 0.0
-            rain_chance = int(max((float(x or 0.0) for x in probs[8:19]), default=0.0)) if probs else (60 if rain_mm >= 1.0 else 10)
-            speed = float(speeds[idx]) if speeds else 10.0
-            wind_deg = float(dirs[idx]) if dirs else 0.0
-            wind_impact = compute_wind_straight_impact(wind_deg, speed, bearing)
-            return {
-                "source": "Open-Meteo (BOM ACCESS-G)",
-                "temperature_c": round(temp, 1),
-                "rain_chance_pct": rain_chance,
-                "rain_expected_mm": rain_mm,
-                "summary": f"{temp:.0f}°C, {rain_mm:.1f}mm forecast, {speed:.0f} km/h {wind_impact['wind_compass']}",
-                **wind_impact,
-            }
-        except Exception as exc:
-            logger.error("Weather fallback failed for lat=%s lon=%s: %s", lat, lon, exc)
-            return {
-                "source": "Unavailable",
-                "temperature_c": None,
-                "rain_chance_pct": 0,
-                "rain_expected_mm": 0.0,
-                "wind_speed_kmh": 0.0,
-                "wind_from_deg": 0.0,
-                "wind_compass": "N/A",
-                "home_straight_bearing": bearing,
-                "headwind_kmh": 0.0,
-                "crosswind_kmh": 0.0,
-                "effect": "No data available",
-                "pace_bias": "Neutral",
-                "summary": "No weather data available",
-            }
+        logger.error("All weather providers failed for lat=%s lon=%s", lat, lon)
+        return _unavailable_weather(bearing)
+
+    def fetch_historical_track_weather(self, track_meta: Dict[str, Any], date_str: str) -> Dict[str, Any]:
+        """Fetch historical race-afternoon weather for a specific past YYYY-MM-DD via Open-Meteo Archive / Forecast past_days."""
+        lat = float(track_meta.get("lat", -33.8688))
+        lon = float(track_meta.get("lon", 151.2093))
+        bearing = float(track_meta.get("home_straight_bearing", 0))
+        d_clean = str(date_str).strip()[:10]
+
+        hist_attempts = [
+            (
+                "Open-Meteo Archive",
+                "https://archive-api.open-meteo.com/v1/archive",
+                {
+                    "latitude": lat,
+                    "longitude": lon,
+                    "start_date": d_clean,
+                    "end_date": d_clean,
+                    "hourly": "temperature_2m,precipitation,wind_speed_10m,wind_direction_10m",
+                    "timezone": "Australia/Sydney",
+                },
+            ),
+            (
+                "Open-Meteo (Best Match)",
+                "https://api.open-meteo.com/v1/forecast",
+                {
+                    "latitude": lat,
+                    "longitude": lon,
+                    "hourly": "temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_direction_10m",
+                    "past_days": 14,
+                    "forecast_days": 1,
+                    "timezone": "Australia/Sydney",
+                },
+            ),
+        ]
+        for label, url, params in hist_attempts:
+            try:
+                data = self.http.get_json(url, params=params) or {}
+                parsed = _extract_open_meteo_slot(
+                    data.get("hourly") or {},
+                    bearing=bearing,
+                    source_label=label,
+                    target_date=d_clean,
+                )
+                if parsed is not None:
+                    return parsed
+                logger.warning("%s returned null wind slots for %s (lat=%s lon=%s)", label, d_clean, lat, lon)
+            except Exception as exc:
+                logger.warning("%s fetch failed for %s (lat=%s lon=%s): %s", label, d_clean, lat, lon, exc)
+
+        logger.error("Historical weather unavailable for %s (lat=%s lon=%s)", d_clean, lat, lon)
+        return _unavailable_weather(bearing)

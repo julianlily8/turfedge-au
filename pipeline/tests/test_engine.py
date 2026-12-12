@@ -2141,3 +2141,153 @@ def test_morning_ingest_skips_new_abandoned_meetings_and_updates_existing_abando
     assert store.get_doc("meetings", "2026-12-06_murray-bridge")["status"] == "Abandoned"
     assert store.get_doc("races", "mb-r1")["status"] == "Abandoned"
 
+
+def test_wind_impact_calm_populated_vs_unavailable_missing_and_safe_backfill(tmp_path):
+    from pipeline.src.engine.scorer_24pt import score_race_25pt
+    from pipeline.src.firestore_client import FirestoreStore
+    from pipeline.src.jobs.backfill_wind_metadata import run_backfill_wind_metadata
+    from pipeline.src.sources.weather import WeatherSource, has_valid_weather_wind
+
+    track_meta = {"name": "Ascot", "lat": -31.9306, "lon": 115.9258, "home_straight_m": 294, "home_straight_bearing": 240, "turning": "Anti-clockwise"}
+
+    # 1) Open-Meteo bom_access_global returning all None slots MUST fall back cleanly to Open-Meteo best_match (no TypeError)
+    class _FakeWeatherHttp:
+        def __init__(self):
+            self.calls = []
+        def get_json(self, url, params=None):
+            self.calls.append((url, dict(params or {})))
+            if params and params.get("models") == "bom_access_global":
+                return {
+                    "hourly": {
+                        "time": [f"2026-12-12T{h:02d}:00" for h in range(24)],
+                        "temperature_2m": [None] * 24,
+                        "precipitation": [None] * 24,
+                        "precipitation_probability": [None] * 24,
+                        "wind_speed_10m": [None] * 24,
+                        "wind_direction_10m": [None] * 24,
+                    }
+                }
+            return {
+                "hourly": {
+                    "time": [f"2026-12-12T{h:02d}:00" for h in range(24)],
+                    "temperature_2m": [25.0] * 24,
+                    "precipitation": [0.0] * 24,
+                    "precipitation_probability": [5] * 24,
+                    "wind_speed_10m": [4.2] * 24,
+                    "wind_direction_10m": [180] * 24,
+                }
+            }
+
+    w_src = WeatherSource(_FakeWeatherHttp())
+    calm_weather = w_src.fetch_track_weather(track_meta, target_date="2026-12-12")
+    assert calm_weather["source"] == "Open-Meteo (Best Match)"
+    assert calm_weather["wind_kph"] == 4.2
+    assert calm_weather["effect"] == "Calm"
+    assert has_valid_weather_wind(calm_weather) is True
+
+    # 2) Valid calm-wind 5.0 reading MUST count as POPULATED in scorer & settlement (including shadow_v1_0)
+    race_calm = _sample_race(field_size=7)
+    race_calm["race_id"] = "ascot-calm-r1"
+    race_calm["date"] = "2026-12-12"
+    race_calm["model_version"] = "v1.1"
+    race_calm["weather"] = calm_weather
+    race_calm["scored_runners"] = score_race_25pt(race_calm, track_meta, calm_weather)
+    race_calm.update(price_and_generate_bets(race_calm))
+
+    top_calm_aud = {a["key"]: a for a in race_calm["scored_runners"][0]["audit_23pt"]}
+    assert top_calm_aud["wind_impact"]["score"] == NEUTRAL_SCORE
+    assert top_calm_aud["wind_impact"]["populated"] is True
+    assert top_calm_aud["wind_impact"]["has_data"] is True
+    assert top_calm_aud["wind_impact"]["wind_kph"] == 4.2
+
+    results = [
+        {"position": 1, "runner_number": 1, "name": "Runner 1", "barrier": 1, "margin_length": 0.0},
+        {"position": 2, "runner_number": 2, "name": "Runner 2", "barrier": 2, "margin_length": 1.0},
+        {"position": 3, "runner_number": 3, "name": "Runner 3", "barrier": 3, "margin_length": 2.0},
+        {"position": 4, "runner_number": 4, "name": "Runner 4", "barrier": 4, "margin_length": 3.0},
+    ]
+    settled_calm = settle_race(race_calm, results, {"best_tote_win": {"1": 3.5}})
+    assert settled_calm["wind_kph"] == 4.2
+    assert settled_calm["top_runner_factor_populated"]["wind_impact"] is True
+    assert settled_calm["top_runner_factor_scores"]["wind_impact"] == NEUTRAL_SCORE
+    assert settled_calm["shadow_v1_0"]["top_runner_factor_populated"]["wind_impact"] is True
+
+    # 3) Failed/missing weather fetch ('Unavailable') MUST count as MISSING (populated=False)
+    failed_weather = {
+        "source": "Unavailable",
+        "temperature_c": None,
+        "rain_chance_pct": 0,
+        "rain_expected_mm": 0.0,
+        "wind_speed_kmh": None,
+        "wind_kph": None,
+        "wind_from_deg": None,
+        "wind_compass": "N/A",
+        "headwind_kmh": 0.0,
+        "crosswind_kmh": 0.0,
+        "effect": "No data available",
+        "pace_bias": "Neutral",
+    }
+    assert has_valid_weather_wind(failed_weather) is False
+    race_fail = _sample_race(field_size=7)
+    race_fail["race_id"] = "ascot-fail-r2"
+    race_fail["date"] = "2026-12-12"
+    race_fail["model_version"] = "v1.1"
+    race_fail["weather"] = failed_weather
+    race_fail["scored_runners"] = score_race_25pt(race_fail, track_meta, failed_weather)
+    race_fail.update(price_and_generate_bets(race_fail))
+
+    top_fail_aud = {a["key"]: a for a in race_fail["scored_runners"][0]["audit_23pt"]}
+    assert top_fail_aud["wind_impact"]["score"] == NEUTRAL_SCORE
+    assert top_fail_aud["wind_impact"]["populated"] is False
+    assert top_fail_aud["wind_impact"]["has_data"] is False
+    assert top_fail_aud["wind_impact"]["wind_kph"] is None
+
+    settled_fail = settle_race(race_fail, results, {"best_tote_win": {"1": 3.5}})
+    assert settled_fail["wind_kph"] is None
+    assert settled_fail["top_runner_factor_populated"]["wind_impact"] is False
+    assert "wind_impact" not in settled_fail["top_runner_factor_scores"]
+
+    # 4) Safe field-level metadata backfill patches BOTH settled & upcoming Ascot 2026-12-12 races
+    #    without overwriting live_win, composite_score, rated_price, win_selection, or settled P/L!
+    store = FirestoreStore(dry_run=True, local_dir=str(tmp_path))
+    store.set_doc(
+        "meetings",
+        "2026-12-12_ascot",
+        {"meeting_slug": "ascot", "date": "2026-12-12", "state": "WA", "display_name": "Ascot", "track_meta": track_meta, "weather": failed_weather},
+        merge=False,
+    )
+    # Seed 1 settled race + 1 live upcoming race at Ascot with failed weather
+    race_settled_doc = {**race_fail, "race_id": "ascot-r1", "meeting_slug": "ascot", "state": "WA", "status": "Settled", "settled": True, "settlement": settled_fail}
+    race_live_doc = {**race_fail, "race_id": "ascot-r8", "meeting_slug": "ascot", "state": "WA", "status": "Open", "settled": False}
+    orig_live_win = race_live_doc["scored_runners"][0]["live_win"]
+    orig_composite = race_live_doc["scored_runners"][0]["composite_score"]
+    orig_rated = race_live_doc["scored_runners"][0]["rated_price"]
+    orig_win_sel = dict(race_live_doc["win_selection"])
+    orig_settled_profit = settled_fail["win_all"]["profit"]
+
+    store.set_doc("races", "ascot-r1", race_settled_doc, merge=False)
+    store.set_doc("races", "ascot-r8", race_live_doc, merge=False)
+    store.set_doc("settlements", "ascot-r1", {**settled_fail, "settlement_id": "ascot-r1", "race_id": "ascot-r1", "meeting_slug": "ascot"}, merge=False)
+
+    summary = run_backfill_wind_metadata(start_date="2026-12-12", end_date="2026-12-12", dry_run=True, store=store, weather_src=w_src)
+    assert summary["races_patched"] == 2
+    assert summary["settled_races_patched"] == 1
+    assert summary["upcoming_races_patched"] == 1
+    assert summary["ascot_today_populated"] == 2 and summary["ascot_today_total"] == 2
+
+    patched_live = store.get_doc("races", "ascot-r8")
+    assert patched_live["wind_kph"] == 4.2
+    assert patched_live["scored_runners"][0]["live_win"] == orig_live_win
+    assert patched_live["scored_runners"][0]["composite_score"] == orig_composite
+    assert patched_live["scored_runners"][0]["rated_price"] == orig_rated
+    assert patched_live["win_selection"] == orig_win_sel
+    live_wind_aud = next(a for a in patched_live["scored_runners"][0]["audit_23pt"] if a["key"] == "wind_impact")
+    assert live_wind_aud["populated"] is True and live_wind_aud["score"] == NEUTRAL_SCORE and live_wind_aud["wind_kph"] == 4.2
+
+    patched_s = store.get_doc("settlements", "ascot-r1")
+    assert patched_s["wind_kph"] == 4.2
+    assert patched_s["top_runner_factor_populated"]["wind_impact"] is True
+    assert patched_s["top_runner_factor_scores"]["wind_impact"] == NEUTRAL_SCORE
+    assert patched_s["win_all"]["profit"] == orig_settled_profit
+    assert patched_s["shadow_v1_0"]["top_runner_factor_populated"]["wind_impact"] is True
+

@@ -734,11 +734,22 @@ function effectiveReturn(
   return defaultReturn;
 }
 
+export function hasValidWeatherWind(weather?: RaceDoc['weather'] | null): boolean {
+  if (!weather) return false;
+  const src = (weather.source || '').trim().toLowerCase();
+  if (!src || src === 'unavailable') return false;
+  const eff = (weather.effect || '').trim().toLowerCase();
+  if (eff === 'no data available' || eff === 'unavailable') return false;
+  const raw = weather.wind_kph ?? weather.wind_speed_kmh;
+  return typeof raw === 'number' && !Number.isNaN(raw) && raw >= 0;
+}
+
 export function computeProfitability(
   settlements: SettlementDoc[],
   overrides: OddsOverrideMap,
   selectedCombinedKeys: string[] = ['win_all'],
-  allowedCategoryKeys?: string[]
+  allowedCategoryKeys?: string[],
+  auditRaces: RaceDoc[] = []
 ): {
   categories: BetCategoryMetrics[];
   overall: BetCategoryMetrics;
@@ -775,6 +786,12 @@ export function computeProfitability(
   const ordered = [...settlements].sort(
     (a, b) => (a.date || '').localeCompare(b.date || '') || (a.race_number || 0) - (b.race_number || 0)
   );
+  const raceHasValidWind = new Set<string>();
+  auditRaces.forEach((r) => {
+    if (r.race_id && hasValidWeatherWind(r.weather)) {
+      raceHasValidWind.add(r.race_id);
+    }
+  });
 
   let winAllCum = 0;
   let winOverlayCum = 0;
@@ -850,8 +867,14 @@ export function computeProfitability(
         const rawScore = fScores[f.key];
         const hasNumericScore = typeof rawScore === 'number' && !Number.isNaN(rawScore);
         const isNonNeutral = hasNumericScore && Math.abs(rawScore - 5.0) > 1e-6;
-        const isPopulated =
+        let isPopulated =
           fPop && f.key in fPop ? Boolean(fPop[f.key]) : isNonNeutral;
+        if (f.key === 'wind_impact' && !isPopulated) {
+          const hasWindKph = typeof s.wind_kph === 'number' && !Number.isNaN(s.wind_kph) && s.wind_kph >= 0;
+          if (hasWindKph || (s.race_id && raceHasValidWind.has(s.race_id))) {
+            isPopulated = true;
+          }
+        }
 
         if (isNonNeutral) st.nonNeutralCount += 1;
         if (!isPopulated) return;

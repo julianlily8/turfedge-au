@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from pipeline.src.sources.betfair_bsp import normalize_horse_name
 from pipeline.src.sources.ladbrokes import _parse_run_iso_date, filter_runs_before_date
+from pipeline.src.sources.weather import has_valid_weather_wind
 
 WEIGHTS_PATH = Path(__file__).resolve().parents[2] / "config" / "factor_weights.json"
 WEIGHTS_V1_PATH = Path(__file__).resolve().parents[2] / "config" / "factor_weights_v1.json"
@@ -1198,9 +1199,17 @@ def score_race_23pt(
         audit["rail_placement"] = {"score": clamp(rail_score), "has_data": True, "reason": rail_reason}
 
         # 3. Wind Speed & Direction Impact
-        if abs(headwind_kmh) < 6.0:
+        wind_populated = has_valid_weather_wind(weather)
+        raw_wind_kph = (
+            weather.get("wind_kph") if weather.get("wind_kph") is not None else weather.get("wind_speed_kmh")
+        )
+        wind_kph_val = round(float(raw_wind_kph), 1) if wind_populated and raw_wind_kph is not None else None
+        if not wind_populated:
+            wind_score = NEUTRAL_SCORE
+            wind_reason = "No weather data available"
+        elif abs(headwind_kmh) < 6.0:
             wind_score = 5.0
-            wind_reason = f"{weather.get('effect', 'Calm')} ({weather.get('wind_speed_kmh', 0)} km/h); negligible pace bias."
+            wind_reason = f"{weather.get('effect', 'Calm')} ({wind_kph_val} km/h); negligible pace bias."
         elif headwind_kmh >= 6.0:
             if is_leader:
                 wind_score = clamp(5.0 - min(2.2, headwind_kmh / 10.0))
@@ -1210,7 +1219,7 @@ def score_race_23pt(
                 wind_reason = f"{weather.get('effect')} ({headwind_kmh:.0f} km/h headwind) aids horses with cover."
             else:
                 wind_score = 5.6
-                wind_reason = f"Can take cover into {weather.get('effect').lower()}."
+                wind_reason = f"Can take cover into {str(weather.get('effect') or 'headwind').lower()}."
         else:
             tw = abs(headwind_kmh)
             if is_on_pace:
@@ -1219,7 +1228,13 @@ def score_race_23pt(
             else:
                 wind_score = clamp(5.0 - min(1.5, tw / 12.0))
                 wind_reason = f"{weather.get('effect')} makes reeling in leaders harder."
-        audit["wind_impact"] = {"score": clamp(wind_score), "has_data": weather.get("source") != "Unavailable", "reason": wind_reason}
+        audit["wind_impact"] = {
+            "score": clamp(wind_score),
+            "has_data": wind_populated,
+            "populated": wind_populated,
+            "wind_kph": wind_kph_val,
+            "reason": wind_reason,
+        }
 
         # 4. Current Meeting Track Bias
         if meeting_bias.get("sample_size", 0) == 0:
@@ -1981,19 +1996,20 @@ def score_race_23pt(
             sc = float(entry["score"])
             weighted_pts = round((sc / 10.0) * w, 3)
             composite += weighted_pts
-            audit_list.append(
-                {
-                    "key": key,
-                    "label": fm["label"],
-                    "category": fm["category"],
-                    "weight": w,
-                    "score": round(sc, 2),
-                    "weighted_points": weighted_pts,
-                    "has_data": bool(entry["has_data"]),
-                    "populated": bool(entry.get("populated", entry["has_data"])),
-                    "reason": entry["reason"],
-                }
-            )
+            audit_item: Dict[str, Any] = {
+                "key": key,
+                "label": fm["label"],
+                "category": fm["category"],
+                "weight": w,
+                "score": round(sc, 2),
+                "weighted_points": weighted_pts,
+                "has_data": bool(entry["has_data"]),
+                "populated": bool(entry.get("populated", entry["has_data"])),
+                "reason": entry["reason"],
+            }
+            if "wind_kph" in entry:
+                audit_item["wind_kph"] = entry["wind_kph"]
+            audit_list.append(audit_item)
 
         composite_100 = round((composite / total_weight) * 100.0, 2)
 

@@ -25,6 +25,7 @@ from pipeline.src.sources.news_rss import (
     load_archived_youtube_sentiments,
 )
 from pipeline.src.sources.youtube import load_configured_youtube_urls
+from pipeline.src.sources.weather import WeatherSource, has_valid_weather_wind
 from pipeline.src.sources.youtube_feed import build_video_metadata_text, format_youtube_sentiments_text
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -118,6 +119,7 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
 
     http = PoliteHttpClient(min_delay_seconds=3.0)
     ladbrokes = LadbrokesSource(http)
+    weather_src = WeatherSource(http)
     news_rss = NewsRssSource(http)
     gemini = GeminiBatchAnalyzer()
     yt_fs_config = store.get_doc("config", "youtube_previews")
@@ -128,6 +130,23 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
         meeting = store.get_doc("meetings", meeting_doc_id) or {}
         track_meta = meeting.get("track_meta") or {}
         weather = meeting.get("weather") or {}
+        weather_refreshed = False
+        if not has_valid_weather_wind(weather) and track_meta:
+            repaired_weather = weather_src.fetch_track_weather(track_meta, target_date=date_str)
+            if has_valid_weather_wind(repaired_weather):
+                weather = repaired_weather
+                weather_refreshed = True
+                logger.info(
+                    "Repaired missing morning weather for %s during pre-jump: %s (%s km/h)",
+                    meeting.get("display_name") or slug,
+                    weather.get("source"),
+                    weather.get("wind_kph"),
+                )
+        meeting_wind_kph = (
+            round(float(weather.get("wind_kph") if weather.get("wind_kph") is not None else weather.get("wind_speed_kmh")), 1)
+            if has_valid_weather_wind(weather)
+            else None
+        )
         meeting_name = meeting.get("display_name") or pending_races[0].get("meeting_name") or slug
 
         # Compute live Current Meeting Track Bias from any earlier finalized/settled races at this venue today
@@ -303,6 +322,8 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 "track_condition": live_ev["track_condition"],
                 "track_condition_band": live_ev["track_condition_band"],
                 "rail_position": live_ev["rail_position"],
+                "weather": weather,
+                "wind_kph": meeting_wind_kph,
                 "meeting_bias": race_bias,
                 "scored_runners": live_ev["scored_runners"],
                 "win_selection": pricing["win_selection"],
@@ -337,6 +358,9 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             if latest_live_track_cond:
                 meeting_patch["track_condition"] = latest_live_track_cond
                 meeting_patch["track_condition_band"] = normalize_track_condition_band(latest_live_track_cond)
+            if weather_refreshed:
+                meeting_patch["weather"] = weather
+                meeting_patch["wind_kph"] = meeting_wind_kph
             store.set_doc("meetings", meeting_doc_id, meeting_patch, merge=True)
 
 

@@ -19,6 +19,7 @@ from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.jobs.pre_jump_analyze import parse_utc_timestamp
 from pipeline.src.sources.betfair_bsp import BetfairBspSource
 from pipeline.src.sources.ladbrokes import LadbrokesSource
+from pipeline.src.sources.weather import has_valid_weather_wind
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 logger = logging.getLogger("post_race_settle")
@@ -257,15 +258,19 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
                 # Keep top_runner_factor_scores & top_runner_factor_populated in sync for Tab 2 Factor Attribution (never alters picks/P&L)
                 top_runner = (r.get("scored_runners") or [None])[0]
                 if r.get("settled") and top_runner:
-                    f_scores = {
-                        a["key"]: a["score"]
-                        for a in (top_runner.get("audit_23pt") or [])
-                        if a.get("has_data") or a.get("populated")
-                    }
-                    f_pop = {
-                        a["key"]: bool(a.get("populated", a.get("has_data", False)))
-                        for a in (top_runner.get("audit_23pt") or [])
-                    }
+                    w_valid = has_valid_weather_wind(r.get("weather"))
+                    f_scores: Dict[str, Any] = {}
+                    f_pop: Dict[str, bool] = {}
+                    for a in (top_runner.get("audit_23pt") or []):
+                        fk = a.get("key")
+                        if not fk:
+                            continue
+                        is_p = bool(a.get("populated", a.get("has_data", False)))
+                        if fk == "wind_impact":
+                            is_p = is_p or w_valid
+                        f_pop[fk] = is_p
+                        if is_p or a.get("has_data"):
+                            f_scores[fk] = a["score"]
                     existing_s = r.get("settlement") or store.get_doc("settlements", r["race_id"])
                     if isinstance(existing_s, dict) and existing_s.get("settlement_id"):
                         existing_s["top_runner_factor_scores"] = f_scores

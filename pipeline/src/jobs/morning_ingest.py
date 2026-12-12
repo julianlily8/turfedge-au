@@ -28,7 +28,7 @@ from pipeline.src.sources.news_rss import (
     load_archived_youtube_sentiments,
 )
 from pipeline.src.sources.nsw_freefields import NswFreeFieldsSource, parse_ladbrokes_blog_notes
-from pipeline.src.sources.weather import WeatherSource
+from pipeline.src.sources.weather import WeatherSource, has_valid_weather_wind
 from pipeline.src.sources.youtube import load_configured_youtube_urls
 from pipeline.src.sources.youtube_feed import YouTubeFeedDiscovery, format_youtube_sentiments_text
 
@@ -228,6 +228,11 @@ def run_morning_ingest(
         logger.info("Ingesting %s (%s, %s) — %d races", meeting["display_name"], meeting["state"], meeting["tier"], len(meeting["races"]))
 
         weather = weather_src.fetch_track_weather(meeting["track_meta"])
+        meeting_wind_kph = (
+            round(float(weather.get("wind_kph") if weather.get("wind_kph") is not None else weather.get("wind_speed_kmh")), 1)
+            if has_valid_weather_wind(weather)
+            else None
+        )
         meeting_bias = compute_meeting_bias([])
         manual_yt_urls = load_configured_youtube_urls(date_str, slug, firestore_config=yt_fs_config)
 
@@ -490,6 +495,7 @@ def run_morning_ingest(
                 "track_direction": ev.get("track_direction") or meeting["track_meta"].get("turning"),
                 "track_home_straight": ev.get("track_home_straight") or meeting["track_meta"].get("home_straight_m"),
                 "weather": weather,
+                "wind_kph": meeting_wind_kph,
                 "meeting_bias": meeting_bias,
                 "race_comment": ev.get("race_comment") or "",
                 "prize_money": ev.get("prize_money", 0.0),

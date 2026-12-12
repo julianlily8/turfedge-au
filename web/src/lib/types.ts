@@ -7,6 +7,7 @@ export interface AuditFactor {
   weighted_points: number;
   has_data: boolean;
   populated?: boolean;
+  wind_kph?: number | null;
   reason: string;
 }
 
@@ -142,8 +143,9 @@ export interface WeatherInfo {
   temperature_c: number | null;
   rain_chance_pct: number;
   rain_expected_mm: number;
-  wind_speed_kmh: number;
-  wind_from_deg: number;
+  wind_speed_kmh: number | null;
+  wind_kph?: number | null;
+  wind_from_deg: number | null;
   wind_compass: string;
   home_straight_bearing: number;
   headwind_kmh: number;
@@ -348,6 +350,7 @@ export interface SettlementDoc {
   distance?: number;
   distance_band: string;
   fluc_direction: string;
+  wind_kph?: number | null;
   top4_order?: number[];
   win_all?: SettledWinBet | null;
   win_overlay?: SettledWinBet | null;

@@ -19,6 +19,7 @@ from pipeline.src.engine.scorer_23pt import (
     resolve_model_version_for_date,
 )
 from pipeline.src.sources.betfair_bsp import normalize_horse_name
+from pipeline.src.sources.weather import has_valid_weather_wind
 
 
 def _finish_position_map(results: List[Dict[str, Any]]) -> Dict[int, int]:
@@ -300,17 +301,27 @@ def settle_race(
         }
 
     # Capture top runner's 25-point factor scores & explicit `populated` booleans for Tab 2 Factor Attribution!
+    weather_obj = race.get("weather") or {}
+    weather_wind_valid = has_valid_weather_wind(weather_obj)
+    raw_w_kph = weather_obj.get("wind_kph") if weather_obj.get("wind_kph") is not None else weather_obj.get("wind_speed_kmh")
+    race_wind_kph = round(float(raw_w_kph), 1) if weather_wind_valid and raw_w_kph is not None else None
+
     top_runner = (race.get("scored_runners") or [None])[0]
-    factor_scores = (
-        {a["key"]: a["score"] for a in top_runner.get("audit_23pt", []) if a.get("has_data") or a.get("populated")}
-        if top_runner
-        else {}
-    )
-    factor_populated = (
-        {a["key"]: bool(a.get("populated", a.get("has_data", False))) for a in top_runner.get("audit_23pt", [])}
-        if top_runner
-        else {}
-    )
+    factor_scores: Dict[str, Any] = {}
+    factor_populated: Dict[str, bool] = {}
+    if top_runner:
+        for a in top_runner.get("audit_23pt", []):
+            fk = a.get("key")
+            if not fk:
+                continue
+            is_pop = bool(a.get("populated", a.get("has_data", False)))
+            if fk == "wind_impact":
+                is_pop = is_pop or weather_wind_valid
+                if race_wind_kph is None and is_pop and a.get("wind_kph") is not None:
+                    race_wind_kph = round(float(a["wind_kph"]), 1)
+            factor_populated[fk] = is_pop
+            if is_pop or a.get("has_data"):
+                factor_scores[fk] = a["score"]
     fluc_dir = (
         (win_bet or {}).get("fluc_direction")
         or ((win_sel or {}).get("market_fluc") or {}).get("direction")
@@ -333,6 +344,7 @@ def settle_race(
         "distance": race.get("distance", 0),
         "distance_band": race.get("distance_band", "Sprint"),
         "fluc_direction": fluc_dir,
+        "wind_kph": race_wind_kph,
         "top4_order": top4_order,
         "win_all": win_bet,
         "win_overlay": overlay_bet,
