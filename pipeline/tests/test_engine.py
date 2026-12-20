@@ -2672,4 +2672,79 @@ def test_unplaced_top4_only_runner_is_loss_not_false_void_and_scratched_stays_vo
     assert settled_scr["shadow_v1_0"]["win_all"]["scratched"] is True
 
 
+def test_early_quadrella_excluded_and_abandoned_fd_quaddie_algebra():
+    from pipeline.src.engine.settlement import _settle_quaddie_ticket
+    from pipeline.src.sources.ladbrokes import LadbrokesSource
+
+    # 1) Early Quadrella must NEVER pollute main dividends["quaddie"]
+    r4_divs = LadbrokesSource._parse_dividends(
+        [
+            {"product_name": "Early Quadrella", "dividend": 940.6},
+            {"product_name": "Exacta", "dividend": 76.1},
+        ]
+    )
+    assert r4_divs["quaddie"] is None
+    assert r4_divs["exacta"] == 76.1
+
+    r7_divs = LadbrokesSource._parse_dividends(
+        [
+            {"product_name": "Quadrella", "dividend": 7.6},
+        ]
+    )
+    assert r7_divs["quaddie"] == 7.6
+
+    # 2) Ipswich 2026-12-16 scenario: R4 ran (#6 won), R5-R7 abandoned (FD), official main Quaddie div = $7.60
+    #    Also confirm R4's stale $940.60 cannot override R7's $7.60!
+    race_by_id = {
+        "r4": {
+            "race_id": "r4",
+            "race_number": 4,
+            "status": "Settled",
+            "scratched_numbers": [2],
+            "results": [{"position": 1, "runner_number": 6, "name": "Tuhinga"}],
+            "dividends": {"quaddie": 940.6},  # stale early quaddie guard
+        },
+        "r5": {"race_id": "r5", "race_number": 5, "status": "Abandoned", "results": [], "dividends": {}},
+        "r6": {"race_id": "r6", "race_number": 6, "status": "Abandoned", "results": [], "dividends": {}},
+        "r7": {"race_id": "r7", "race_number": 7, "status": "Abandoned", "results": [], "dividends": {"quaddie": 7.6}},
+    }
+
+    # (a) Ticket missing Leg 1 winner (#6): 7,3 / 8,11 / 9,5,6 / 5,11,4 (36 combos) -> L (3/4 legs, -$10.00)
+    miss_ticket = {
+        "display": "7,3 / 8,11 / 9,5,6 / 5,11,4",
+        "combinations": 36,
+        "legs": [
+            {"race_id": "r4", "race_number": 4, "runner_numbers": [7, 3]},
+            {"race_id": "r5", "race_number": 5, "runner_numbers": [8, 11]},
+            {"race_id": "r6", "race_number": 6, "runner_numbers": [9, 5, 6]},
+            {"race_id": "r7", "race_number": 7, "runner_numbers": [5, 11, 4]},
+        ],
+    }
+    q_miss = _settle_quaddie_ticket(miss_ticket, race_by_id)
+    assert q_miss["status"] == "SETTLED" and q_miss["void"] is False
+    assert q_miss["dividend"] == 7.6
+    assert q_miss["abandoned_legs"] == [5, 6, 7]
+    assert q_miss["legs_won"] == 3 and q_miss["won"] is False
+    assert q_miss["effective_stake"] == 10.0 and q_miss["return"] == 0.0 and q_miss["profit"] == -10.0
+
+    # (b) Ticket holding Leg 1 winner (#6 of 2 runners = 50% of $10 = $5.00 on #6):
+    #     hit_count = 1 * 2 * 3 * 3 = 18; payout = 7.60 * (10 / 36) * 18 = $38.00 (exact 50% stake proportion!)
+    hit_ticket = {
+        "display": "6,3 / 8,11 / 9,5,6 / 5,11,4",
+        "combinations": 36,
+        "legs": [
+            {"race_id": "r4", "race_number": 4, "runner_numbers": [6, 3]},
+            {"race_id": "r5", "race_number": 5, "runner_numbers": [8, 11]},
+            {"race_id": "r6", "race_number": 6, "runner_numbers": [9, 5, 6]},
+            {"race_id": "r7", "race_number": 7, "runner_numbers": [5, 11, 4]},
+        ],
+    }
+    q_hit = _settle_quaddie_ticket(hit_ticket, race_by_id)
+    assert q_hit["won"] is True and q_hit["legs_won"] == 4
+    assert q_hit["dividend"] == 7.6
+    assert q_hit["hit_count"] == 18
+    assert q_hit["return"] == 38.00 and q_hit["profit"] == 28.00
+
+
+
 

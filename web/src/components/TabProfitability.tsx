@@ -105,6 +105,63 @@ const ROLLING_WINDOW_OPTIONS: { key: RollingWindow; label: string }[] = [
   { key: 'all', label: 'All-Time' },
 ];
 
+function fmtSignedDollar(val: number): string {
+  const abs = Math.abs(val).toFixed(2);
+  if (val > 0) return `+$${abs}`;
+  if (val < 0) return `-$${abs}`;
+  return `+$0.00`;
+}
+
+function fmtStakeDollar(val: number): string {
+  return Math.abs(val - Math.round(val)) < 1e-6 ? `$${Math.round(val)}` : `$${val.toFixed(2)}`;
+}
+
+function renderComboWithScratchings(comboText: string, scratchedRunners?: number[]) {
+  if (!scratchedRunners || scratchedRunners.length === 0) {
+    return comboText;
+  }
+  const scrSet = new Set(scratchedRunners.map((n) => String(n)));
+  const legs = comboText.split(' / ');
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <span>
+        {legs.map((leg, legIdx) => (
+          <React.Fragment key={legIdx}>
+            {legIdx > 0 && <span className="text-slate-500"> / </span>}
+            {leg.split(',').map((tok, tokIdx) => {
+              const clean = tok.trim();
+              const isScr = scrSet.has(clean);
+              return (
+                <React.Fragment key={tokIdx}>
+                  {tokIdx > 0 && ','}
+                  {isScr ? (
+                    <span
+                      title={`#${clean} Scratched`}
+                      className="text-rose-400/80 line-through decoration-rose-400"
+                    >
+                      {clean}
+                    </span>
+                  ) : (
+                    <span>{clean}</span>
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </React.Fragment>
+        ))}
+      </span>
+      {scratchedRunners.map((rn) => (
+        <span
+          key={rn}
+          className="rounded bg-rose-500/15 px-1 py-0.2 font-sans text-[9px] font-bold text-rose-300 ring-1 ring-rose-500/30"
+        >
+          #{rn} SCR
+        </span>
+      ))}
+    </span>
+  );
+}
+
 function renderStateMetricCell(metric: StateBetMetric) {
   if (metric.bets <= 0) {
     return <span className="text-slate-500">—</span>;
@@ -707,10 +764,10 @@ export function TabProfitability({
               stats.overall.netProfit >= 0 ? 'text-emerald-400' : 'text-rose-400'
             }`}
           >
-            {stats.overall.netProfit >= 0 ? '+' : ''}${stats.overall.netProfit.toFixed(2)}
+            {fmtSignedDollar(stats.overall.netProfit)}
           </div>
           <div className="mt-1 text-xs text-slate-400 tabular-nums">
-            Staked ${stats.overall.totalStaked.toFixed(0)} · Return ${stats.overall.totalReturn.toFixed(2)} ({stats.effectiveRollupCount} unique vehicle{stats.effectiveRollupCount === 1 ? '' : 's'})
+            Staked {fmtStakeDollar(stats.overall.totalStaked)} · Return ${stats.overall.totalReturn.toFixed(2)} ({stats.effectiveRollupCount} unique vehicle{stats.effectiveRollupCount === 1 ? '' : 's'})
           </div>
         </div>
 
@@ -755,7 +812,7 @@ export function TabProfitability({
                 </strong>
               </div>
               <div className="mt-0.5 text-[11px] text-slate-400 tabular-nums">
-                Net {stats.topVehicle.netProfit >= 0 ? '+' : ''}${stats.topVehicle.netProfit.toFixed(2)} · {stats.topVehicle.wins}/{stats.topVehicle.bets} bets
+                Net {fmtSignedDollar(stats.topVehicle.netProfit)} · {stats.topVehicle.wins}/{stats.topVehicle.bets} bets
               </div>
             </>
           ) : (
@@ -777,7 +834,7 @@ export function TabProfitability({
             {(winOverlay?.potPct || 0).toFixed(1)}% POT
           </div>
           <div className="mt-1 text-xs text-slate-300 tabular-nums">
-            Net {(winOverlay?.netProfit || 0) >= 0 ? '+' : ''}${(winOverlay?.netProfit || 0).toFixed(2)} · SR{' '}
+            Net {fmtSignedDollar(winOverlay?.netProfit || 0)} · SR{' '}
             {(winOverlay?.strikeRatePct || 0).toFixed(1)}% ({winOverlay?.bets || 0} bets)
           </div>
         </div>
@@ -796,7 +853,7 @@ export function TabProfitability({
             {(winAll?.potPct || 0).toFixed(1)}% POT
           </div>
           <div className="mt-1 text-xs text-slate-400 tabular-nums">
-            Net {(winAll?.netProfit || 0) >= 0 ? '+' : ''}${(winAll?.netProfit || 0).toFixed(2)} · SR{' '}
+            Net {fmtSignedDollar(winAll?.netProfit || 0)} · SR{' '}
             {(winAll?.strikeRatePct || 0).toFixed(1)}% ({winAll?.bets || 0} bets)
           </div>
         </div>
@@ -841,7 +898,7 @@ export function TabProfitability({
                   {topFlucBenchmark.fixedSpPotPct.toFixed(1)}% POT
                 </span>
                 <span className="text-xs font-semibold text-slate-200">
-                  {topFlucBenchmark.fixedSpNet >= 0 ? '+' : ''}${topFlucBenchmark.fixedSpNet.toFixed(2)}
+                  {fmtSignedDollar(topFlucBenchmark.fixedSpNet)}
                 </span>
               </div>
               <div className="mt-0.5 text-[11px] text-slate-400">
@@ -863,7 +920,7 @@ export function TabProfitability({
                   {topFlucBenchmark.topFlucPotPct.toFixed(1)}% POT
                 </span>
                 <span className="text-xs font-semibold text-slate-100">
-                  {topFlucBenchmark.topFlucNet >= 0 ? '+' : ''}${topFlucBenchmark.topFlucNet.toFixed(2)}
+                  {fmtSignedDollar(topFlucBenchmark.topFlucNet)}
                 </span>
               </div>
               <div className="mt-0.5 text-[11px] text-slate-300">
@@ -889,7 +946,7 @@ export function TabProfitability({
                     topFlucBenchmark.netDelta >= 0 ? 'text-emerald-300' : 'text-amber-300'
                   }`}
                 >
-                  {topFlucBenchmark.netDelta >= 0 ? '+' : ''}${topFlucBenchmark.netDelta.toFixed(2)}
+                  {fmtSignedDollar(topFlucBenchmark.netDelta)}
                 </span>
               </div>
               <div className="mt-0.5 text-[11px] text-slate-400">
@@ -978,7 +1035,7 @@ export function TabProfitability({
                               c.netProfit > 0 ? 'text-emerald-400' : c.netProfit < 0 ? 'text-rose-400' : 'text-slate-400'
                             }`}
                           >
-                            {c.netProfit >= 0 ? '+' : ''}${c.netProfit.toFixed(2)}
+                            {fmtSignedDollar(c.netProfit)}
                           </td>
                           <td className="px-4 py-2.5 text-right">
                             <span
@@ -1020,7 +1077,7 @@ export function TabProfitability({
                       : 'text-slate-300'
                   }`}
                 >
-                  {stats.overall.netProfit >= 0 ? '+' : ''}${stats.overall.netProfit.toFixed(2)}
+                  {fmtSignedDollar(stats.overall.netProfit)}
                 </td>
                 <td className="px-4 py-3 text-right">
                   <span
@@ -1550,6 +1607,14 @@ export function TabProfitability({
                                       : ''}
                                   </span>
                                 )}
+                                {(s.quaddie.abandoned_legs && s.quaddie.abandoned_legs.length > 0 && !s.quaddie.void) && (
+                                  <span
+                                    title={`Abandoned FD legs: ${s.quaddie.abandoned_legs.map((r) => `R${r}`).join(', ')}`}
+                                    className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-300 ring-1 ring-amber-500/30"
+                                  >
+                                    FD · {s.quaddie.abandoned_legs.map((r) => `R${r}`).join(',')} ABAND
+                                  </span>
+                                )}
                               </div>
                             </div>
                           ) : s.win_all ? (
@@ -1602,7 +1667,7 @@ export function TabProfitability({
                                       ? `Subset of Win bets meeting the Live > Rated value overlay threshold (not double-staked $10 in Row Net). ${b.comboText}`
                                       : `${b.label}: ${b.comboText}${
                                           isUnderStakeWin
-                                            ? ` (Under-stake hit: returned $${b.effectiveReturn.toFixed(2)} on $${b.stake.toFixed(0)})`
+                                            ? ` (Under-stake hit: returned $${b.effectiveReturn.toFixed(2)} on ${fmtStakeDollar(b.stake)})`
                                             : ''
                                         }`
                                   }
@@ -1624,9 +1689,17 @@ export function TabProfitability({
                                   {b.isPartial && (
                                     <span
                                       className="rounded bg-amber-500/20 px-1 py-0.2 text-[9px] font-bold text-amber-300"
-                                      title={`Partial scratching refund: $${b.stake.toFixed(2)} live · $${(b.refund ?? 0).toFixed(2)} ref`}
+                                      title={`Partial scratching refund: ${b.combosLive ?? '?'}/${b.combosOrig ?? '?'} live · $${b.stake.toFixed(2)} staked · $${(b.refund ?? 0).toFixed(2)} ref`}
                                     >
                                       PARTIAL ${b.stake.toFixed(2)}
+                                    </span>
+                                  )}
+                                  {b.abandonedLegs && b.abandonedLegs.length > 0 && b.status !== 'VOID' && (
+                                    <span
+                                      className="rounded bg-amber-500/20 px-1 py-0.2 text-[9px] font-bold text-amber-300"
+                                      title={`Abandoned FD legs: ${b.abandonedLegs.map((r) => `R${r}`).join(', ')}`}
+                                    >
+                                      FD
                                     </span>
                                   )}
                                   {b.hasSubstitutions && (
@@ -1660,7 +1733,7 @@ export function TabProfitability({
                             rowNet > 0 ? 'text-emerald-400' : rowNet < 0 ? 'text-rose-400' : 'text-slate-400'
                           }`}
                         >
-                          {rowNet >= 0 ? '+' : ''}${rowNet.toFixed(2)}
+                          {fmtSignedDollar(rowNet)}
                         </td>
                         <td className="px-3 py-2.5 text-slate-400">
                           {isOpen ? <ChevronUp className="h-4 w-4" /> : <ChevronDown className="h-4 w-4" />}
@@ -1691,38 +1764,47 @@ export function TabProfitability({
                                   <div className="flex items-center justify-between gap-2">
                                     <div className="flex flex-wrap items-center gap-1.5">
                                       <span className="font-bold text-slate-100">{b.label}</span>
-                                      {b.isPartial && (
-                                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-300 ring-1 ring-amber-500/30">
-                                          PARTIAL · ${b.stake.toFixed(2)} live · ${(b.refund ?? 0).toFixed(2)} ref
-                                        </span>
-                                      )}
                                       {b.hasSubstitutions && (
                                         <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase text-sky-300 ring-1 ring-sky-500/30">
                                           SUB{(b.substitutions || []).some((sub) => sub.duplicate_share) ? ' · 2× SHARE' : ''}
                                         </span>
                                       )}
+                                      {b.abandonedLegs && b.abandonedLegs.length > 0 && b.status !== 'VOID' && (
+                                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-300 ring-1 ring-amber-500/30">
+                                          FD · {b.abandonedLegs.map((r) => `R${r}`).join(',')} ABAND
+                                        </span>
+                                      )}
                                     </div>
-                                    <span
-                                      className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                        b.status === 'W' && b.profit < 0
-                                          ? 'bg-amber-500/20 text-amber-300'
+                                    <div className="flex flex-wrap items-center justify-end gap-1">
+                                      {b.isPartial && (
+                                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300 ring-1 ring-amber-500/30">
+                                          PARTIAL REFUND
+                                        </span>
+                                      )}
+                                      <span
+                                        className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                          b.status === 'W' && b.profit < 0
+                                            ? 'bg-amber-500/20 text-amber-300'
+                                            : b.status === 'W'
+                                            ? 'bg-emerald-500/20 text-emerald-300'
+                                            : b.status === 'VOID'
+                                            ? 'bg-amber-500/20 text-amber-300'
+                                            : 'bg-slate-800 text-slate-400'
+                                        }`}
+                                      >
+                                        {b.status === 'W' && b.profit < 0
+                                          ? 'WON (UNDER STAKE)'
                                           : b.status === 'W'
-                                          ? 'bg-emerald-500/20 text-emerald-300'
+                                          ? 'WON'
                                           : b.status === 'VOID'
-                                          ? 'bg-amber-500/20 text-amber-300'
-                                          : 'bg-slate-800 text-slate-400'
-                                      }`}
-                                    >
-                                      {b.status === 'W' && b.profit < 0
-                                        ? 'WON (UNDER STAKE)'
-                                        : b.status === 'W'
-                                        ? 'WON'
-                                        : b.status === 'VOID'
-                                        ? 'VOID ($0)'
-                                        : 'LOST'}
-                                    </span>
+                                          ? 'VOID ($0)'
+                                          : 'LOST'}
+                                      </span>
+                                    </div>
                                   </div>
-                                  <div className="mt-1 font-mono text-[11px] text-slate-200">{b.comboText}</div>
+                                  <div className="mt-1 font-mono text-[11px] text-slate-200">
+                                    {renderComboWithScratchings(b.comboText, b.scratchedRunners)}
+                                  </div>
                                   {b.subText && <div className="mt-0.5 text-[10px] text-slate-400">{b.subText}</div>}
                                   {b.hasSubstitutions && b.substitutions && b.substitutions.length > 0 && (
                                     <div className="mt-1.5 rounded-lg border border-sky-500/25 bg-sky-950/20 px-2 py-1 text-[10px] text-sky-200">
@@ -1746,11 +1828,11 @@ export function TabProfitability({
 
                                   <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-800 pt-2">
                                     <div className="text-[11px] text-slate-300">
-                                      Stake ${b.stake.toFixed(b.isPartial ? 2 : 0)}
+                                      Stake {fmtStakeDollar(b.stake)}
                                       {b.isPartial && b.refund ? ` (+$${b.refund.toFixed(2)} ref)` : ''} → Return{' '}
                                       <strong className="text-white">${b.effectiveReturn.toFixed(2)}</strong>{' '}
                                       <span className={b.profit >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
-                                        ({b.profit >= 0 ? '+' : ''}${b.profit.toFixed(2)})
+                                        ({fmtSignedDollar(b.profit)})
                                       </span>
                                     </div>
                                     {b.status !== 'VOID' && b.betKey !== 'win_overlay' && (

@@ -773,7 +773,7 @@ class LadbrokesSource:
                 or "superfecta" in pname_raw
             ):
                 exotics["first4"].append(val)
-            elif "quaddie" in pname_norm or "quadrella" in pname_norm:
+            elif ("quaddie" in pname_norm or "quadrella" in pname_norm) and "early" not in pname_norm:
                 exotics["quaddie"].append(val)
 
         return {

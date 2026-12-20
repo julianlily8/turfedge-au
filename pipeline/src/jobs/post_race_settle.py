@@ -210,12 +210,14 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
                 continue
 
         if status.lower() == "abandoned" and not results:
-            if status_lower != "abandoned":
-                aband_update = {
+            if status_lower != "abandoned" or (dividends and dividends.get("quaddie")):
+                aband_update: Dict[str, Any] = {
                     "status": "Abandoned",
                     "settled": False,
                     "updated_at": now_utc.isoformat(),
                 }
+                if dividends:
+                    aband_update["dividends"] = dividends
                 store.set_doc("races", race["race_id"], aband_update, merge=True)
                 race = {**race, **aband_update}
             by_meeting[slug].append(race)

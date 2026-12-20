@@ -291,10 +291,14 @@ def _settle_quaddie_ticket(
             return None  # Not all 4 legs finalized yet
         if is_abandoned_leg and not has_results:
             abandoned_leg_nums.append(int(leg["race_number"]))
+        leg_races.append(r)
+
+    # Prefer final leg's main Quaddie dividend first so an Early Quaddie on R4 never overrides R7/R8
+    for r in reversed(leg_races):
         q_div = (r.get("dividends") or {}).get("quaddie")
         if q_div and float(q_div) > 0:
             quaddie_div = float(q_div)
-        leg_races.append(r)
+            break
 
     combos_orig = int(ticket.get("combinations") or 0)
     if combos_orig <= 0:

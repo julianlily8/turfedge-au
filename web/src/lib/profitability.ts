@@ -372,6 +372,7 @@ export interface LedgerBetDetail {
   scratchedRunners?: number[];
   hasSubstitutions?: boolean;
   substitutions?: QuaddieSubstitution[];
+  abandonedLegs?: number[];
   hitCount?: number;
   overrideKey: string;
   hasOverride: boolean;
@@ -512,11 +513,14 @@ export function getLedgerBetDetails(
     if (!bet || bet.skipped) return;
     const isVoid = isExoticVoid(bet);
     const effStake = isVoid ? 0 : getEffectiveStake(bet);
+    const origStake = bet.original_stake ?? 10;
     const refundAmt =
       typeof bet.refund === 'number'
         ? Math.round(bet.refund * 100) / 100
         : isVoid
-        ? Math.round((bet.original_stake ?? 10) * 100) / 100
+        ? Math.round(origStake * 100) / 100
+        : effStake > 0 && effStake < origStake - 0.005
+        ? Math.round((origStake - effStake) * 100) / 100
         : 0;
     const isPartial = Boolean(
       !isVoid &&
@@ -526,7 +530,8 @@ export function getLedgerBetDetails(
             typeof bet.combos_live === 'number' &&
             bet.combos_live > 0 &&
             bet.combos_live < bet.combos_orig) ||
-          refundAmt > 0.005)
+          refundAmt > 0.005 ||
+          (effStake > 0 && effStake < origStake - 0.005))
     );
     const oKey = overrideKey(s.settlement_id, key);
     const ov = overrides[oKey];
@@ -535,10 +540,10 @@ export function getLedgerBetDetails(
     const combosLive = bet.combos_live ?? (isVoid ? 0 : bet.combinations);
     const subParts: string[] = [];
     if (isVoid) {
-      subParts.push(`0/${combosOrig} combos live · $${refundAmt.toFixed(2)} refunded (all combos scratched)`);
+      subParts.push(`0/${combosOrig} live · $${refundAmt.toFixed(2)} refunded (all combos scratched)`);
     } else if (isPartial) {
       subParts.push(
-        `$${effStake.toFixed(2)} live · $${refundAmt.toFixed(2)} ref (${combosLive}/${combosOrig} combos · ${bet.flexi_pct.toFixed(1)}% flexi)`
+        `${combosLive}/${combosOrig} live (${combosOrig} orig combos) · $${effStake.toFixed(2)} staked · $${refundAmt.toFixed(2)} ref · ${bet.flexi_pct.toFixed(1)}% flexi`
       );
     } else {
       subParts.push(`${combosOrig} combos · ${bet.flexi_pct.toFixed(1)}% flexi`);
@@ -585,6 +590,7 @@ export function getLedgerBetDetails(
     const hitCount = q.hit_count && q.hit_count > 1 ? q.hit_count : 1;
     const subs = q.substitutions || [];
     const hasSubs = Boolean(q.has_substitutions || subs.length > 0);
+    const abandonedLegs = q.abandoned_legs || [];
     const oKey = overrideKey(s.settlement_id, 'quaddie');
     const ov = overrides[oKey];
     const ret = isVoid
@@ -595,6 +601,9 @@ export function getLedgerBetDetails(
       subParts.push(`Abandoned Quaddie · $${refundAmt.toFixed(2)} refunded`);
     } else {
       subParts.push(`${q.legs_won ?? 0}/4 legs · ${q.combos_orig ?? q.combinations} combos · ${q.flexi_pct.toFixed(1)}% flexi`);
+      if (abandonedLegs.length > 0) {
+        subParts.push(`FD legs: ${abandonedLegs.map((r) => `R${r}`).join(', ')} abandoned`);
+      }
       if (q.won && hitCount > 1) {
         subParts.push(`${hitCount}× duplicate share`);
       }
@@ -627,6 +636,7 @@ export function getLedgerBetDetails(
       combosOrig: q.combos_orig ?? q.combinations,
       hasSubstitutions: hasSubs,
       substitutions: subs,
+      abandonedLegs,
       hitCount,
       overrideKey: oKey,
       hasOverride: ov !== undefined,
