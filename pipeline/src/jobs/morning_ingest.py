@@ -25,6 +25,7 @@ from pipeline.src.sources.news_rss import (
     NewsRssSource,
     archive_pre_race_intel,
     load_archived_pre_race_intel,
+    load_archived_ra_form,
     load_archived_youtube_sentiments,
 )
 from pipeline.src.sources.nsw_freefields import NswFreeFieldsSource, parse_ladbrokes_blog_notes
@@ -388,12 +389,21 @@ def run_morning_ingest(
             state=meeting["state"],
             aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["display_name"]],
         )
-        ra_meeting_form = ra_form.fetch_meeting_form(
-            date_str=date_str,
-            state=meeting["state"],
-            meeting_name=meeting["display_name"],
-            aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["name"]],
-        )
+        cached_ra_form = None if force else load_archived_ra_form(store, date_str, slug)
+        if cached_ra_form:
+            logger.info(
+                "Reusing cached Racing Australia Form.aspx for %s (%d runners; 0 RA HTTP calls).",
+                meeting["display_name"],
+                cached_ra_form.get("runner_count", 0),
+            )
+            ra_meeting_form = cached_ra_form
+        else:
+            ra_meeting_form = ra_form.fetch_meeting_form(
+                date_str=date_str,
+                state=meeting["state"],
+                meeting_name=meeting["display_name"],
+                aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["name"]],
+            )
         blog_notes_map = parse_ladbrokes_blog_notes(ladbrokes_blog_html, all_runner_names)
 
         rss_cutoff = _compute_meeting_rss_cutoff(fetched_events, now_utc)
@@ -444,6 +454,7 @@ def run_morning_ingest(
             yt_videos=yt_discovery.last_matched_videos,
             yt_runner_sentiments=yt_runner_sentiments,
             yt_extracted_video_ids=newly_extracted_yt_ids,
+            ra_form_cache=ra_meeting_form if (ra_meeting_form and ra_meeting_form.get("http_ok")) else None,
         )
 
         ra_by_rn = ra_meeting_form.get("by_race_and_name") or {}

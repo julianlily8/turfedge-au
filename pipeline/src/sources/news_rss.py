@@ -332,6 +332,7 @@ def archive_pre_race_intel(
     yt_videos: Optional[List[Dict[str, Any]]] = None,
     yt_runner_sentiments: Optional[Dict[str, Dict[str, Any]]] = None,
     yt_extracted_video_ids: Optional[List[str]] = None,
+    ra_form_cache: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, int]:
     """
     Persist verified pre-cutoff RSS articles, YouTube items, and native Gemini extracted
@@ -418,7 +419,8 @@ def archive_pre_race_intel(
         }
     )
 
-    if not rss_by_key and not yt_by_key and not merged_sentiments and not merged_extracted_ids:
+    has_ra_cache = isinstance(ra_form_cache, dict) and bool(ra_form_cache.get("http_ok"))
+    if not rss_by_key and not yt_by_key and not merged_sentiments and not merged_extracted_ids and not has_ra_cache:
         return {"rss": 0, "youtube": 0}
 
     payload = {
@@ -432,11 +434,70 @@ def archive_pre_race_intel(
         "yt_extracted_video_ids": merged_extracted_ids[:20],
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
+    if has_ra_cache:
+        # Store compact per-runner RA Form.aspx extract so subsequent daily runs reuse it with 0 RA HTTP calls
+        compact_by_rn: Dict[str, Any] = {}
+        for k, rec in (ra_form_cache.get("by_race_and_name") or {}).items():
+            sk = f"{k[0]}|{k[1]}" if isinstance(k, tuple) else str(k)
+            if isinstance(rec, dict):
+                compact_by_rn[sk] = {
+                    "days_since_last_run": rec.get("days_since_last_run"),
+                    "days_since_last_trial": rec.get("days_since_last_trial"),
+                    "is_debutant": bool(rec.get("is_debutant")),
+                    "trial_runs": (rec.get("trial_runs") or [])[:5],
+                }
+        compact_by_name: Dict[str, Any] = {}
+        for nk, rec in (ra_form_cache.get("by_name") or {}).items():
+            if isinstance(rec, dict):
+                compact_by_name[str(nk)] = {
+                    "days_since_last_run": rec.get("days_since_last_run"),
+                    "days_since_last_trial": rec.get("days_since_last_trial"),
+                    "is_debutant": bool(rec.get("is_debutant")),
+                    "trial_runs": (rec.get("trial_runs") or [])[:5],
+                }
+        payload["ra_form_cache"] = {
+            "http_ok": True,
+            "key": ra_form_cache.get("key"),
+            "runner_count": int(ra_form_cache.get("runner_count") or len(compact_by_rn)),
+            "by_race_and_name": compact_by_rn,
+            "by_name": compact_by_name,
+        }
     try:
         store.set_doc("pre_race_intel", doc_id, payload, merge=True)
     except Exception as exc:
         logger.warning("Could not archive pre_race_intel for %s: %s", doc_id, exc)
     return {"rss": len(payload["rss_articles"]), "youtube": len(payload["youtube_videos"])}
+
+
+def load_archived_ra_form(
+    store: Any,
+    date_str: str,
+    meeting_slug: str,
+) -> Optional[Dict[str, Any]]:
+    """Reload cached Racing Australia Form.aspx meeting parse from `pre_race_intel` (0 extra RA HTTP calls)."""
+    if store is None or not date_str or not meeting_slug:
+        return None
+    doc = store.get_doc("pre_race_intel", f"{date_str}_{meeting_slug}")
+    if not isinstance(doc, dict):
+        return None
+    cached = doc.get("ra_form_cache")
+    if not isinstance(cached, dict) or not cached.get("http_ok"):
+        return None
+    by_rn: Dict[Tuple[int, str], Dict[str, Any]] = {}
+    for sk, rec in (cached.get("by_race_and_name") or {}).items():
+        if "|" in str(sk) and isinstance(rec, dict):
+            r_part, nm_part = str(sk).split("|", 1)
+            try:
+                by_rn[(int(r_part), nm_part)] = rec
+            except ValueError:
+                pass
+    return {
+        "http_ok": True,
+        "key": cached.get("key"),
+        "runner_count": int(cached.get("runner_count") or len(by_rn)),
+        "by_race_and_name": by_rn,
+        "by_name": dict(cached.get("by_name") or {}),
+    }
 
 
 def load_archived_youtube_sentiments(

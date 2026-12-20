@@ -339,6 +339,184 @@ def _save_checkpoint(path: Path, ckpt: Dict[str, Any]) -> None:
         logger.warning("Failed saving checkpoint to %s: %s", path, exc)
 
 
+def _load_collection_bundle(
+    snapshot_json: Optional[str],
+    read_store: Optional[FirestoreStore],
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]]]:
+    if snapshot_json and Path(snapshot_json).exists():
+        snap = json.loads(Path(snapshot_json).read_text(encoding="utf-8"))
+        return (
+            list(snap.get("meetings") or []),
+            list(snap.get("races") or []),
+            list(snap.get("settlements") or []),
+        )
+    assert read_store is not None
+    return (
+        read_store.list_collection("meetings", limit=2000),
+        read_store.list_collection("races", limit=5000),
+        read_store.list_collection("settlements", limit=5000),
+    )
+
+
+def harvest_ra_cache(
+    start_date: str = "2026-11-25",
+    end_date: str = "2026-12-20",
+    ra_cache_dir: str = "scratch/ra_cache",
+    delay_seconds: float = 4.0,
+    max_meetings: int = 25,
+    snapshot_json: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Polite, strictly single-threaded local Racing Australia Form.aspx harvester (`max_workers=1`).
+    - Saves each meeting to `<ra_cache_dir>/<date>_<slug>.json`.
+    - Skips any meeting already cached with `http_ok == True`.
+    - Immediately aborts on any anti-bot / 'Are you human?' challenge without retrying.
+    """
+    cache_dir = Path(ra_cache_dir)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+
+    read_store = None if (snapshot_json and Path(snapshot_json).exists()) else FirestoreStore(dry_run=False)
+    all_meetings, all_races, _ = _load_collection_bundle(snapshot_json, read_store)
+
+    meetings_by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for m in all_meetings:
+        if isinstance(m, dict):
+            d, slug = str(m.get("date") or ""), str(m.get("meeting_slug") or "")
+            if start_date <= d <= end_date and slug and str(m.get("status") or "").lower() != "abandoned":
+                meetings_by_key[(d, slug)] = m
+
+    races_by_meeting: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
+    for r in all_races:
+        if isinstance(r, dict):
+            d, slug = str(r.get("date") or ""), str(r.get("meeting_slug") or "")
+            if start_date <= d <= end_date and slug and str(r.get("status") or "").lower() != "abandoned":
+                races_by_meeting[(d, slug)].append(r)
+
+    active_keys = sorted(set(meetings_by_key.keys()) | set(races_by_meeting.keys()))
+    already_cached: List[str] = []
+    pending: List[Tuple[str, str]] = []
+    for mk in active_keys:
+        ckey = f"{mk[0]}_{mk[1]}"
+        f = cache_dir / f"{ckey}.json"
+        if f.exists():
+            try:
+                obj = json.loads(f.read_text(encoding="utf-8"))
+                if obj.get("http_ok"):
+                    already_cached.append(ckey)
+                    continue
+            except Exception:
+                pass
+        pending.append(mk)
+
+    logger.info(
+        "RA_HARVEST_START | total=%d | already_cached=%d | pending=%d | batch_limit=%d | delay=%.1fs",
+        len(active_keys), len(already_cached), len(pending), max_meetings, delay_seconds,
+    )
+    if not pending:
+        return {
+            "total": len(active_keys),
+            "cached": len(already_cached),
+            "fetched_this_run": 0,
+            "challenge_blocked": False,
+            "remaining": [],
+        }
+
+    # Load cached calendar keys if saved locally so we don't re-hit Calendar_Results.aspx on every batch!
+    cal_file = cache_dir / "_calendar_keys.json"
+    cal_cache: Dict[str, List[str]] = {}
+    if cal_file.exists():
+        try:
+            cal_cache = json.loads(cal_file.read_text(encoding="utf-8"))
+        except Exception:
+            cal_cache = {}
+
+    http_ra = PoliteHttpClient(min_delay_seconds=max(3.0, float(delay_seconds)))
+    ra_src = RacingAustraliaFormSource(http_ra)
+    for st, ks in cal_cache.items():
+        if ks:
+            ra_src._calendar_cache[st] = list(ks)
+
+    batch = pending[: max(1, int(max_meetings))]
+    states_needed = sorted(
+        {
+            str((meetings_by_key.get(mk) or {}).get("state") or (races_by_meeting.get(mk) or [{}])[0].get("state") or "").upper()
+            for mk in batch
+        }
+        - {""}
+    )
+    for st in states_needed:
+        if st not in ra_src._calendar_cache:
+            ks = ra_src.get_state_calendar_keys(st, include_upcoming=False)
+            if ks:
+                cal_cache[st] = ks
+                cal_file.write_text(json.dumps(cal_cache, indent=2), encoding="utf-8")
+
+    fetched_ok = 0
+    failed_this_run: List[str] = []
+    challenge_blocked = False
+
+    for mk in batch:
+        if ra_src.challenge_hit:
+            challenge_blocked = True
+            break
+        d, slug = mk
+        ckey = f"{d}_{slug}"
+        m_doc = meetings_by_key.get(mk) or {}
+        m_races = races_by_meeting.get(mk) or []
+        st = str(m_doc.get("state") or (m_races[0].get("state") if m_races else "") or "").upper()
+        m_name = str(m_doc.get("display_name") or m_doc.get("name") or (m_races[0].get("meeting_name") if m_races else slug))
+        aliases = list((m_doc.get("track_meta") or {}).get("aliases") or [])
+        if m_doc.get("name") and m_doc.get("name") not in aliases:
+            aliases.append(str(m_doc["name"]))
+
+        parsed = ra_src.fetch_meeting_form(date_str=d, state=st, meeting_name=m_name, aliases=aliases)
+        if parsed.get("challenge_blocked") or ra_src.challenge_hit:
+            challenge_blocked = True
+            logger.warning("RA_HARVEST_HALTED | anti-bot challenge encountered on %s — stopping immediately.", ckey)
+            break
+
+        if parsed.get("http_ok"):
+            ser = {
+                "http_ok": True,
+                "key": parsed.get("key"),
+                "race_count": parsed.get("race_count", 0),
+                "runner_count": parsed.get("runner_count", 0),
+                "by_race_and_name": {f"{k[0]}|{k[1]}": v for k, v in (parsed.get("by_race_and_name") or {}).items()},
+                "by_name": parsed.get("by_name") or {},
+            }
+            (cache_dir / f"{ckey}.json").write_text(json.dumps(ser), encoding="utf-8")
+            fetched_ok += 1
+        else:
+            failed_this_run.append(ckey)
+
+    remaining: List[str] = []
+    for mk in active_keys:
+        ckey = f"{mk[0]}_{mk[1]}"
+        f = cache_dir / f"{ckey}.json"
+        ok = False
+        if f.exists():
+            try:
+                ok = bool(json.loads(f.read_text(encoding="utf-8")).get("http_ok"))
+            except Exception:
+                ok = False
+        if not ok:
+            remaining.append(ckey)
+
+    cached_now = len(active_keys) - len(remaining)
+    logger.info(
+        "RA_HARVEST_DONE | cached=%d/%d | fetched_this_run=%d | failed=%d | challenge_blocked=%s | remaining=%d",
+        cached_now, len(active_keys), fetched_ok, len(failed_this_run), challenge_blocked, len(remaining),
+    )
+    return {
+        "total": len(active_keys),
+        "cached": cached_now,
+        "fetched_this_run": fetched_ok,
+        "failed_this_run": failed_this_run,
+        "challenge_blocked": challenge_blocked,
+        "remaining": remaining,
+    }
+
+
 def run_backfill_factors(
     start_date: str = "2026-11-25",
     end_date: str = "2026-12-20",
@@ -348,18 +526,20 @@ def run_backfill_factors(
     use_local_captions: bool = False,
     checkpoint_path: str = "backfill_factors_checkpoint.json",
     report_path: str = "backfill_factors_report.json",
+    ra_cache_dir: Optional[str] = None,
+    nsw_cache_dir: Optional[str] = None,
+    snapshot_json: Optional[str] = None,
 ) -> Dict[str, Any]:
     t0 = time.monotonic()
     # Read-only Firestore store when dry_run=True! We still read live Firestore docs, just never write.
-    read_store = FirestoreStore(dry_run=False)
+    use_snap = bool(snapshot_json and Path(snapshot_json).exists())
+    read_store = None if use_snap else FirestoreStore(dry_run=False)
     write_store = FirestoreStore(dry_run=dry_run)
 
     ckpt_file = Path(checkpoint_path)
     ckpt = _load_checkpoint(ckpt_file)
 
-    all_meetings = read_store.list_collection("meetings", limit=2000)
-    all_races = read_store.list_collection("races", limit=5000)
-    all_settlements = read_store.list_collection("settlements", limit=5000)
+    all_meetings, all_races, all_settlements = _load_collection_bundle(snapshot_json, read_store)
 
     meeting_state_map: Dict[Tuple[str, str], str] = {
         (str(m.get("date") or ""), str(m.get("meeting_slug") or "")): str(m.get("state") or "").upper()
@@ -410,12 +590,25 @@ def run_backfill_factors(
     http_ra = PoliteHttpClient(min_delay_seconds=3.0)
     ra_src = RacingAustraliaFormSource(http_ra)
 
-    # Pre-warm Calendar_Results.aspx keys per state (8 HTTP calls total; no Calendar.aspx needed for settled dates)
-    states_present = sorted({meeting_state_map.get(mk) or str((races_by_meeting.get(mk) or [{}])[0].get("state") or "").upper() for mk in active_meeting_keys} - {""})
+    ra_forms: Dict[str, Dict[str, Any]] = ckpt.setdefault("ra_forms", {})
+    if ra_cache_dir and Path(ra_cache_dir).exists():
+        for mk in active_meeting_keys:
+            ckey = f"{mk[0]}_{mk[1]}"
+            f = Path(ra_cache_dir) / f"{ckey}.json"
+            if f.exists():
+                try:
+                    obj = json.loads(f.read_text(encoding="utf-8"))
+                    if obj.get("http_ok"):
+                        ra_forms[ckey] = obj
+                except Exception:
+                    pass
+
+    # Pre-warm Calendar_Results.aspx keys ONLY for states with uncached meetings
+    uncached_ra_keys = [mk for mk in active_meeting_keys if not (ra_forms.get(f"{mk[0]}_{mk[1]}") or {}).get("http_ok")]
+    states_present = sorted({meeting_state_map.get(mk) or str((races_by_meeting.get(mk) or [{}])[0].get("state") or "").upper() for mk in uncached_ra_keys} - {""})
     for st in states_present:
         ra_src.get_state_calendar_keys(st, include_upcoming=False)
 
-    ra_forms: Dict[str, Dict[str, Any]] = ckpt.setdefault("ra_forms", {})
     ra_lock = threading.Lock()
     ra_ok = 0
     ra_fail = 0
@@ -468,16 +661,26 @@ def run_backfill_factors(
     nsw_src = NswFreeFieldsSource(http_nsw)
     nsw_cutoff_date = (datetime.strptime(end_date[:10], "%Y-%m-%d").date() - timedelta(days=14)).strftime("%Y-%m-%d")
     nsw_stewards_cache: Dict[str, Dict[str, Any]] = ckpt.setdefault("nsw_stewards", {})
+    if nsw_cache_dir and Path(nsw_cache_dir).exists():
+        for jf in sorted(Path(nsw_cache_dir).glob("*.json")):
+            try:
+                obj = json.loads(jf.read_text(encoding="utf-8"))
+                if isinstance(obj, dict) and obj.get("checked"):
+                    nsw_stewards_cache[jf.stem] = obj
+            except Exception:
+                pass
     nsw_checked_meetings = 0
     nsw_horses_matched = 0
 
     for mk in active_meeting_keys:
         d, slug = mk
         st = (meeting_state_map.get(mk) or "").upper()
-        if st != "NSW" or d < nsw_cutoff_date:
+        if st != "NSW":
             continue
         ckey = f"{d}_{slug}"
         if ckey not in nsw_stewards_cache:
+            if d < nsw_cutoff_date:
+                continue
             m_doc = meetings_by_key.get(mk) or {}
             m_name = str(m_doc.get("display_name") or m_doc.get("name") or slug)
             aliases = list((m_doc.get("track_meta") or {}).get("aliases") or [])
@@ -1000,12 +1203,30 @@ def main() -> None:
     parser.add_argument("--start-date", default=os.environ.get("START_DATE", "2026-11-25").strip() or "2026-11-25")
     parser.add_argument("--end-date", default=os.environ.get("END_DATE", "2026-12-20").strip() or "2026-12-20")
     parser.add_argument("--apply", action="store_true", help="Commit batched Firestore writes (default is strictly --dry-run).")
+    parser.add_argument("--harvest-ra-cache", action="store_true", help="Run polite single-threaded Racing Australia cache harvester only.")
+    parser.add_argument("--ra-cache-dir", default=os.environ.get("RA_CACHE_DIR", "").strip() or None)
+    parser.add_argument("--nsw-cache-dir", default=os.environ.get("NSW_CACHE_DIR", "").strip() or None)
+    parser.add_argument("--snapshot-json", default=os.environ.get("SNAPSHOT_JSON", "").strip() or None)
+    parser.add_argument("--delay", type=float, default=4.0, help="Polite per-request delay for --harvest-ra-cache.")
+    parser.add_argument("--max-meetings", type=int, default=25, help="Max meetings to harvest per --harvest-ra-cache batch.")
     parser.add_argument("--max-workers", type=int, default=4)
     parser.add_argument("--max-gemini-videos", type=int, default=int(os.environ.get("MAX_GEMINI_VIDEOS", "25")))
     parser.add_argument("--use-local-captions", action="store_true")
     parser.add_argument("--checkpoint-path", default="backfill_factors_checkpoint.json")
     parser.add_argument("--report-path", default="backfill_factors_report.json")
     args = parser.parse_args()
+
+    if args.harvest_ra_cache:
+        res = harvest_ra_cache(
+            start_date=args.start_date,
+            end_date=args.end_date,
+            ra_cache_dir=args.ra_cache_dir or "scratch/ra_cache",
+            delay_seconds=args.delay,
+            max_meetings=args.max_meetings,
+            snapshot_json=args.snapshot_json,
+        )
+        print(json.dumps(res, indent=2))
+        return
 
     env_dry = os.environ.get("DRY_RUN", "true").strip().lower() != "false"
     dry_run = (not args.apply) and env_dry
@@ -1018,6 +1239,9 @@ def main() -> None:
         use_local_captions=args.use_local_captions,
         checkpoint_path=args.checkpoint_path,
         report_path=args.report_path,
+        ra_cache_dir=args.ra_cache_dir,
+        nsw_cache_dir=args.nsw_cache_dir,
+        snapshot_json=args.snapshot_json,
     )
 
 

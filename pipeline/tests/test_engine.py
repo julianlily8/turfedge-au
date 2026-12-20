@@ -3427,6 +3427,114 @@ def test_racing_australia_stops_immediately_on_antibot_challenge():
     assert len([u for u in calls if "Form.aspx" in u]) == 1
 
 
+def test_youtube_venue_collision_guards_and_national_saturday_preview():
+    """Verify title-named venue videos never fan out to unrelated tracks while genuine national Saturday previews still match."""
+    from pipeline.src.sources.youtube_feed import match_videos_to_meeting
+
+    vids = [
+        {
+            "video_id": "VSUgrnkYJ5Q",
+            "channel": "Racing.com",
+            "title": "The Sandown specials and farewell for 2026! | The Verdict",
+            "description": "Previewing Saturday racing at Sandown.",
+            "published_at": "2026-12-18T02:00:00+00:00",
+            "duration_seconds": 2482,
+        },
+        {
+            "video_id": "XGBPAOvkOtk",
+            "channel": "Racenet",
+            "title": "Kanga elected to VRC board, Melbourne Cup winning jockey back in the saddle + Sandown Preview",
+            "description": "We touch on Sandown, plus a brief mention of Eagle Farm.",
+            "published_at": "2026-12-16T05:00:00+00:00",
+            "duration_seconds": 1620,
+        },
+        {
+            "video_id": "27NBSN7uQ7c",
+            "channel": "SENTrack",
+            "title": "The Weekend Preview for Saturday's Racing Across Australia",
+            "description": "National Saturday preview covering Randwick, Sandown, Eagle Farm, Ascot.",
+            "published_at": "2026-12-18T04:00:00+00:00",
+            "duration_seconds": 2690,
+        },
+        {
+            "video_id": "yhr6hwbguHY",
+            "channel": "Racing.com",
+            "title": "The ONE query with Queen Peta, and the big value play in the Ballarat Cup! | The Verdict",
+            "description": "Ballarat Cup tips.",
+            "published_at": "2026-12-04T02:00:00+00:00",
+            "duration_seconds": 3478,
+        },
+        {
+            "video_id": "j6bGtmPs75A",
+            "channel": "Racing.com",
+            "title": "Cosmic Crusader's best win yet? And HOW did this horse get the photo!? | The Verdict",
+            "description": "General chat show.",
+            "published_at": "2026-12-14T02:00:00+00:00",
+            "duration_seconds": 2691,
+        },
+    ]
+
+    # (a) Sandown Verdict must NOT match 2026-12-18 Canterbury
+    m_cant = match_videos_to_meeting(vids, "Canterbury Park", aliases=["Canterbury"], target_date_str="2026-12-18", state="NSW", tier="Metro")
+    assert "VSUgrnkYJ5Q" not in [v["video_id"] for v in m_cant]
+    assert "27NBSN7uQ7c" not in [v["video_id"] for v in m_cant]  # Saturday show must not match Friday Canterbury
+
+    # (b) '... + Sandown Preview' must NOT match 2026-12-19 Eagle Farm even though description mentions Eagle Farm
+    m_ef = match_videos_to_meeting(vids, "Eagle Farm", target_date_str="2026-12-19", state="QLD", tier="Metro")
+    ef_ids = [v["video_id"] for v in m_ef]
+    assert "XGBPAOvkOtk" not in ef_ids
+    # (c) Genuine national Saturday preview MUST still match Saturday Metro cards (Eagle Farm, Randwick, Sandown)
+    assert "27NBSN7uQ7c" in ef_ids
+
+    m_rand = match_videos_to_meeting(vids, "Royal Randwick", aliases=["Randwick"], target_date_str="2026-12-19", state="NSW", tier="Metro")
+    assert "27NBSN7uQ7c" in [v["video_id"] for v in m_rand]
+    assert "VSUgrnkYJ5Q" not in [v["video_id"] for v in m_rand]
+
+    # Sandown itself DOES match VSUgrnkYJ5Q, XGBPAOvkOtk, and 27NBSN7uQ7c
+    m_sand = match_videos_to_meeting(vids, "Sandown", target_date_str="2026-12-19", state="VIC", tier="Metro")
+    assert set(v["video_id"] for v in m_sand) == {"VSUgrnkYJ5Q", "XGBPAOvkOtk", "27NBSN7uQ7c"}
+
+    # Ballarat Cup Verdict matches ONLY Ballarat, never Rosehill/Werribee
+    m_ball = match_videos_to_meeting(vids, "Ballarat", target_date_str="2026-12-05", state="VIC", tier="Country Feature")
+    assert [v["video_id"] for v in m_ball] == ["yhr6hwbguHY"]
+    m_rh = match_videos_to_meeting(vids, "Rosehill Gardens", aliases=["Rosehill"], target_date_str="2026-12-05", state="NSW", tier="Metro")
+    assert "yhr6hwbguHY" not in [v["video_id"] for v in m_rh]
+
+    # Non-venue chat show j6bGtmPs75A must NOT fan out onto Warwick Farm
+    m_wf = match_videos_to_meeting(vids, "Warwick Farm", target_date_str="2026-12-16", state="NSW", tier="Metro")
+    assert "j6bGtmPs75A" not in [v["video_id"] for v in m_wf]
+
+
+def test_pre_race_intel_caches_ra_form_across_daily_runs():
+    """Verify archive_pre_race_intel / load_archived_ra_form caches Form.aspx parses across morning-ingest runs."""
+    from datetime import datetime, timezone
+    from pipeline.src.sources.news_rss import archive_pre_race_intel, load_archived_ra_form
+
+    class _MemStore:
+        def __init__(self):
+            self.docs = {}
+        def get_doc(self, coll, doc_id):
+            return self.docs.get((coll, doc_id))
+        def set_doc(self, coll, doc_id, data, merge=False):
+            cur = dict(self.docs.get((coll, doc_id)) or {}) if merge else {}
+            cur.update(data)
+            self.docs[(coll, doc_id)] = cur
+
+    st = _MemStore()
+    ra_parsed = {
+        "http_ok": True,
+        "key": "2026Dec20,VIC,Moe",
+        "runner_count": 1,
+        "by_race_and_name": {(1, "test runner"): {"days_since_last_run": 14, "days_since_last_trial": None, "is_debutant": False, "trial_runs": []}},
+        "by_name": {"test runner": {"days_since_last_run": 14, "days_since_last_trial": None, "is_debutant": False, "trial_runs": []}},
+    }
+    archive_pre_race_intel(st, "2026-12-20", "moe", "Moe", datetime(2026, 12, 20, 1, 0, tzinfo=timezone.utc), ra_form_cache=ra_parsed)
+    loaded = load_archived_ra_form(st, "2026-12-20", "moe")
+    assert loaded is not None and loaded["http_ok"] is True
+    assert loaded["by_race_and_name"][(1, "test runner")]["days_since_last_run"] == 14
+
+
+
 
 
 

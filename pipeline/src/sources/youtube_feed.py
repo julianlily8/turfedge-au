@@ -84,9 +84,57 @@ _STATE_REGION_PATTERNS: Dict[str, re.Pattern] = {
     "WA": re.compile(r"\b(?:perth|wa\s+racing)\b", re.IGNORECASE),
 }
 _NATIONAL_SHOW_RE = re.compile(
-    r"\b(?:racing across australia|weekend preview|the analyser|the verdict|wednesday agenda)\b",
+    r"\b(?:racing across australia|australia wide racing preview|weekend preview)\b",
     re.IGNORECASE,
 )
+# Specific Australian venues & marquee race names mapped to canonical venue token(s)
+_KNOWN_VENUE_TITLE_MAP: List[Tuple[re.Pattern, str, str]] = [
+    (re.compile(r"\bsandown(?:\s+(?:cup|stakes|hillside|lakeside))?\b", re.IGNORECASE), "sandown", "VIC"),
+    (re.compile(r"\bflemington\b", re.IGNORECASE), "flemington", "VIC"),
+    (re.compile(r"\bcaulfield\b", re.IGNORECASE), "caulfield", "VIC"),
+    (re.compile(r"\b(?:moonee valley|the valley|cox plate)\b", re.IGNORECASE), "moonee valley", "VIC"),
+    (re.compile(r"\bpakenham(?:\s+cup)?\b", re.IGNORECASE), "pakenham", "VIC"),
+    (re.compile(r"\bballarat(?:\s+cup)?\b", re.IGNORECASE), "ballarat", "VIC"),
+    (re.compile(r"\bcranbourne\b", re.IGNORECASE), "cranbourne", "VIC"),
+    (re.compile(r"\bmornington\b", re.IGNORECASE), "mornington", "VIC"),
+    (re.compile(r"\bgeelong\b", re.IGNORECASE), "geelong", "VIC"),
+    (re.compile(r"\bbendigo\b", re.IGNORECASE), "bendigo", "VIC"),
+    (re.compile(r"\bwerribee\b", re.IGNORECASE), "werribee", "VIC"),
+    (re.compile(r"\bwarrnambool|jericho cup\b", re.IGNORECASE), "warrnambool", "VIC"),
+    (re.compile(r"\bwodonga\b", re.IGNORECASE), "wodonga", "VIC"),
+    (re.compile(r"\bseymour\b", re.IGNORECASE), "seymour", "VIC"),
+    (re.compile(r"\bmoe\b", re.IGNORECASE), "moe", "VIC"),
+    (re.compile(r"\btraralgon\b", re.IGNORECASE), "traralgon", "VIC"),
+    (re.compile(r"\brandwick|kensington\b", re.IGNORECASE), "randwick", "NSW"),
+    (re.compile(r"\brosehill\b", re.IGNORECASE), "rosehill", "NSW"),
+    (re.compile(r"\bwarwick farm\b", re.IGNORECASE), "warwick farm", "NSW"),
+    (re.compile(r"\bcanterbury\b", re.IGNORECASE), "canterbury", "NSW"),
+    (re.compile(r"\b(?:kembla|illawarra)\s+grange\b", re.IGNORECASE), "kembla grange", "NSW"),
+    (re.compile(r"\bnewcastle|beaumont\b", re.IGNORECASE), "newcastle", "NSW"),
+    (re.compile(r"\bwyong\b", re.IGNORECASE), "wyong", "NSW"),
+    (re.compile(r"\bgosford\b", re.IGNORECASE), "gosford", "NSW"),
+    (re.compile(r"\bhawkesbury\b", re.IGNORECASE), "hawkesbury", "NSW"),
+    (re.compile(r"\bqueanbeyan\b", re.IGNORECASE), "queanbeyan", "NSW"),
+    (re.compile(r"\bmudgee\b", re.IGNORECASE), "mudgee", "NSW"),
+    (re.compile(r"\bnowra\b", re.IGNORECASE), "nowra", "NSW"),
+    (re.compile(r"\bdoomben\b", re.IGNORECASE), "doomben", "QLD"),
+    (re.compile(r"\beagle farm\b", re.IGNORECASE), "eagle farm", "QLD"),
+    (re.compile(r"\bgold coast\b", re.IGNORECASE), "gold coast", "QLD"),
+    (re.compile(r"\bsunshine coast\b", re.IGNORECASE), "sunshine coast", "QLD"),
+    (re.compile(r"\bipswich\b", re.IGNORECASE), "ipswich", "QLD"),
+    (re.compile(r"\btoowoomba\b", re.IGNORECASE), "toowoomba", "QLD"),
+    (re.compile(r"\bmorphettville\b", re.IGNORECASE), "morphettville", "SA"),
+    (re.compile(r"\bmurray bridge\b", re.IGNORECASE), "murray bridge", "SA"),
+    (re.compile(r"\bgawler\b", re.IGNORECASE), "gawler", "SA"),
+    (re.compile(r"\b(?:ascot|northerly(?:\s+stakes)?|winterbottom(?:\s+stakes)?)\b", re.IGNORECASE), "ascot", "WA"),
+    (re.compile(r"\bbelmont\b", re.IGNORECASE), "belmont", "WA"),
+    (re.compile(r"\bpinjarra\b", re.IGNORECASE), "pinjarra", "WA"),
+    (re.compile(r"\bbunbury\b", re.IGNORECASE), "bunbury", "WA"),
+    (re.compile(r"\bhobart\b", re.IGNORECASE), "hobart", "TAS"),
+    (re.compile(r"\blaunceston\b", re.IGNORECASE), "launceston", "TAS"),
+    (re.compile(r"\bcanberra\b", re.IGNORECASE), "canberra", "ACT"),
+    (re.compile(r"\bdarwin\b", re.IGNORECASE), "darwin", "NT"),
+]
 _MONTH_MAP = {
     "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
     "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6,
@@ -452,6 +500,23 @@ def _preview_priority_score(video: Dict[str, Any], venue_patterns: List[re.Patte
     return score, str(video.get("published_at") or "")
 
 
+def _extract_title_venues_and_states(title: str) -> Tuple[List[str], List[str]]:
+    """Return canonical venue tokens and state codes explicitly named in a YouTube video title."""
+    t = title or ""
+    venues: List[str] = []
+    states: List[str] = []
+    for pat, v_tok, st_code in _KNOWN_VENUE_TITLE_MAP:
+        if pat.search(t):
+            if v_tok not in venues:
+                venues.append(v_tok)
+            if st_code not in states:
+                states.append(st_code)
+    for st_code, st_pat in _STATE_REGION_PATTERNS.items():
+        if st_pat.search(t) and st_code not in states:
+            states.append(st_code)
+    return venues, states
+
+
 def match_videos_to_meeting(
     videos: List[Dict[str, Any]],
     meeting_name: str,
@@ -462,8 +527,15 @@ def match_videos_to_meeting(
     tier: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
     """
-    Match feed videos to a meeting by venue name/aliases OR regional/national flagship preview shows
-    (for Metro/Country Feature cards), strictly enforcing duration cap and target meeting-date compatibility.
+    Match feed videos to a meeting by venue name/aliases OR genuine multi-state Saturday national shows,
+    strictly enforcing:
+      1) Duration cap (30m standard / 65m flagship) and target meeting-date compatibility.
+      2) Venue-collision lock-in: if a non-national video's title explicitly names a specific venue
+         or race (e.g., 'Sandown', 'Ballarat Cup', 'Pakenham Cup', 'Wyong', 'Canterbury'), it ONLY
+         matches that named venue/date and NEVER fans out onto unrelated tracks or description mentions.
+      3) National multi-state shows ('Weekend Preview', 'Racing Across Australia', 'Australia Wide')
+         match Saturday Metro cards (plus any venue explicitly named in the title), never Sunday/midweek
+         provincial or unrelated country tracks.
     """
     terms = []
     for raw in [meeting_name] + list(aliases or []):
@@ -475,10 +547,20 @@ def match_videos_to_meeting(
         return []
 
     patterns = [re.compile(rf"\b{re.escape(t)}\b", re.IGNORECASE) for t in unique_terms]
+    meeting_blob = " ".join(unique_terms).lower()
     st_up = (state or "").strip().upper()
     tier_l = (tier or "").strip().lower()
+    is_metro = tier_l == "metro"
     is_metro_or_feature = tier_l in ("metro", "country feature")
-    region_pat = _STATE_REGION_PATTERNS.get(st_up) if is_metro_or_feature else None
+    region_pat = _STATE_REGION_PATTERNS.get(st_up) if is_metro else None
+
+    target_wd: Optional[int] = None
+    if target_date_str:
+        try:
+            target_wd = datetime.strptime(target_date_str[:10], "%Y-%m-%d").weekday()
+        except ValueError:
+            target_wd = None
+    is_saturday = target_wd == 5 if target_wd is not None else True
 
     candidates: List[Dict[str, Any]] = []
     seen_ids = set()
@@ -487,16 +569,46 @@ def match_videos_to_meeting(
         if not vid or vid in seen_ids:
             continue
         title = str(v.get("title") or "")
+        desc = str(v.get("description") or "")
         ch = str(v.get("channel") or "")
         if not is_eligible_preview_duration(v.get("duration_seconds"), title=title, channel=ch):
             continue
         if not is_video_date_compatible(v, target_date_str):
             continue
-        searchable = f"{title}\n{v.get('description') or ''}"
-        venue_hit = any(p.search(searchable) for p in patterns)
-        region_hit = bool(region_pat and region_pat.search(title))
-        national_hit = bool(is_metro_or_feature and _NATIONAL_SHOW_RE.search(title))
-        if venue_hit or region_hit or national_hit:
+
+        title_venues, title_states = _extract_title_venues_and_states(title)
+        is_national_show = bool(_NATIONAL_SHOW_RE.search(title))
+        title_venue_hit = any(p.search(title) for p in patterns) or any(
+            tv in meeting_blob or (tv == "kembla grange" and "illawarra" in meeting_blob)
+            for tv in title_venues
+        )
+        desc_venue_hit = any(p.search(desc) for p in patterns)
+
+        # Venue-collision lock-in: if a non-national title names specific venue(s)/city(ies),
+        # restrict strictly to those named venue(s) (or that state's Metro card if only city named).
+        if not is_national_show:
+            if title_venues:
+                if not title_venue_hit:
+                    continue
+                candidates.append(v)
+                seen_ids.add(vid)
+                continue
+            if title_states:
+                if st_up not in title_states or not (is_metro or desc_venue_hit):
+                    continue
+                candidates.append(v)
+                seen_ids.add(vid)
+                continue
+            # No venue or state named in title: require direct venue hit in description
+            if desc_venue_hit:
+                candidates.append(v)
+                seen_ids.add(vid)
+            continue
+
+        # Genuine national multi-state preview show ('Weekend Preview', 'Racing Across Australia', 'Australia Wide'):
+        # Match if (a) this venue is explicitly named in title, OR (b) Saturday Metro meeting, OR
+        # (c) description explicitly lists this meeting AND it's a Saturday Metro/Country Feature card.
+        if title_venue_hit or (is_metro and is_saturday) or (desc_venue_hit and is_metro_or_feature and is_saturday):
             candidates.append(v)
             seen_ids.add(vid)
 
