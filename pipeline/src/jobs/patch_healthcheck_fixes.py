@@ -21,7 +21,7 @@ from pipeline.src.engine.settlement import (
 )
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
-from pipeline.src.sources.betfair_bsp import BetfairBSPSource
+from pipeline.src.sources.betfair_bsp import BetfairBspSource
 from pipeline.src.sources.ladbrokes import COUNTRY_TRACK_META, TRACKS_CONFIG_PATH, LadbrokesSource, match_track
 from pipeline.src.sources.weather import WeatherSource, has_valid_weather_wind
 
@@ -276,15 +276,15 @@ def run_patch_healthcheck_fixes(dry_run: bool = False) -> Dict[str, Any]:
     http = PoliteHttpClient(min_delay_seconds=0.8)
     lb = LadbrokesSource(http)
     ws = WeatherSource(http)
-    bsp_src = BetfairBSPSource(http)
+    bsp_src = BetfairBspSource(http)
 
     tracks_cfg = json.loads(TRACKS_CONFIG_PATH.read_text(encoding="utf-8"))
     tracks_map = dict(tracks_cfg["tracks"]) if isinstance(tracks_cfg, dict) and "tracks" in tracks_cfg else dict(tracks_cfg)
     for k, v in COUNTRY_TRACK_META.items():
         tracks_map.setdefault(k, v)
 
-    all_meetings = store.list_collection("meetings")
-    all_settlements = store.list_collection("settlements")
+    all_meetings = store.list_collection("meetings", limit=2000)
+    all_settlements = store.list_collection("settlements", limit=5000)
     meeting_state_map: Dict[Tuple[str, str], str] = {
         (str(m.get("date") or ""), str(m.get("meeting_slug") or "")): str(m.get("state") or "").upper()
         for m in all_meetings
@@ -682,7 +682,7 @@ def run_patch_healthcheck_fixes(dry_run: bool = False) -> Dict[str, Any]:
             wind_reports.append(m_report)
 
     # Re-read settlements from Firestore when live (not dry-run) to guarantee AFTER reflects persisted state
-    final_settlements = list(settlement_by_id.values()) if dry_run else store.list_collection("settlements")
+    final_settlements = list(settlement_by_id.values()) if dry_run else store.list_collection("settlements", limit=5000)
     after_metrics = _compute_metrics_snapshot(final_settlements, meeting_state_map)
 
     report = {
