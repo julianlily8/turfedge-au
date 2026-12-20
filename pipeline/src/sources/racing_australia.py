@@ -27,6 +27,10 @@ _ORIGIN_TAG_RE = re.compile(
     r"\s*\((?:NZ|GB|IRE|FR|USA|JPN|GER|SAF|ARG|CHI|ITY|CAN|HK|SIN|MY|AUS|BRZ|URU|BLKS|VIS|PC|WK)\)",
     re.IGNORECASE,
 )
+_ANTI_BOT_CHALLENGE_RE = re.compile(
+    r"are\s+you\s+human|verify\s+you\s+are\s+human|captcha|cloudflare\s+turnstile|hcaptcha|recaptcha",
+    re.IGNORECASE,
+)
 _SPONSOR_PREFIX_RE = re.compile(
     r"\b(?:sportsbet|ladbrokes|tab\s+park|tab|bet365|thomas\s+farms\s+rc|thomas\s+farms|"
     r"southside|palmerbet|aquis\s+park|aquis|canadian\s+club|pioneer|the\s+valley|"
@@ -368,6 +372,11 @@ class RacingAustraliaFormSource:
         self.http = http
         self._cal_lock = threading.Lock()
         self._calendar_cache: Dict[str, List[str]] = {}
+        self._challenge_hit = False
+
+    @property
+    def challenge_hit(self) -> bool:
+        return self._challenge_hit
 
     def get_state_calendar_keys(self, state: str, include_upcoming: bool = True) -> List[str]:
         st = (state or "").strip().upper()
@@ -437,12 +446,24 @@ class RacingAustraliaFormSource:
                 candidate_keys.append(f"{ff_date},{st_up},{exp.title()}")
         unique_keys = list(dict.fromkeys(candidate_keys))
 
+        if self._challenge_hit:
+            return {"by_race_and_name": {}, "by_name": {}, "race_count": 0, "runner_count": 0, "key": primary_key, "http_ok": False, "challenge_blocked": True}
+
         for key in unique_keys:
             url = f"{RA_FREEFIELDS_BASE}/Form.aspx?Key={quote(key, safe=',')}"
-            max_tries = 3 if key == primary_key else 1
+            max_tries = 2 if key == primary_key else 1
             for attempt in range(max_tries):
+                if self._challenge_hit:
+                    break
                 try:
                     html_text = self.http.get_text(url, headers=RA_BROWSER_HEADERS, allow_404=True)
+                    if html_text and _ANTI_BOT_CHALLENGE_RE.search(html_text[:4000]):
+                        self._challenge_hit = True
+                        logger.warning(
+                            "Racing Australia Form.aspx [%s] returned an anti-bot challenge; aborting further RA requests immediately.",
+                            key,
+                        )
+                        return {"by_race_and_name": {}, "by_name": {}, "race_count": 0, "runner_count": 0, "key": primary_key, "http_ok": False, "challenge_blocked": True}
                     if html_text and "horse-form-table" in html_text:
                         parsed = parse_ra_form_html(html_text, race_date_str=date_str)
                         if parsed["runner_count"] > 0:
@@ -463,7 +484,7 @@ class RacingAustraliaFormSource:
                         snippet,
                     )
                     if attempt + 1 < max_tries:
-                        time.sleep(12.0 * (attempt + 1))
+                        time.sleep(8.0)
                 except Exception as exc:
                     logger.warning(
                         "Racing Australia Form.aspx failed for %s (attempt %d/%d): %s",
@@ -473,8 +494,7 @@ class RacingAustraliaFormSource:
                         exc,
                     )
                     if attempt + 1 < max_tries:
-                        time.sleep(12.0 * (attempt + 1))
-            # If the exact calendar key existed and failed all retries, don't hammer fallback aliases
+                        time.sleep(8.0)
             if key == primary_key:
                 break
 

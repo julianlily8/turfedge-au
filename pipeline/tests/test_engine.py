@@ -3399,6 +3399,35 @@ def test_legacy_delta_wp_dual_model_recalculation_without_post_lock_bias_leakage
     assert res["updated_settlement"]["shadow_v1_0"]["rank_changed"] is True
 
 
+def test_racing_australia_stops_immediately_on_antibot_challenge():
+    """RacingAustraliaFormSource must immediately stop without retrying when an anti-bot challenge page is returned."""
+    from pipeline.src.sources.racing_australia import RacingAustraliaFormSource
+
+    calls = []
+
+    class _ChallengeHttp:
+        def get_text(self, url, headers=None, allow_404=True):
+            calls.append(url)
+            if "Calendar_Results" in url:
+                return '<a href="Form.aspx?Key=2026Dec08,NSW,Beaumont%20Newcastle">Form</a>'
+            return "<html><title>Are you human?</title><body>Are you human?</body></html>"
+
+    src = RacingAustraliaFormSource(_ChallengeHttp())
+    r1 = src.fetch_meeting_form("2026-12-08", "NSW", "Newcastle")
+    assert r1["http_ok"] is False
+    assert r1.get("challenge_blocked") is True
+    assert src.challenge_hit is True
+    # Must NOT retry or hit fallback keys after challenge!
+    form_calls = [u for u in calls if "Form.aspx" in u]
+    assert len(form_calls) == 1
+
+    # Subsequent calls short-circuit with 0 HTTP hits
+    r2 = src.fetch_meeting_form("2026-12-09", "NSW", "Wyong")
+    assert r2.get("challenge_blocked") is True
+    assert len([u for u in calls if "Form.aspx" in u]) == 1
+
+
+
 
 
 
