@@ -261,15 +261,16 @@ class GeminiBatchAnalyzer:
                 f"You are analyzing an Australian horse racing pre-race preview video for {meeting_name}.\n"
                 f"VIDEO: [{channel}] {title}\n"
                 f"RUNNERS RACING AT {meeting_name.upper()}: {runner_list_str}\n\n"
-                "INSTRUCTIONS (STRICT ANTI-HALLUCINATION):\n"
+                "INSTRUCTIONS (STRICT ANTI-HALLUCINATION & MATCHING-MEETING ATTRIBUTION):\n"
                 "1. Listen to the audio and watch any on-screen graphics/tips in this video.\n"
-                "2. ONLY include horses from the RUNNERS list above that are ACTUALLY discussed, tipped, praised, or knocked in this video.\n"
+                "2. STRICT MEETING ATTRIBUTION: ONLY include horses from the RUNNERS list above that are ACTUALLY discussed, tipped, praised, or knocked for their upcoming race at the MATCHING meeting/venue. "
+                "IGNORE any horse mentioned solely as a scratching/withdrawal, a past-start opponent, or racing at a different venue.\n"
                 "3. Assign each discussed horse a sentiment score from 1.5 to 9.5 (NOT 5.0):\n"
                 "   - 7.5-9.0: Best bet, strong push, standout trial/trackwork praise\n"
                 "   - 6.0-7.4: Positive mention, each-way/value hope, solid chance\n"
                 "   - 2.0-4.2: Lay, knock, risk/query, negative fitness or map assessment\n"
-                "4. Return valid JSON ONLY in this exact format (empty runners object {} if no listed runners are discussed):\n"
-                '{"runners": {"Exact Horse Name": {"score": 7.6, "note": "1 concise grounded sentence citing what the panelist said"}}}'
+                "4. Return valid JSON ONLY in this exact format (empty runners object {} if no listed runners are discussed for the matching meeting):\n"
+                '{"runners": {"Exact Horse Name": {"score": 7.6, "note": "1 concise grounded sentence citing the venue/race and what the panelist said"}}}'
             )
 
             dur_s = int(v.get("duration_seconds") or 0)

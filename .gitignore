@@ -21,4 +21,6 @@ firestore-debug.log
 # Local caches & OS
 .DS_Store
 pipeline/output/
+scratch/
+backfill_factors_*.json
 *.log

@@ -20,6 +20,10 @@ on:
         description: 'Max unique missed YouTube preview videos to extract via Gemini'
         required: false
         default: '25'
+      checkpoint_run_id:
+        description: 'Optional prior dry-run GitHub Actions run ID to reuse backfill_factors_checkpoint.json (0 Gemini re-spend, exact dry-run -> apply parity)'
+        required: false
+        default: ''
 
 concurrency:
   group: turfedge-firestore-writer
@@ -43,6 +47,23 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r pipeline/requirements.txt
 
+      - name: Restore Prior Checkpoint Artifact (Optional)
+        if: ${{ github.event.inputs.checkpoint_run_id != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CHECKPOINT_RUN_ID: ${{ github.event.inputs.checkpoint_run_id }}
+        run: |
+          mkdir -p _prior_ckpt
+          gh run download "${CHECKPOINT_RUN_ID}" --dir _prior_ckpt || true
+          CKPT_SRC=$(find _prior_ckpt -name "backfill_factors_checkpoint.json" | head -n 1 || true)
+          if [ -n "${CKPT_SRC}" ] && [ -f "${CKPT_SRC}" ]; then
+            cp "${CKPT_SRC}" backfill_factors_checkpoint.json
+            echo "Restored checkpoint from run ${CHECKPOINT_RUN_ID} ($(du -h backfill_factors_checkpoint.json | cut -f1))"
+          else
+            echo "::error::Checkpoint backfill_factors_checkpoint.json not found in run ${CHECKPOINT_RUN_ID}"
+            exit 1
+          fi
+
       - name: Run Factor Backfill v2 (Dry-Run or Batched Apply)
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
@@ -56,15 +77,17 @@ jobs:
           MAX_GEMINI_VIDEOS: ${{ github.event.inputs.max_gemini_videos || '25' }}
         run: |
           if [ "${DRY_RUN}" = "false" ]; then
-            python -m pipeline.src.jobs.backfill_factors_v2 --apply --report-path backfill_factors_report.json
+            python -m pipeline.src.jobs.backfill_factors_v2 --apply --checkpoint-path backfill_factors_checkpoint.json --report-path backfill_factors_report.json
           else
-            python -m pipeline.src.jobs.backfill_factors_v2 --report-path backfill_factors_report.json
+            python -m pipeline.src.jobs.backfill_factors_v2 --checkpoint-path backfill_factors_checkpoint.json --report-path backfill_factors_report.json
           fi
 
-      - name: Upload Backfill Diff Report Artifact
+      - name: Upload Backfill Diff Report & Checkpoint Artifacts
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: backfill-factors-report-${{ github.run_id }}
-          path: backfill_factors_report.json
+          path: |
+            backfill_factors_report.json
+            backfill_factors_checkpoint.json
           retention-days: 14
