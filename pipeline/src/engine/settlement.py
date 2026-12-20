@@ -487,12 +487,16 @@ def settle_race(
     overlay_bet = None
     win_skipped_reason: Optional[str] = None
     top_runner_won: Optional[bool] = None
+    race_abandoned = str(race.get("status") or "").strip().lower() == "abandoned"
+    has_official_results = bool(results)
 
     if win_sel:
         rn = int(win_sel["runner_number"])
         finish_pos = pos_map.get(rn)
         is_scratched = rn in scratched_set
-        is_void = is_scratched or (finish_pos is None) or (finish_pos <= 0)
+        # Only void if explicitly scratched in official feed or race is abandoned / lacks official results.
+        # Non-scratched unplaced runners outside an initial Top-4-only result are graded as unplaced losses.
+        is_void = is_scratched or race_abandoned or (not has_official_results)
         if not is_void:
             top_runner_won = finish_pos == 1
 
@@ -600,11 +604,11 @@ def settle_race(
             continue
 
         legs = combo.get("legs") or []
-        leg_void = (not legs) or any(
-            (int(leg["runner_number"]) in scratched_set)
-            or (pos_map.get(int(leg["runner_number"])) is None)
-            or (pos_map.get(int(leg["runner_number"])) <= 0)
-            for leg in legs
+        leg_void = (
+            (not legs)
+            or race_abandoned
+            or (not has_official_results)
+            or any(int(leg["runner_number"]) in scratched_set for leg in legs)
         )
 
         if leg_void:

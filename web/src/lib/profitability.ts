@@ -317,7 +317,8 @@ export function formatOrdinal(
   isVoid?: boolean,
   isScratched?: boolean
 ): string {
-  if (isScratched || isVoid) return 'SCR';
+  if (isScratched) return 'SCR';
+  if (isVoid) return 'VOID';
   if (pos === null || pos === undefined || pos <= 0 || Number.isNaN(pos)) {
     return 'Unplaced';
   }
@@ -408,9 +409,7 @@ export function getLedgerBetDetails(
     const isVoid = Boolean(
       s.win_all.void ||
         s.win_all.scratched ||
-        s.win_all.stake <= 0 ||
-        s.win_all.finish_position === null ||
-        s.win_all.finish_position === undefined
+        s.win_all.stake <= 0
     );
     const oKey = overrideKey(s.settlement_id, 'win_all');
     const ov = overrides[oKey];
@@ -448,9 +447,7 @@ export function getLedgerBetDetails(
     const isVoid = Boolean(
       s.win_overlay.void ||
         s.win_overlay.scratched ||
-        s.win_overlay.stake <= 0 ||
-        s.win_overlay.finish_position === null ||
-        s.win_overlay.finish_position === undefined
+        s.win_overlay.stake <= 0
     );
     const oKey = overrideKey(s.settlement_id, 'win_all');
     const ov = overrides[oKey];
@@ -936,9 +933,7 @@ export function computeProfitability(
         (s.win_all.void ||
           s.win_all.scratched ||
           s.win_all.skipped ||
-          s.win_all.stake <= 0 ||
-          s.win_all.finish_position === null ||
-          s.win_all.finish_position === undefined)
+          s.win_all.stake <= 0)
     );
     let winRet = 0;
 
@@ -1302,9 +1297,7 @@ export function computeStateCoverageBreakdown(
         (s.win_all.void ||
           s.win_all.scratched ||
           s.win_all.skipped ||
-          s.win_all.stake <= 0 ||
-          s.win_all.finish_position === null ||
-          s.win_all.finish_position === undefined)
+          s.win_all.stake <= 0)
     );
     if (s.win_all && !winVoid) {
       const ov = overrides[overrideKey(s.settlement_id, 'win_all')];
@@ -1409,9 +1402,7 @@ export function computeTopFlucOverlayBenchmark(
     const isVoid = Boolean(
       wo.void ||
         wo.scratched ||
-        wo.stake <= 0 ||
-        wo.finish_position === null ||
-        wo.finish_position === undefined
+        wo.stake <= 0
     );
     if (isVoid) continue;
 

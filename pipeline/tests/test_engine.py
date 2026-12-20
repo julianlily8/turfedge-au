@@ -2556,3 +2556,120 @@ def test_quaddie_substitute_runner_duplicate_share_abandoned_and_shadow_parity()
     assert q_doc["shadow_v1_0"]["quaddie"]["has_substitutions"] is True
 
 
+def test_unplaced_top4_only_runner_is_loss_not_false_void_and_scratched_stays_void():
+    from pipeline.src.engine.scorer_24pt import score_race_25pt
+    from pipeline.src.engine.settlement import settle_race
+
+    race = _sample_race(field_size=8)
+    race["date"] = "2026-12-12"
+    race["model_version"] = "v1.1"
+    # Give #1 a value overlay live_win > rated_price so win_overlay is also active
+    race["runners"][0]["live_win"] = 6.5
+    race["runners"][0]["opening_win"] = 7.0
+    track_meta = {"name": "Geelong", "home_straight_m": 380, "turning": "Anti-clockwise"}
+    weather = {"source": "Open-Meteo", "wind_speed_kmh": 8.0, "wind_kph": 8.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+    race["scored_runners"] = score_race_25pt(race, track_meta, weather)
+    race.update(price_and_generate_bets(race))
+    # Force value overlay on win_selection to guarantee win_overlay is tested alongside win_all
+    race["win_selection"]["is_value_overlay"] = True
+
+    top_num = int(race["win_selection"]["runner_number"])
+    other_nums = [int(r["runner_number"]) for r in race["scored_runners"] if int(r["runner_number"]) != top_num]
+    # Ensure SRM combos exist across 2L/3L/4L with leg 1 = top_num and legs 2..4 = other_nums
+    race["srm_combos"] = [
+        {
+            "leg_count": 2,
+            "label": "2-Leg SRM",
+            "legs": [
+                {"runner_number": top_num, "name": "Top", "market": "Top 2"},
+                {"runner_number": other_nums[0], "name": "O1", "market": "Top 3"},
+            ],
+            "raw_harville_odds": 5.0,
+            "haircut_factor": 0.75,
+            "estimated_odds": 3.75,
+            "unit_stake": 10.0,
+            "skipped": False,
+        },
+        {
+            "leg_count": 3,
+            "label": "3-Leg SRM",
+            "legs": [
+                {"runner_number": other_nums[0], "name": "O1", "market": "Top 2"},
+                {"runner_number": other_nums[1], "name": "O2", "market": "Top 3"},
+                {"runner_number": top_num, "name": "Top", "market": "Top 4"},
+            ],
+            "raw_harville_odds": 8.0,
+            "haircut_factor": 0.68,
+            "estimated_odds": 5.44,
+            "unit_stake": 10.0,
+            "skipped": False,
+        },
+        {
+            "leg_count": 4,
+            "label": "4-Leg SRM",
+            "legs": [
+                {"runner_number": other_nums[0], "name": "O1", "market": "Top 2"},
+                {"runner_number": other_nums[1], "name": "O2", "market": "Top 3"},
+                {"runner_number": other_nums[2], "name": "O3", "market": "Top 4"},
+                {"runner_number": top_num, "name": "Top", "market": "Top 4"},
+            ],
+            "raw_harville_odds": 15.0,
+            "haircut_factor": 0.62,
+            "estimated_odds": 9.30,
+            "unit_stake": 10.0,
+            "skipped": False,
+        },
+    ]
+
+    # Case 1: Initial Top-4-only results posted by Ladbrokes — top_num finished unplaced (absent from Top 4)
+    #         and is NOT in scratched_numbers -> MUST be graded as unplaced LOSS (-$10.00, void=False, scratched=False)!
+    top4_only_results = [
+        {"position": idx + 1, "runner_number": rn, "name": f"H{rn}", "barrier": rn, "margin_length": idx * 0.5}
+        for idx, rn in enumerate(other_nums[:4])
+    ]
+    settled_unplaced = settle_race(
+        race,
+        results=top4_only_results,
+        dividends={"best_tote_win": {str(other_nums[0]): 4.2}},
+        scratched_numbers=set(),  # NOT scratched!
+    )
+
+    wa = settled_unplaced["win_all"]
+    wo = settled_unplaced["win_overlay"]
+    assert wa["void"] is False and wa["scratched"] is False
+    assert wa["won"] is False and wa["finish_position"] is None
+    assert wa["stake"] == 10.0 and wa["return"] == 0.0 and wa["profit"] == -10.0
+    assert settled_unplaced["top_runner_won"] is False
+    assert wo["void"] is False and wo["scratched"] is False
+    assert wo["won"] is False and wo["stake"] == 10.0 and wo["profit"] == -10.0
+
+    # All 3 SRMs contain top_num (unplaced, NOT scratched) -> ALL 3 must be LOST (-$10.00, void=False)!
+    assert len(settled_unplaced["srm"]) == 3
+    for srm in settled_unplaced["srm"]:
+        assert srm["void"] is False
+        assert srm["won"] is False
+        assert srm["stake"] == 10.0
+        assert srm["profit"] == -10.0
+
+    # Shadow v1.0 must ALSO grade non-scratched unplaced runners as LOSS (void=False), never false VOID!
+    sh = settled_unplaced["shadow_v1_0"]
+    assert sh["win_all"]["void"] is False and sh["win_all"]["scratched"] is False
+    assert sh["win_all"]["stake"] == 10.0 and sh["win_all"]["profit"] == -10.0
+    assert all(s["void"] is False and s["stake"] == 10.0 for s in sh["srm"])
+
+    # Case 2: Officially scratched runner (in scratched_numbers) MUST remain VOID / SCR ($0.00)!
+    settled_scr = settle_race(
+        race,
+        results=top4_only_results,
+        dividends={"best_tote_win": {str(other_nums[0]): 4.2}},
+        scratched_numbers={top_num},
+    )
+    assert settled_scr["win_all"]["void"] is True and settled_scr["win_all"]["scratched"] is True
+    assert settled_scr["win_all"]["stake"] == 0.0 and settled_scr["win_all"]["profit"] == 0.0
+    assert settled_scr["win_overlay"]["void"] is True and settled_scr["win_overlay"]["scratched"] is True
+    assert all(s["void"] is True and s["stake"] == 0.0 and s["profit"] == 0.0 for s in settled_scr["srm"])
+    assert settled_scr["shadow_v1_0"]["win_all"]["void"] is True
+    assert settled_scr["shadow_v1_0"]["win_all"]["scratched"] is True
+
+
+

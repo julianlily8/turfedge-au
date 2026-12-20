@@ -50,13 +50,21 @@ def _has_missing_exotic_dividend(settlement: Optional[Dict[str, Any]]) -> bool:
     return False
 
 
-def _has_unvoided_null_position(settlement: Optional[Dict[str, Any]]) -> bool:
-    """Return True if an older settlement doc graded a null-position runner as a loss instead of void."""
+def _needs_position_or_false_void_repair(race: Dict[str, Any], settlement: Optional[Dict[str, Any]]) -> bool:
+    """
+    Return True if a settled race should be refreshed from Ladbrokes within 48h because:
+      1) A non-scratched win_all or SRM bet was previously falsely marked void, OR
+      2) Only Top-4 results were stored initially (len(results) <= 4) and win_all still has finish_position=None
+         so full 5th+ official placings can be populated once published.
+    """
     if not isinstance(settlement, dict):
         return False
     wa = settlement.get("win_all")
-    if isinstance(wa, dict) and not wa.get("void") and (wa.get("finish_position") is None):
-        return True
+    if isinstance(wa, dict) and not wa.get("scratched"):
+        if wa.get("void"):
+            return True
+        if wa.get("finish_position") is None and len(race.get("results") or []) <= 4:
+            return True
     return False
 
 
@@ -137,21 +145,22 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
         within_48h = _settled_within_hours(race, now_utc, hours=48.0)
         bsp_reconciled = bool(existing_settlement.get("bsp_reconciled"))
         missing_exotic_div = _has_missing_exotic_dividend(existing_settlement)
-        needs_void_repair = _has_unvoided_null_position(existing_settlement)
+        needs_pos_repair = _needs_position_or_false_void_repair(race, existing_settlement)
 
         # Re-process if:
-        # 1) Not settled yet and either recovered post-jump (afternoon refresh) or past jump time, OR
-        # 2) Settled within the past 48h and missing an exotic dividend / needs void repair, OR
+        # 1) Not settled yet (and not already marked Abandoned) and either recovered post-jump or past jump time, OR
+        # 2) Settled within the past 48h and missing an exotic dividend / needs false-void or full-position refresh, OR
         # 3) Settled within the past 48h and Betfair BSP CSV is now available.
         needs_fetch = (
             (
                 not already_settled
+                and status_lower != "abandoned"
                 and (
                     bool(race.get("recovered_post_jump"))
                     or _race_has_jumped(race.get("advertised_start") or "", now_utc)
                 )
             )
-            or (within_48h and (missing_exotic_div or needs_void_repair))
+            or (within_48h and (missing_exotic_div or needs_pos_repair))
         )
         needs_bsp_enrich = (already_settled and within_48h and not bsp_reconciled and bool(bsp_lookup))
 
@@ -199,6 +208,18 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
                 logger.error("Failed fetching post-race results for %s: %s", race["race_id"], exc)
                 by_meeting[slug].append(race)
                 continue
+
+        if status.lower() == "abandoned" and not results:
+            if status_lower != "abandoned":
+                aband_update = {
+                    "status": "Abandoned",
+                    "settled": False,
+                    "updated_at": now_utc.isoformat(),
+                }
+                store.set_doc("races", race["race_id"], aband_update, merge=True)
+                race = {**race, **aband_update}
+            by_meeting[slug].append(race)
+            continue
 
         if not results or status.lower() not in ("final", "paying", "closed", "settled"):
             by_meeting[slug].append(race)
