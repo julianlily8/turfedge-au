@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 import random
+import threading
 import time
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
@@ -38,6 +39,8 @@ class PoliteHttpClient:
         self.from_email = from_email or DEFAULT_FROM_EMAIL
         self.partner_name = partner_name or DEFAULT_PARTNER
         self._last_request_ts: Dict[str, float] = {}
+        self._slot_lock = threading.Lock()
+        self._host_locks: Dict[str, threading.Lock] = {}
         self.session = requests.Session()
 
     def _build_headers(self, url: str, extra_headers: Optional[Dict[str, str]] = None) -> Dict[str, str]:
@@ -58,14 +61,24 @@ class PoliteHttpClient:
             headers.update(extra_headers)
         return headers
 
+    def _get_host_lock(self, host: str) -> threading.Lock:
+        with self._slot_lock:
+            lk = self._host_locks.get(host)
+            if lk is None:
+                lk = threading.Lock()
+                self._host_locks[host] = lk
+            return lk
+
     def _wait_for_slot(self, host: str) -> None:
-        last_ts = self._last_request_ts.get(host)
-        if last_ts is not None:
-            elapsed = time.monotonic() - last_ts
-            remaining = self.min_delay_seconds - elapsed
-            if remaining > 0:
-                time.sleep(remaining)
-        self._last_request_ts[host] = time.monotonic()
+        host_lock = self._get_host_lock(host)
+        with host_lock:
+            last_ts = self._last_request_ts.get(host)
+            if last_ts is not None:
+                elapsed = time.monotonic() - last_ts
+                remaining = self.min_delay_seconds - elapsed
+                if remaining > 0:
+                    time.sleep(remaining)
+            self._last_request_ts[host] = time.monotonic()
 
     def get(
         self,

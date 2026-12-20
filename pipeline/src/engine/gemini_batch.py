@@ -219,7 +219,7 @@ class GeminiBatchAnalyzer:
         if not norm_to_canonical:
             return {}, []
 
-        # Select up to `max_videos` eligible (<= 30m), uncached public YouTube watch URLs
+        # Select up to `max_videos` eligible (<= 30m standard, <= 65m flagship), uncached public YouTube watch URLs
         eligible: List[Dict[str, Any]] = []
         seen_vids = set(extracted_set)
         for v in video_records:
@@ -230,7 +230,11 @@ class GeminiBatchAnalyzer:
             vid = extract_video_id(v.get("video_id") or v.get("url") or "")
             if not vid or vid in seen_vids:
                 continue
-            if not is_eligible_preview_duration(v.get("duration_seconds")):
+            if not is_eligible_preview_duration(
+                v.get("duration_seconds"),
+                title=str(v.get("title") or ""),
+                channel=str(v.get("channel") or ""),
+            ):
                 continue
             watch_url = canonical_youtube_url(vid)
             if not watch_url:
@@ -242,7 +246,7 @@ class GeminiBatchAnalyzer:
             return {}, []
 
         client = genai.Client(api_key=self.api_key)
-        runner_list_str = ", ".join(list(norm_to_canonical.values())[:90])
+        runner_list_str = ", ".join(list(norm_to_canonical.values())[:700])
         sentiments: Dict[str, Dict[str, Any]] = {}
         newly_extracted_ids: List[str] = []
 
@@ -268,8 +272,18 @@ class GeminiBatchAnalyzer:
                 '{"runners": {"Exact Horse Name": {"score": 7.6, "note": "1 concise grounded sentence citing what the panelist said"}}}'
             )
 
+            dur_s = int(v.get("duration_seconds") or 0)
+            video_fps = 0.1 if dur_s > 1800 else 0.2
+            try:
+                video_part = types.Part(
+                    file_data=types.FileData(file_uri=watch_url),
+                    video_metadata=types.VideoMetadata(fps=video_fps),
+                )
+            except Exception:
+                video_part = types.Part(file_data=types.FileData(file_uri=watch_url))
+
             parts = [
-                types.Part(file_data=types.FileData(file_uri=watch_url)),
+                video_part,
                 types.Part.from_text(text=prompt_text),
             ]
             if self._daily_quota_exhausted:
@@ -277,6 +291,9 @@ class GeminiBatchAnalyzer:
             parsed = self._call_gemini_with_retry(client, types, parts)
             if self._daily_quota_exhausted:
                 break
+            if dur_s > 1800:
+                # Extra TPM breathing room after long flagship videos on free tier
+                time.sleep(10.0)
             newly_extracted_ids.append(vid)
             if not parsed or not isinstance(parsed, dict):
                 continue

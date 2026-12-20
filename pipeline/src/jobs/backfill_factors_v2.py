@@ -407,13 +407,13 @@ def run_backfill_factors(
     # =========================================================================
     # PHASE 1: Racing Australia Form.aspx (#10 days_since_run & #8 recent_trials)
     # =========================================================================
-    http_ra = PoliteHttpClient(min_delay_seconds=0.35)
+    http_ra = PoliteHttpClient(min_delay_seconds=3.0)
     ra_src = RacingAustraliaFormSource(http_ra)
 
-    # Pre-warm calendar keys per state (8 HTTP calls total)
+    # Pre-warm Calendar_Results.aspx keys per state (8 HTTP calls total; no Calendar.aspx needed for settled dates)
     states_present = sorted({meeting_state_map.get(mk) or str((races_by_meeting.get(mk) or [{}])[0].get("state") or "").upper() for mk in active_meeting_keys} - {""})
     for st in states_present:
-        ra_src.get_state_calendar_keys(st)
+        ra_src.get_state_calendar_keys(st, include_upcoming=False)
 
     ra_forms: Dict[str, Dict[str, Any]] = ckpt.setdefault("ra_forms", {})
     ra_lock = threading.Lock()
@@ -566,6 +566,7 @@ def run_backfill_factors(
     yt_video_sentiments: Dict[str, Dict[str, Dict[str, Any]]] = ckpt.setdefault("yt_video_sentiments", {})
     gemini_calls = 0
     gemini_video_seconds = 0
+    est_gemini_tokens = 0
     caption_calls = 0
 
     # Preload any already-archived pre_race_intel sentiments by meeting so we don't re-call Gemini
@@ -579,11 +580,12 @@ def run_backfill_factors(
             existing_intel_by_meeting[mk] = sents
         existing_extracted_vids.update(ext_ids)
 
-    # Prioritize newly missed videos (prefer Metro/Feature meetings & newest dates first)
+    # Prioritize newly missed videos: v1.1 (>= 2026-12-06) first, then multi-meeting flagship coverage, newest first
     unique_vids_sorted = sorted(
         video_to_meetings.keys(),
         key=lambda vid: (
             vid not in existing_extracted_vids,
+            any(d >= "2026-12-06" for d, _ in video_to_meetings[vid]),
             len(video_to_meetings[vid]),
             str(video_by_id[vid].get("published_at") or ""),
         ),
@@ -593,18 +595,21 @@ def run_backfill_factors(
     for vid in unique_vids_sorted:
         v = video_by_id[vid]
         mkeys = video_to_meetings[vid]
-        newly_matched_log.append(
-            {
-                "video_id": vid,
-                "channel": v.get("channel"),
-                "title": v.get("title"),
-                "published_at": v.get("published_at"),
-                "duration_sec": v.get("duration_seconds"),
-                "already_in_intel": vid in existing_extracted_vids,
-                "meetings": [f"{d} {slug}" for d, slug in mkeys],
-            }
-        )
+        log_entry: Dict[str, Any] = {
+            "video_id": vid,
+            "channel": v.get("channel"),
+            "title": v.get("title"),
+            "published_at": v.get("published_at"),
+            "duration_sec": v.get("duration_seconds"),
+            "already_in_intel": vid in existing_extracted_vids,
+            "gemini_processed": False,
+            "extracted_runners": 0,
+            "meetings": [f"{d} {slug}" for d, slug in mkeys],
+        }
+        newly_matched_log.append(log_entry)
         if vid in yt_video_sentiments or vid in existing_extracted_vids:
+            if vid in yt_video_sentiments:
+                log_entry["extracted_runners"] = len(yt_video_sentiments[vid])
             continue
 
         # Collect runner names strictly from the meetings matched to this video
@@ -645,23 +650,27 @@ def run_backfill_factors(
         if not extracted and gemini.is_configured and gemini_calls < max_gemini_videos:
             m_label = ", ".join(sorted({str((meetings_by_key.get(mk) or {}).get("display_name") or mk[1]) for mk in mkeys}))
             try:
-                sents, _ = gemini.extract_youtube_runner_sentiments(
+                sents, ext_ids = gemini.extract_youtube_runner_sentiments(
                     meeting_name=m_label,
                     video_records=[v],
-                    runner_names=union_runners[:180],
+                    runner_names=union_runners,
                     already_extracted_ids=[],
                 )
-                extracted = sents or {}
-                gemini_calls += 1
-                gemini_video_seconds += int(v.get("duration_seconds") or 600)
+                if ext_ids:
+                    extracted = sents or {}
+                    dur_s = int(v.get("duration_seconds") or 600)
+                    gemini_calls += 1
+                    gemini_video_seconds += dur_s
+                    tok_per_s = 58 if dur_s > 1800 else 85
+                    est_gemini_tokens += dur_s * tok_per_s + len(union_runners) * 4
+                    log_entry["gemini_processed"] = True
+                    log_entry["extracted_runners"] = len(extracted)
             except Exception as exc:
                 logger.warning("Gemini YouTube extraction failed for %s (%s): %s", vid, v.get("title"), exc)
 
         yt_video_sentiments[vid] = extracted
         _save_checkpoint(ckpt_file, ckpt)
 
-    # Estimated tokens: Gemini processes video at ~300 tokens/sec (audio+video)
-    est_gemini_tokens = gemini_video_seconds * 300
     logger.info(
         "PHASE3_YOUTUBE_COMPLETE | api_units=%d | matched_videos=%d | gemini_calls=%d | est_video_min=%.1f | est_tokens=%d",
         yt_api_units,
@@ -674,7 +683,6 @@ def run_backfill_factors(
     # =========================================================================
     # PHASE 4: Dual-Model Conditional Recalculation & Dry-Run Diff Simulation
     # =========================================================================
-    bsp_src = BetfairBspSource(PoliteHttpClient(min_delay_seconds=0.5))
     bsp_cache: Dict[str, Dict[str, Dict[str, Any]]] = {}
 
     matched_runners_total = 0
@@ -785,17 +793,11 @@ def run_backfill_factors(
                 shadow_m_races.append(r)
                 continue
 
-            if d not in bsp_cache:
-                try:
-                    bsp_cache[d] = bsp_src.fetch_daily_bsp(d) or {}
-                except Exception:
-                    bsp_cache[d] = {}
-
             res = apply_factor_updates_and_recalculate_race(
                 r,
                 existing_s,
                 factor_updates_by_runner,
-                bsp_lookup=bsp_cache[d],
+                bsp_lookup=bsp_cache.get(d) or {},
             )
             u_race = res["updated_race"]
             u_settle = res["updated_settlement"]

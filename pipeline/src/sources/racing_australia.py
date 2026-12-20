@@ -4,6 +4,7 @@ import html as html_lib
 import logging
 import re
 import threading
+import time
 from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote, unquote
@@ -368,7 +369,7 @@ class RacingAustraliaFormSource:
         self._cal_lock = threading.Lock()
         self._calendar_cache: Dict[str, List[str]] = {}
 
-    def get_state_calendar_keys(self, state: str) -> List[str]:
+    def get_state_calendar_keys(self, state: str, include_upcoming: bool = True) -> List[str]:
         st = (state or "").strip().upper()
         if not st:
             return []
@@ -378,7 +379,8 @@ class RacingAustraliaFormSource:
 
         keys: List[str] = []
         seen = set()
-        for page in ("Calendar_Results.aspx", "Calendar.aspx"):
+        pages = ("Calendar_Results.aspx", "Calendar.aspx") if include_upcoming else ("Calendar_Results.aspx",)
+        for page in pages:
             url = f"{RA_FREEFIELDS_BASE}/{page}?State={quote(st)}"
             try:
                 html_text = self.http.get_text(url, headers=RA_BROWSER_HEADERS, allow_404=True)
@@ -437,19 +439,43 @@ class RacingAustraliaFormSource:
 
         for key in unique_keys:
             url = f"{RA_FREEFIELDS_BASE}/Form.aspx?Key={quote(key, safe=',')}"
-            try:
-                html_text = self.http.get_text(url, headers=RA_BROWSER_HEADERS, allow_404=True)
-                if html_text and "horse-form-table" in html_text:
-                    parsed = parse_ra_form_html(html_text, race_date_str=date_str)
-                    if parsed["runner_count"] > 0:
-                        logger.info(
-                            "Racing Australia Form.aspx [%s]: parsed %d runner(s) across %d race(s).",
-                            key,
-                            parsed["runner_count"],
-                            parsed["race_count"],
-                        )
-                        return {**parsed, "key": key, "http_ok": True}
-            except Exception as exc:
-                logger.warning("Racing Australia Form.aspx failed for %s: %s", key, exc)
+            max_tries = 3 if key == primary_key else 1
+            for attempt in range(max_tries):
+                try:
+                    html_text = self.http.get_text(url, headers=RA_BROWSER_HEADERS, allow_404=True)
+                    if html_text and "horse-form-table" in html_text:
+                        parsed = parse_ra_form_html(html_text, race_date_str=date_str)
+                        if parsed["runner_count"] > 0:
+                            logger.info(
+                                "Racing Australia Form.aspx [%s]: parsed %d runner(s) across %d race(s).",
+                                key,
+                                parsed["runner_count"],
+                                parsed["race_count"],
+                            )
+                            return {**parsed, "key": key, "http_ok": True}
+                    snippet = _strip_tags((html_text or "")[:400])[:120]
+                    logger.warning(
+                        "Racing Australia Form.aspx [%s] attempt %d/%d returned no horse-form-table (len=%d, snippet=%r)",
+                        key,
+                        attempt + 1,
+                        max_tries,
+                        len(html_text or ""),
+                        snippet,
+                    )
+                    if attempt + 1 < max_tries:
+                        time.sleep(12.0 * (attempt + 1))
+                except Exception as exc:
+                    logger.warning(
+                        "Racing Australia Form.aspx failed for %s (attempt %d/%d): %s",
+                        key,
+                        attempt + 1,
+                        max_tries,
+                        exc,
+                    )
+                    if attempt + 1 < max_tries:
+                        time.sleep(12.0 * (attempt + 1))
+            # If the exact calendar key existed and failed all retries, don't hammer fallback aliases
+            if key == primary_key:
+                break
 
         return {"by_race_and_name": {}, "by_name": {}, "race_count": 0, "runner_count": 0, "key": primary_key, "http_ok": False}
