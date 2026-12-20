@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import copy
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pipeline.src.engine.pricing import build_meeting_quaddie, price_and_generate_bets
 from pipeline.src.engine.scorer_23pt import (
+    NEUTRAL_SCORE,
+    clamp,
     compute_wind_impact_audit,
     load_factor_weights,
     load_factor_weights_v1,
@@ -15,9 +18,173 @@ from pipeline.src.engine.settlement import (
     _extract_locked_scored_runners,
     settle_meeting_quaddie,
     settle_race,
+    _settle_quaddie_ticket,
 )
 from pipeline.src.sources.betfair_bsp import normalize_horse_name
 from pipeline.src.sources.weather import has_valid_weather_wind
+
+
+def _days_between_iso(date_a: Optional[str], date_b: Optional[str]) -> Optional[int]:
+    if not date_a or not date_b:
+        return None
+    try:
+        da = datetime.strptime(str(date_a)[:10], "%Y-%m-%d").date()
+        db = datetime.strptime(str(date_b)[:10], "%Y-%m-%d").date()
+        diff = (db - da).days
+        return diff if diff > 0 else None
+    except ValueError:
+        return None
+
+
+def compute_days_since_run_audit(
+    days_since_run: Optional[int],
+    days_since_trial: Optional[int] = None,
+    last_twenty: str = "",
+) -> Optional[Dict[str, Any]]:
+    """
+    Canonical Factor #10 (days_since_run) scoring matching scorer_23pt.py identically.
+    Returns None when neither dated past run nor dated trial is available (caller preserves existing).
+    """
+    if days_since_run is not None and days_since_run > 0:
+        if 10 <= days_since_run <= 24:
+            sc, reason = 7.2, f"Peak spacing ({days_since_run} days since last run)."
+        elif 6 <= days_since_run < 10:
+            sc, reason = 6.2, f"Quick {days_since_run}-day backup."
+        elif 25 <= days_since_run <= 42:
+            sc, reason = 5.8, f"Fresh {days_since_run}-day spacing."
+        elif days_since_run > 90:
+            sc, reason = 5.4, f"Resuming off {days_since_run}-day spell."
+        else:
+            sc, reason = 5.0, f"{days_since_run} days since last start."
+        return {"score": clamp(sc), "has_data": True, "populated": True, "reason": reason}
+
+    if days_since_trial is not None and days_since_trial > 0:
+        if 7 <= days_since_trial <= 21:
+            sc, reason = 7.0, f"Peak trial recency ({days_since_trial} days since last pre-race trial)."
+        elif 1 <= days_since_trial < 7:
+            sc, reason = 6.0, f"Quick {days_since_trial}-day turnaround off pre-race trial."
+        elif 22 <= days_since_trial <= 42:
+            sc, reason = 5.8, f"Fresh {days_since_trial}-day spacing off pre-race trial."
+        else:
+            sc, reason = 5.2, f"{days_since_trial} days since last pre-race trial."
+        return {"score": clamp(sc), "has_data": True, "populated": True, "reason": reason}
+
+    return None
+
+
+def compute_recent_trials_audit(
+    trial_runs: List[Dict[str, Any]],
+    race_date: str,
+    max_lookback_days: int = 90,
+) -> Optional[Dict[str, Any]]:
+    """
+    Canonical Factor #8 (recent_trials) scoring matching scorer_23pt.py identically.
+    Filters strictly to trials dated < race_date within max_lookback_days.
+    """
+    valid: List[Tuple[int, Dict[str, Any]]] = []
+    for t in trial_runs or []:
+        if not isinstance(t, dict):
+            continue
+        t_iso = str(t.get("date") or "")[:10]
+        t_days = _days_between_iso(t_iso, race_date)
+        if t_days is None or t_days <= 0 or t_days > max_lookback_days:
+            continue
+        valid.append((t_days, t))
+    if not valid:
+        return None
+
+    valid.sort(key=lambda x: x[0])
+    t_days, t0 = valid[0]
+    t_pos = int(t0.get("position") or 99)
+    t_margin = float(t0.get("margin") or 0.0)
+    t_venue = t0.get("venue") or "Official"
+    t_date = str(t0.get("date") or "recent")[:10]
+    t_kind = str(t0.get("kind") or "barrier trial").lower()
+    recency_adj = 0.3 if t_days <= 28 else (-0.3 if t_days > 60 else 0.0)
+    recency_lbl = f", {t_days}d ago"
+
+    if t_pos == 1:
+        t_score = 8.4 + recency_adj
+        t_reason = f"Won {t_venue} {t_kind} ({t_date}{recency_lbl}) cleanly ({len(valid)} recent trial(s))."
+    elif t_pos == 2:
+        t_score = (7.4 if t_margin <= 1.5 else 6.8) + recency_adj
+        t_reason = f"2nd in {t_venue} {t_kind} ({t_date}{recency_lbl}, {t_margin:.1f}L margin)."
+    elif t_pos == 3:
+        t_score = (6.4 if t_margin <= 2.5 else 5.8) + recency_adj
+        t_reason = f"3rd in {t_venue} {t_kind} ({t_date}{recency_lbl}, {t_margin:.1f}L margin)."
+    else:
+        t_score = (4.9 if t_margin <= 4.0 else 4.3) + recency_adj
+        t_reason = f"Finished {t_pos}th in {t_venue} {t_kind} ({t_date}{recency_lbl}, {t_margin:.1f}L)."
+
+    return {"score": clamp(t_score), "has_data": True, "populated": True, "reason": t_reason}
+
+
+def compute_stewards_comments_audit(stewards_notes: List[str]) -> Optional[Dict[str, Any]]:
+    """Canonical Factor #21 (stewards_comments) scoring matching scorer_23pt.py identically."""
+    if not stewards_notes:
+        return None
+    st_text = " ".join(stewards_notes).lower()
+    severe_excuse_kws = (
+        "held up", "blocked", "checked", "severely checked", "badly hampered", "hampered",
+        "bumped heavily", "wide throughout", "trapped wide", "raced wide", "slow to begin",
+        "missed the start", "crowded", "disappointed for a run", "unable to obtain clear running",
+        "inconvenienced", "tightened",
+    )
+    moderate_excuse_kws = (
+        "bumped", "shifted", "awkwardly placed", "eased", "clipped heels", "over-raced",
+        "overraced", "keen", "hung", "laid in", "laid out", "lost a plate", "cast a plate",
+    )
+    vet_st_kws = ("bleed", "epistaxis", "lame", "lameness", "vet exam", "veterinary", "stand-down", "stood down", "embargo", "cardiac", "respiratory", "abnormality")
+    adverse_kws = ("poor performance", "beaten margin", "faded", "weakened", "failed to respond", "disappointing")
+
+    severe_hits = sum(1 for kw in severe_excuse_kws if kw in st_text)
+    mod_hits = sum(1 for kw in moderate_excuse_kws if kw in st_text)
+    has_vet_st = any(kw in st_text for kw in vet_st_kws) and ("no abnormalities" not in st_text)
+    has_adverse = any(kw in st_text for kw in adverse_kws)
+
+    if has_vet_st:
+        st_score = 2.6 if ("bleed" in st_text or "epistaxis" in st_text) else (3.0 if "lame" in st_text else 3.5)
+        st_prefix = "Stewards vet/bleeding warning: "
+    elif (severe_hits + mod_hits) > 0 and not has_adverse:
+        if severe_hits >= 2 or (severe_hits >= 1 and mod_hits >= 1):
+            st_score = 7.6
+        elif severe_hits >= 1:
+            st_score = 7.2
+        elif mod_hits >= 2:
+            st_score = 6.9
+        else:
+            st_score = 6.4
+        st_prefix = "Stewards forgive/excuse: "
+    elif has_adverse and (severe_hits + mod_hits) == 0:
+        st_score = 4.2
+        st_prefix = "Stewards caution: "
+    elif (severe_hits + mod_hits) > 0 and has_adverse:
+        st_score = 5.6
+        st_prefix = "Mixed stewards note: "
+    else:
+        st_score = 5.4
+        st_prefix = "Stewards note: "
+
+    return {
+        "score": clamp(st_score),
+        "has_data": True,
+        "populated": True,
+        "reason": f"{st_prefix}{stewards_notes[0][:125]}",
+    }
+
+
+def compute_youtube_transcripts_audit(sentiment: Optional[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Canonical Factor #23 (youtube_transcripts) scoring matching scorer_23pt.py identically."""
+    if not isinstance(sentiment, dict) or sentiment.get("score") is None:
+        return None
+    yt_ch = str(sentiment.get("channel") or "YouTube").strip()
+    yt_note = str(sentiment.get("note") or "Discussed in pre-race YouTube preview.").strip()
+    return {
+        "score": clamp(float(sentiment["score"])),
+        "has_data": True,
+        "populated": True,
+        "reason": f"YouTube ({yt_ch}): {yt_note[:135]}",
+    }
 
 
 def _bet_summary(bet: Optional[Dict[str, Any]], kind: str) -> str:
@@ -90,6 +257,51 @@ def _diff_settlement_bets(
     return diffs
 
 
+def _compute_legacy_v10_shadow_runners(
+    base_runners: List[Dict[str, Any]],
+    old_yt_by_runner: Dict[int, float],
+    delta_wp_v10_by_runner: Dict[int, float],
+    v11_cfg: Dict[str, Any],
+    v10_cfg: Dict[str, Any],
+) -> List[Dict[str, Any]]:
+    """
+    On legacy v1.1 races without `locked_audit_23pt`, derive each runner's exact pre-settlement
+    locked v1.0 composite score directly from its locked v1.1 composite score using the exact
+    proportional scaling identity between v1.1 and v1.0 weights, then apply exact v1.0 `delta_wp`.
+    This guarantees ZERO leakage of post-lock progressive `current_meeting_bias` mutations into shadow_v1_0.
+    """
+    m11 = {str(f["key"]): float(f["weight"]) for f in v11_cfg.get("factors", [])}
+    m10 = {str(f["key"]): float(f["weight"]) for f in v10_cfg.get("factors", [])}
+    tot11 = sum(m11.values()) or 100.0
+    tot10 = sum(m10.values()) or 100.0
+    w11_yt = m11.get("youtube_transcripts", 2.985)
+    w10_yt = m10.get("youtube_transcripts", 2.5)
+    non_yt_ratio = (tot10 - w10_yt) / max(tot11 - w11_yt, 1e-9)
+
+    shadow_runners: List[Dict[str, Any]] = []
+    for r in base_runners:
+        rn = int(r.get("runner_number") or 0)
+        clone = copy.deepcopy(r)
+        old_v11_comp = float(
+            clone.get("locked_composite_score")
+            if clone.get("locked_composite_score") is not None
+            else (clone.get("composite_score") or 0.0)
+        )
+        old_yt_sc = float(old_yt_by_runner.get(rn, NEUTRAL_SCORE))
+        old_v11_wp = (old_v11_comp / 100.0) * tot11
+        old_yt_wp_v11 = (old_yt_sc / 10.0) * w11_yt
+        old_non_yt_wp_v11 = old_v11_wp - old_yt_wp_v11
+        old_v10_wp = old_non_yt_wp_v11 * non_yt_ratio + (old_yt_sc / 10.0) * w10_yt
+        new_v10_wp = old_v10_wp + float(delta_wp_v10_by_runner.get(rn, 0.0))
+        clone["composite_score"] = round((new_v10_wp / tot10) * 100.0, 2)
+        shadow_runners.append(clone)
+
+    shadow_runners.sort(key=lambda x: float(x.get("composite_score") or 0.0), reverse=True)
+    for idx, sr in enumerate(shadow_runners, start=1):
+        sr["rank"] = idx
+    return shadow_runners
+
+
 def apply_factor_updates_and_recalculate_race(
     race: Dict[str, Any],
     existing_settlement: Optional[Dict[str, Any]],
@@ -103,15 +315,15 @@ def apply_factor_updates_and_recalculate_race(
 ) -> Dict[str, Any]:
     """
     Apply backfilled factor audit entries to a race's pre-jump locked baseline and enforce the
-    Conditional Recalculation Rule:
-      - If no runner's factor score changed (metadata-only, e.g., calm 5.0 wind): preserve
-        composite_score, rated_price, rankings, bets, and settlement P/L untouched, updating
-        only weather/wind/populated metadata.
-      - If ANY runner's factor score changed: re-score from the pre-jump locked baseline,
-        regenerate rated_price / rankings / Win / Overlay / SRM / Exotics, and (if settled)
-        re-settle BOTH the active model and shadow_v1_0 (for >= 2026-12-06) using finalized
-        official dividends, *_by_combo dead-heat matching, partial scratching refunds, and
-        non-false-void logic.
+    Mandatory Dual-Model Conditional Recalculation Rule:
+      - If no runner's factor score changed (metadata-only): preserve composite_score,
+        rated_price, rankings, bets, and settlement P/L untouched.
+      - If ANY runner's factor score changed:
+        * Races with `locked_audit_23pt`: recompute from locked_audit_23pt directly.
+        * Legacy races without `locked_audit_23pt`: apply exact per-model `delta_wp` onto each
+          model's pre-settlement locked composite score (NEVER mutated post-lock progressive bias!).
+        * Regenerate rated_price, rankings, Win / Overlay / SRM / Exotics and re-settle BOTH
+          active model AND shadow_v1_0 (for >= 2026-12-06) using hardened settlement logic.
     """
     updated_race = copy.deepcopy(race)
     base_runners = copy.deepcopy(_extract_locked_scored_runners(updated_race.get("scored_runners") or []))
@@ -120,8 +332,10 @@ def apply_factor_updates_and_recalculate_race(
             "score_changed": False,
             "metadata_changed": False,
             "ranking_changed": False,
+            "top1_changed": False,
             "bets_changed": False,
             "updated_race": updated_race,
+            "shadow_race": None,
             "updated_settlement": copy.deepcopy(existing_settlement) if existing_settlement else None,
             "bet_diffs": [],
             "top5_before": [],
@@ -142,37 +356,55 @@ def apply_factor_updates_and_recalculate_race(
     score_changed = False
     metadata_changed = False
     model_version = str(updated_race.get("model_version") or resolve_model_version_for_date(updated_race.get("date")))
-    weights_cfg = load_factor_weights_v1() if model_version == "v1.0" else load_factor_weights()
+    v11_cfg = load_factor_weights()
+    v10_cfg = load_factor_weights_v1()
+    weights_cfg = v10_cfg if model_version == "v1.0" else v11_cfg
     weight_map = {str(f["key"]): float(f["weight"]) for f in weights_cfg.get("factors", [])}
+    weight_map_v10 = {str(f["key"]): float(f["weight"]) for f in v10_cfg.get("factors", [])}
     total_weight = sum(weight_map.values()) or 100.0
+
     delta_wp_by_runner: Dict[int, float] = {}
+    delta_wp_v10_by_runner: Dict[int, float] = {}
+    old_yt_by_runner: Dict[int, float] = {}
 
     for r in base_runners:
         rn = int(r.get("runner_number") or 0)
-        updates = factor_updates_by_runner.get(rn) or {}
-        if not updates:
-            continue
         audit_list = r.get("audit_23pt") or []
         by_key = {str(a.get("key")): a for a in audit_list if isinstance(a, dict) and a.get("key")}
+        old_yt_item = by_key.get("youtube_transcripts")
+        old_yt_by_runner[rn] = float(old_yt_item.get("score", NEUTRAL_SCORE)) if old_yt_item else NEUTRAL_SCORE
+
+        updates = factor_updates_by_runner.get(rn) or {}
+        if not updates:
+            delta_wp_by_runner[rn] = 0.0
+            delta_wp_v10_by_runner[rn] = 0.0
+            continue
+
         r_delta_wp = 0.0
+        r_delta_wp_v10 = 0.0
         for fk, new_vals in updates.items():
             item = by_key.get(fk)
             if item is None:
                 continue
-            old_sc = float(item.get("score", 5.0))
+            old_sc = float(item.get("score", NEUTRAL_SCORE))
             new_sc = float(new_vals.get("score", old_sc))
             w = float(weight_map.get(fk, item.get("weight", 0.0)))
+            w10 = float(weight_map_v10.get(fk, item.get("weight", 0.0)))
             if abs(new_sc - old_sc) > 1e-6:
                 score_changed = True
                 old_wp = round((old_sc / 10.0) * w, 3)
                 new_wp = round((new_sc / 10.0) * w, 3)
                 r_delta_wp += (new_wp - old_wp)
+                old_wp10 = round((old_sc / 10.0) * w10, 3)
+                new_wp10 = round((new_sc / 10.0) * w10, 3)
+                r_delta_wp_v10 += (new_wp10 - old_wp10)
                 item["weighted_points"] = new_wp
             for field_k, field_v in new_vals.items():
                 if item.get(field_k) != field_v:
                     item[field_k] = field_v
                     metadata_changed = True
         delta_wp_by_runner[rn] = r_delta_wp
+        delta_wp_v10_by_runner[rn] = r_delta_wp_v10
 
     # Metadata-only fast path: zero score changes -> do NOT touch composite_score, rated_price, picks, or P/L
     if not score_changed:
@@ -193,7 +425,7 @@ def apply_factor_updates_and_recalculate_race(
                 fk = item.get("key")
                 if fk and fk in (factor_updates_by_runner.get(int(top_r.get("runner_number") or 0)) or {}):
                     top_pop[fk] = bool(item.get("populated", item.get("has_data", False)))
-                    top_sc[fk] = float(item.get("score", 5.0))
+                    top_sc[fk] = float(item.get("score", NEUTRAL_SCORE))
             updated_settlement["top_runner_factor_populated"] = top_pop
             updated_settlement["top_runner_factor_scores"] = top_sc
             if isinstance(updated_settlement.get("shadow_v1_0"), dict):
@@ -206,7 +438,7 @@ def apply_factor_updates_and_recalculate_race(
                     fk = item.get("key")
                     if fk and fk in (factor_updates_by_runner.get(int(sh_r.get("runner_number") or 0)) or {}):
                         sh_pop[fk] = bool(item.get("populated", item.get("has_data", False)))
-                        sh_sc[fk] = float(item.get("score", 5.0))
+                        sh_sc[fk] = float(item.get("score", NEUTRAL_SCORE))
                 sh["top_runner_factor_populated"] = sh_pop
                 sh["top_runner_factor_scores"] = sh_sc
             if isinstance(updated_race.get("settlement"), dict):
@@ -216,8 +448,10 @@ def apply_factor_updates_and_recalculate_race(
             "score_changed": False,
             "metadata_changed": metadata_changed,
             "ranking_changed": False,
+            "top1_changed": False,
             "bets_changed": False,
             "updated_race": updated_race,
+            "shadow_race": None,
             "updated_settlement": updated_settlement,
             "bet_diffs": [],
             "top5_before": top5_before,
@@ -225,10 +459,6 @@ def apply_factor_updates_and_recalculate_race(
         }
 
     # Score changed -> full deterministic recalculation from pre-jump locked baseline!
-    # If every runner has an immutable `locked_audit_23pt`, re-sum cleanly via `rescore_runners_with_weights`.
-    # Otherwise (legacy races predating `locked_audit_23pt`), apply ONLY the exact weighted-points delta
-    # of the backfilled factor(s) directly onto each runner's locked pre-jump `composite_score` so post-race
-    # progressive `current_meeting_bias` mutations can NEVER leak into historical recalculations.
     has_locked_audit = all(bool(r.get("locked_audit_23pt")) for r in base_runners)
     if has_locked_audit:
         rescored = rescore_runners_with_weights(base_runners, weights_cfg)
@@ -237,31 +467,19 @@ def apply_factor_updates_and_recalculate_race(
         for r in base_runners:
             rn = int(r.get("runner_number") or 0)
             clone = copy.deepcopy(r)
-            old_comp = float(clone.get("locked_composite_score") if clone.get("locked_composite_score") is not None else (clone.get("composite_score") or 0.0))
+            old_comp = float(
+                clone.get("locked_composite_score")
+                if clone.get("locked_composite_score") is not None
+                else (clone.get("composite_score") or 0.0)
+            )
             d_wp = float(delta_wp_by_runner.get(rn, 0.0))
-            new_comp = round(old_comp + (d_wp / total_weight) * 100.0, 2)
-            clone["composite_score"] = new_comp
-            # For >= 2026-12-06 legacy races without `locked_audit_23pt`, also remove any post-lock
-            # `current_meeting_bias` drift from `audit_23pt` so shadow_v1_0 rescoring stays bias-free.
-            if model_version != "v1.0":
-                aud = clone.get("audit_23pt") or []
-                sum_wp = sum(float(a.get("weighted_points") or 0.0) for a in aud if isinstance(a, dict))
-                expected_wp = (new_comp / 100.0) * total_weight
-                residual_wp = expected_wp - sum_wp
-                if abs(residual_wp) > 0.02:
-                    for a in aud:
-                        if isinstance(a, dict) and a.get("key") == "current_meeting_bias":
-                            cw = float(weight_map.get("current_meeting_bias", a.get("weight", 5.0))) or 5.0
-                            adj_wp = max(0.0, float(a.get("weighted_points") or 0.0) + residual_wp)
-                            a["weighted_points"] = round(adj_wp, 3)
-                            a["score"] = round(max(0.5, min(10.0, (adj_wp / cw) * 10.0)), 2)
-                            break
+            clone["composite_score"] = round(old_comp + (d_wp / total_weight) * 100.0, 2)
             rescored.append(clone)
         rescored.sort(key=lambda x: float(x.get("composite_score") or 0.0), reverse=True)
 
     for idx, sr in enumerate(rescored, start=1):
         sr["rank"] = idx
-        if has_locked_audit or updated_race.get("pre_jump_analyzed"):
+        if has_locked_audit:
             sr["locked_audit_23pt"] = copy.deepcopy(sr.get("audit_23pt") or [])
             sr["locked_composite_score"] = sr.get("composite_score")
 
@@ -273,6 +491,7 @@ def apply_factor_updates_and_recalculate_race(
     after_runners = updated_race.get("scored_runners") or []
     top5_after = [int(r.get("runner_number") or 0) for r in after_runners[:5]]
     ranking_changed = top5_after != top5_before
+    top1_changed = bool(top5_before and top5_after and top5_before[0] != top5_after[0])
     composite_changed = any(
         abs(float(r.get("composite_score") or 0.0) - old_composites.get(int(r.get("runner_number") or 0), 0.0)) > 1e-6
         for r in after_runners
@@ -310,6 +529,23 @@ def apply_factor_updates_and_recalculate_race(
             if norm_n and norm_n not in eff_bsp:
                 eff_bsp[norm_n] = {"win_bsp": float(old_win["betfair_bsp"])}
 
+    # Build bias-free shadow_v1_0 race for >= 2026-12-06
+    shadow_race: Optional[Dict[str, Any]] = None
+    if model_version != "v1.0":
+        if has_locked_audit:
+            sh_runners = rescore_runners_with_weights(base_runners, v10_cfg)
+        else:
+            sh_runners = _compute_legacy_v10_shadow_runners(
+                base_runners=base_runners,
+                old_yt_by_runner=old_yt_by_runner,
+                delta_wp_v10_by_runner=delta_wp_v10_by_runner,
+                v11_cfg=v11_cfg,
+                v10_cfg=v10_cfg,
+            )
+        shadow_race = {**updated_race, "model_version": "v1.0", "scored_runners": sh_runners}
+        sh_pricing = price_and_generate_bets(shadow_race, weights_cfg=v10_cfg)
+        shadow_race.update(sh_pricing)
+
     updated_settlement: Optional[Dict[str, Any]] = None
     bet_diffs: List[Dict[str, Any]] = []
     if eff_results or existing_settlement is not None:
@@ -319,8 +555,38 @@ def apply_factor_updates_and_recalculate_race(
             dividends=eff_dividends,
             bsp_lookup=eff_bsp,
             scratched_numbers=eff_scratched,
-            compute_shadow_v1=(model_version != "v1.0"),
+            compute_shadow_v1=False,  # Attached cleanly below using bias-free shadow_race
         )
+        if shadow_race is not None:
+            shadow_settled = settle_race(
+                shadow_race,
+                results=eff_results,
+                dividends=eff_dividends,
+                bsp_lookup=eff_bsp,
+                scratched_numbers=eff_scratched,
+                compute_shadow_v1=False,
+            )
+            v11_top_num = int((updated_race.get("win_selection") or {}).get("runner_number") or 0)
+            v10_sel = shadow_race.get("win_selection") or {}
+            v10_top_num = int(v10_sel.get("runner_number") or 0)
+            updated_settlement["shadow_v1_0"] = {
+                "model_version": "v1.0",
+                "top_runner_number": v10_top_num or None,
+                "top_runner_name": v10_sel.get("name"),
+                "rank_changed": bool(v11_top_num and v10_top_num and v11_top_num != v10_top_num),
+                "fluc_direction": shadow_settled.get("fluc_direction", "Steady"),
+                "win_all": shadow_settled.get("win_all"),
+                "win_overlay": shadow_settled.get("win_overlay"),
+                "win_skipped_reason": shadow_settled.get("win_skipped_reason"),
+                "top_runner_won": shadow_settled.get("top_runner_won"),
+                "srm": shadow_settled.get("srm") or [],
+                "exacta": shadow_settled.get("exacta"),
+                "trifecta": shadow_settled.get("trifecta"),
+                "first4": shadow_settled.get("first4"),
+                "top_runner_factor_scores": shadow_settled.get("top_runner_factor_scores") or {},
+                "top_runner_factor_populated": shadow_settled.get("top_runner_factor_populated") or {},
+            }
+
         updated_race["settlement"] = copy.deepcopy(updated_settlement)
         bet_diffs.extend(_diff_settlement_bets(existing_settlement, updated_settlement, prefix=""))
         if model_version != "v1.0":
@@ -334,8 +600,10 @@ def apply_factor_updates_and_recalculate_race(
         "composite_changed": composite_changed,
         "rated_price_changed": rated_price_changed,
         "ranking_changed": ranking_changed,
+        "top1_changed": top1_changed,
         "bets_changed": bool(bet_diffs),
         "updated_race": updated_race,
+        "shadow_race": shadow_race,
         "updated_settlement": updated_settlement,
         "bet_diffs": bet_diffs,
         "top5_before": top5_before,
@@ -363,10 +631,12 @@ def recalculate_meeting_quaddie_if_needed(
     meeting: Dict[str, Any],
     updated_meeting_races: List[Dict[str, Any]],
     existing_quaddie_settlement: Optional[Dict[str, Any]],
+    shadow_meeting_races: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Rebuild a meeting's Quaddie ticket from updated race rankings and re-settle BOTH active model
-    and shadow_v1_0 (for >= 2026-12-06) if the ticket or settled outcome changed.
+    and shadow_v1_0 (for >= 2026-12-06, using bias-free shadow_meeting_races whenever provided)
+    if the ticket or settled outcome changed.
     """
     old_ticket = meeting.get("quaddie_ticket")
     new_ticket = build_meeting_quaddie(meeting, updated_meeting_races)
@@ -375,6 +645,20 @@ def recalculate_meeting_quaddie_if_needed(
         updated_meeting["quaddie_ticket"] = new_ticket
 
     new_q_settlement = settle_meeting_quaddie(updated_meeting, updated_meeting_races) if new_ticket else None
+
+    # Override shadow_v1_0 Quaddie with bias-free shadow_meeting_races when supplied (legacy >= 2026-12-06)
+    model_version = str(meeting.get("model_version") or resolve_model_version_for_date(meeting.get("date")))
+    if new_q_settlement and model_version != "v1.0" and shadow_meeting_races:
+        sh_ticket = build_meeting_quaddie(updated_meeting, shadow_meeting_races)
+        if sh_ticket and len(sh_ticket.get("legs") or []) == 4:
+            sh_by_id = {sr["race_id"]: sr for sr in shadow_meeting_races if sr.get("race_id")}
+            meeting_abandoned = (meeting.get("status") or "").strip().lower() == "abandoned"
+            sh_q_settled = _settle_quaddie_ticket(sh_ticket, sh_by_id, meeting_abandoned=meeting_abandoned)
+            if sh_q_settled is not None:
+                new_q_settlement["shadow_v1_0"] = {
+                    "model_version": "v1.0",
+                    "quaddie": sh_q_settled,
+                }
 
     old_disp = (old_ticket or {}).get("display") if isinstance(old_ticket, dict) else None
     new_disp = (new_ticket or {}).get("display") if isinstance(new_ticket, dict) else None

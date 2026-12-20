@@ -203,6 +203,36 @@ class NswFreeFieldsSource:
 
     def __init__(self, http: PoliteHttpClient) -> None:
         self.http = http
+        self._nsw_calendar_keys: Optional[List[str]] = None
+
+    def _get_nsw_calendar_keys(self) -> List[str]:
+        """Resolve official NSW FreeFields meeting keys via Calendar_Results.aspx + Calendar.aspx (cached)."""
+        if self._nsw_calendar_keys is not None:
+            return list(self._nsw_calendar_keys)
+        from pipeline.src.sources.racing_australia import RA_FREEFIELDS_BASE, parse_ra_calendar_keys
+
+        keys: List[str] = []
+        seen = set()
+        urls = [
+            f"{FREEFIELDS_BASE}/Calendar_Results.aspx",
+            f"{FREEFIELDS_BASE}/Calendar.aspx",
+            f"{RA_FREEFIELDS_BASE}/Calendar_Results.aspx?State=NSW",
+            f"{RA_FREEFIELDS_BASE}/Calendar.aspx?State=NSW",
+        ]
+        for url in urls:
+            try:
+                html_text = self.http.get_text(url, headers=BROWSER_HEADERS, allow_404=True)
+                if html_text:
+                    for k in parse_ra_calendar_keys(html_text):
+                        if ",nsw," in k.lower() and k not in seen:
+                            seen.add(k)
+                            keys.append(k)
+            except Exception as exc:
+                logger.warning("NSW calendar key fetch unavailable for %s: %s", url, exc)
+            if len(keys) >= 20:
+                break
+        self._nsw_calendar_keys = keys
+        return list(keys)
 
     def fetch_recent_trials(
         self,
@@ -297,23 +327,46 @@ class NswFreeFieldsSource:
         if (state or "").upper() != "NSW":
             return False, {}
 
-        ff_date = _format_freefields_date(date_str)
-        names_to_try = list(dict.fromkeys([meeting_name] + list(aliases or [])))
+        from pipeline.src.sources.racing_australia import match_ra_meeting_key
 
-        for mname in names_to_try:
-            key = f"{ff_date},NSW,{mname}"
+        ff_date = _format_freefields_date(date_str)
+        keys_to_try: List[str] = []
+        cal_keys = self._get_nsw_calendar_keys()
+        resolved_key = match_ra_meeting_key(cal_keys, date_str, "NSW", meeting_name, aliases=aliases)
+        if resolved_key:
+            keys_to_try.append(resolved_key)
+
+        names_to_try = list(dict.fromkeys([meeting_name] + list(aliases or [])))
+        if meeting_name.strip().lower() == "randwick":
+            names_to_try.insert(0, "Royal Randwick")
+        elif meeting_name.strip().lower() == "canterbury":
+            names_to_try.insert(0, "Canterbury Park")
+        elif meeting_name.strip().lower() == "illawarra grange":
+            names_to_try.insert(0, "Kembla Grange")
+
+        for mname in dict.fromkeys(names_to_try):
+            k = f"{ff_date},NSW,{mname}"
+            if k not in keys_to_try:
+                keys_to_try.append(k)
+
+        for key in keys_to_try:
+            mname = key.split(",")[2].strip() if len(key.split(",")) >= 3 else meeting_name
             url = f"{FREEFIELDS_BASE}/PreStewardsComments.aspx?Key={quote(key, safe=',')}"
             try:
                 html_text = self.http.get_text(url, headers=BROWSER_HEADERS, allow_404=True)
-                if html_text and mname.lower() in html_text.lower() and "Pre-Stewards" in html_text:
+                if html_text and "Pre-Stewards" in html_text:
                     parsed = parse_pre_stewards_html(html_text, cutoff_date_str=date_str)
-                    logger.info(
-                        "Racing NSW PreStewardsComments [%s %s]: matched %d horse(s) with stewards/vet history.",
-                        date_str,
-                        mname,
-                        len(parsed),
-                    )
-                    return True, parsed
+                    if parsed or mname.lower() in html_text.lower():
+                        # Skip empty/purged responses if we haven't checked other venue aliases yet
+                        if not parsed and len(keys_to_try) > 1 and key != keys_to_try[-1]:
+                            continue
+                        logger.info(
+                            "Racing NSW PreStewardsComments [%s %s]: matched %d horse(s) with stewards/vet history.",
+                            date_str,
+                            mname,
+                            len(parsed),
+                        )
+                        return True, parsed
             except Exception as exc:
                 logger.warning("PreStewardsComments unavailable for %s: %s", key, exc)
 

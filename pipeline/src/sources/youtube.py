@@ -11,7 +11,8 @@ from typing import Dict, List, Optional
 logger = logging.getLogger(__name__)
 
 YOUTUBE_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "youtube_urls.json"
-MAX_YOUTUBE_DURATION_SECONDS = 30 * 60  # 30 minutes max to stay well within Gemini's 8h/day video cap
+MAX_YOUTUBE_DURATION_SECONDS = 30 * 60  # 30 minutes max for standard single-venue clips
+MAX_FLAGSHIP_PREVIEW_DURATION_SECONDS = 65 * 60  # 65 minutes max for flagship multi-meeting preview shows
 
 _ISO_DURATION_RE = re.compile(
     r"^P(?:(?P<days>\d+)D)?(?:T(?:(?P<hours>\d+)H)?(?:(?P<minutes>\d+)M)?(?:(?P<seconds>\d+)S)?)?$",
@@ -90,6 +91,23 @@ def _parse_timedtext_xml(xml_text: str) -> str:
         root = ET.fromstring(xml_text)
         parts = [html.unescape("".join(el.itertext())).strip() for el in root.findall(".//text")]
         return re.sub(r"\s+", " ", " ".join(p for p in parts if p)).strip()
+    except Exception:
+        return ""
+
+
+def fetch_local_video_captions(video_id: str, max_chars: int = 18000) -> str:
+    """
+    Optional local-only caption fetcher via youtube-transcript-api (used during manual local dry-runs
+    when running from residential IPs; gracefully returns '' on datacenter/IP-blocked runners).
+    """
+    vid = extract_video_id(video_id)
+    if not vid:
+        return ""
+    try:
+        from youtube_transcript_api import YouTubeTranscriptApi
+        tr = YouTubeTranscriptApi().fetch(vid)
+        text = " ".join(str(getattr(c, "text", "") or "").strip() for c in tr)
+        return re.sub(r"\s+", " ", text).strip()[:max_chars]
     except Exception:
         return ""
 

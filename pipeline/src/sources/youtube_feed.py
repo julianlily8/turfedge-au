@@ -17,6 +17,7 @@ import requests
 
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.sources.youtube import (
+    MAX_FLAGSHIP_PREVIEW_DURATION_SECONDS,
     MAX_YOUTUBE_DURATION_SECONDS,
     canonical_youtube_url,
     extract_video_id,
@@ -45,25 +46,53 @@ _BOILERPLATE_LINE_RE = re.compile(
 )
 
 _YT_POST_RACE_PHRASES = (
-    "wins the",
     "results",
     "replays",
     "stewards report",
     "post-race",
     "post race",
-    "wins at",
     "takes out",
     "claims the",
     "full replay",
     "race replay",
 )
 _YT_POST_RACE_WORD_RE = re.compile(r"\b(?:result|results|replay|replays|review|stewards|winner|won)\b", re.IGNORECASE)
+_YT_POST_RACE_WINS_RE = re.compile(r"\bwins\b", re.IGNORECASE)
+_YT_PREVIEW_WINS_GUARD_RE = re.compile(
+    r"\b(?:who|which|best|top|can|will|to|for|picking|backing|tipping|likely|big|early|value|multi|quaddie|forecast|predict)\s+(?:\w+\s+){0,2}wins\b",
+    re.IGNORECASE,
+)
+_YT_REPLAY_DATE_RACE_RE = re.compile(r"\b\d{1,2}\s+\d{1,2}\s+20\d{2}\s+race\s+\d+\b", re.IGNORECASE)
 _YT_NON_THOROUGHBRED_RE = re.compile(
     r"\b(?:speedway|super rods?|supercars?|sandown 500|motogp|rally|drift|kart|nrl|afl|cricket|tennis|"
     r"greyhound|harness|trot|pacer|pacers|football|soccer|premier league|efl|coventry|match preview|"
+    r"north london derby|arsenal|boxing|ufc|tszyu|sha tin|happy valley|hong kong|cheltenham|newmarket|"
+    r"royal ascot|goodwood|aintree|meydan|kranji|ellerslie|trentham|te rapa|riccarton|"
     r"nyra|aqueduct|saratoga|churchill downs|gulfstream|remsen stakes|chad brown|belmont at the big a)\b",
     re.IGNORECASE,
 )
+_YT_FLAGSHIP_SHOW_RE = re.compile(
+    r"\b(?:weekend preview|full set|the verdict|the analyser|get on|wednesday agenda|"
+    r"racing across australia|saturday'?s racing|saturday preview|midweek preview|racing preview show)\b",
+    re.IGNORECASE,
+)
+_STATE_REGION_PATTERNS: Dict[str, re.Pattern] = {
+    "VIC": re.compile(r"\b(?:melbourne|vic\s+metro|victorian\s+racing)\b", re.IGNORECASE),
+    "NSW": re.compile(r"\b(?:sydney|nsw\s+metro)\b", re.IGNORECASE),
+    "QLD": re.compile(r"\b(?:brisbane|queensland\s+racing)\b", re.IGNORECASE),
+    "SA": re.compile(r"\b(?:adelaide|sa\s+racing)\b", re.IGNORECASE),
+    "WA": re.compile(r"\b(?:perth|wa\s+racing)\b", re.IGNORECASE),
+}
+_NATIONAL_SHOW_RE = re.compile(
+    r"\b(?:racing across australia|weekend preview|the analyser|the verdict|wednesday agenda)\b",
+    re.IGNORECASE,
+)
+_MONTH_MAP = {
+    "jan": 1, "january": 1, "feb": 2, "february": 2, "mar": 3, "march": 3,
+    "apr": 4, "april": 4, "may": 5, "jun": 6, "june": 6,
+    "jul": 7, "july": 7, "aug": 8, "august": 8, "sep": 9, "sept": 9, "september": 9,
+    "oct": 10, "october": 10, "nov": 11, "november": 11, "dec": 12, "december": 12,
+}
 _YT_RACING_CONTEXT_RE = re.compile(
     r"\b(?:racing|tips|preview|best bets|quaddie|form|trackwork|stakes|cup|handicap|maiden|get on|analyser|sky racing|racing\.com|punters|racenet|sentrack|betfair|rsn|tab|racing nsw|racing victoria|horse)\b",
     re.IGNORECASE,
@@ -136,7 +165,7 @@ def parse_venue_youtube_google_rss(
 
 
 def is_post_race_youtube_title(title: str) -> bool:
-    """Return True if a YouTube title looks like a post-race wrap, replay, or review."""
+    """Return True if a YouTube title looks like a post-race wrap, replay, race-win highlight, or review."""
     t = re.sub(r"\s+", " ", (title or "")).strip().lower()
     if not t:
         return True
@@ -144,7 +173,91 @@ def is_post_race_youtube_title(title: str) -> bool:
         return True
     if _YT_POST_RACE_WORD_RE.search(t):
         return True
+    if _YT_REPLAY_DATE_RACE_RE.search(t):
+        return True
+    if _YT_POST_RACE_WINS_RE.search(t) and not _YT_PREVIEW_WINS_GUARD_RE.search(t):
+        return True
     return False
+
+
+def is_flagship_preview_video(title: str = "", channel: str = "") -> bool:
+    """Return True for flagship multi-meeting racing preview shows eligible for the 65-minute duration cap."""
+    return bool(_YT_FLAGSHIP_SHOW_RE.search(title or ""))
+
+
+def is_video_date_compatible(video: Dict[str, Any], target_date_str: Optional[str]) -> bool:
+    """
+    Ensure a candidate preview video aligns with `target_date_str` so previews for next week's
+    meeting or wraps of an earlier day's meeting never attach across the 72h lookback window.
+    """
+    if not target_date_str:
+        return True
+    try:
+        target_dt = datetime.strptime(target_date_str[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return True
+
+    title = (video.get("title") or "").strip()
+    t_low = title.lower()
+    pub_dt = _parse_iso_utc(str(video.get("published_at") or ""))
+    pub_date = pub_dt.date() if pub_dt else None
+    # Also allow Australia/Sydney local publish date (UTC+10/+11) for recording-date titles like 'Sandown Preview (17/12/26)'
+    pub_syd_date = (pub_dt + timedelta(hours=11)).date() if pub_dt else None
+
+    # 1) Explicit numeric dates in title: DD/MM/YY, DD/MM/YYYY, or DD/MM
+    explicit_dates: List[Tuple[int, int]] = []
+    for m in re.finditer(r"\b(\d{1,2})/(\d{1,2})(?:/(\d{2,4}))?\b", title):
+        d_val, m_val = int(m.group(1)), int(m.group(2))
+        if 1 <= d_val <= 31 and 1 <= m_val <= 12:
+            explicit_dates.append((m_val, d_val))
+    # 2) Explicit month-name dates in title: '19 December 2026', '19 Dec', 'December 19'
+    for m in re.finditer(
+        r"\b(\d{1,2})(?:st|nd|rd|th)?\s+(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b",
+        t_low,
+    ):
+        d_val = int(m.group(1))
+        m_val = _MONTH_MAP.get(m.group(2), 0)
+        if 1 <= d_val <= 31 and 1 <= m_val <= 12:
+            explicit_dates.append((m_val, d_val))
+    for m in re.finditer(
+        r"\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+(\d{1,2})(?:st|nd|rd|th)?\b",
+        t_low,
+    ):
+        m_val = _MONTH_MAP.get(m.group(1), 0)
+        d_val = int(m.group(2))
+        if 1 <= d_val <= 31 and 1 <= m_val <= 12:
+            explicit_dates.append((m_val, d_val))
+
+    if explicit_dates:
+        allowed_md = {(target_dt.month, target_dt.day)}
+        # Allow recording date ONLY if it is <= 2 days before target_dt (e.g., Thu 17/12 recording for Sat 19/12)
+        for pd in (pub_date, pub_syd_date):
+            if pd and 0 <= (target_dt - pd).days <= 2:
+                allowed_md.add((pd.month, pd.day))
+        if not any(md in allowed_md for md in explicit_dates):
+            return False
+
+    # 3) Explicit weekday mismatch guard (e.g., 'Saturday' video must not attach to a Wednesday card)
+    target_wd = target_dt.weekday()  # Mon=0 .. Sat=5, Sun=6
+    wd_map = {
+        "monday": {0},
+        "tuesday": {1},
+        "wednesday": {2},
+        "midweek": {1, 2, 3},
+        "thursday": {3},
+        "friday": {4},
+        "saturday": {5},
+        "sunday": {6},
+        "weekend": {5, 6},
+    }
+    mentioned_wds = set()
+    for token, wds in wd_map.items():
+        if re.search(rf"\b{token}(?:'s)?\b", t_low):
+            mentioned_wds.update(wds)
+    if mentioned_wds and target_wd not in mentioned_wds:
+        return False
+
+    return True
 
 
 def clean_media_description(raw: str, max_chars: int = 2400) -> str:
@@ -278,11 +391,29 @@ def _parse_iso_utc(raw: str) -> Optional[datetime]:
         return None
 
 
-def is_eligible_preview_duration(duration_seconds: Optional[int], max_seconds: int = MAX_YOUTUBE_DURATION_SECONDS) -> bool:
-    """Return True if video duration is unknown or within (0, max_seconds] (<= 30 minutes)."""
+def is_eligible_preview_duration(
+    duration_seconds: Optional[int],
+    max_seconds: Optional[int] = None,
+    title: str = "",
+    channel: str = "",
+) -> bool:
+    """
+    Return True if video duration is unknown or within cap:
+      - Flagship multi-meeting preview shows (Weekend Preview, Full Set, The Verdict, The Analyser,
+        Wednesday Agenda, Get On): up to 65 minutes (MAX_FLAGSHIP_PREVIEW_DURATION_SECONDS).
+      - Standard single-venue clips: up to 30 minutes (MAX_YOUTUBE_DURATION_SECONDS).
+    """
     if duration_seconds is None:
         return True
-    return 0 < int(duration_seconds) <= int(max_seconds)
+    if max_seconds is not None:
+        limit = int(max_seconds)
+    else:
+        limit = (
+            MAX_FLAGSHIP_PREVIEW_DURATION_SECONDS
+            if is_flagship_preview_video(title=title, channel=channel)
+            else MAX_YOUTUBE_DURATION_SECONDS
+        )
+    return 0 < int(duration_seconds) <= limit
 
 
 def format_youtube_sentiments_text(sentiments: Dict[str, Dict[str, Any]], max_chars: int = 3800) -> str:
@@ -326,8 +457,14 @@ def match_videos_to_meeting(
     meeting_name: str,
     aliases: Optional[List[str]] = None,
     max_videos: int = 3,
+    target_date_str: Optional[str] = None,
+    state: Optional[str] = None,
+    tier: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Match feed videos whose title or description contains the meeting name or any venue alias, prioritizing venue/preview titles."""
+    """
+    Match feed videos to a meeting by venue name/aliases OR regional/national flagship preview shows
+    (for Metro/Country Feature cards), strictly enforcing duration cap and target meeting-date compatibility.
+    """
     terms = []
     for raw in [meeting_name] + list(aliases or []):
         cleaned = (raw or "").strip()
@@ -338,16 +475,28 @@ def match_videos_to_meeting(
         return []
 
     patterns = [re.compile(rf"\b{re.escape(t)}\b", re.IGNORECASE) for t in unique_terms]
+    st_up = (state or "").strip().upper()
+    tier_l = (tier or "").strip().lower()
+    is_metro_or_feature = tier_l in ("metro", "country feature")
+    region_pat = _STATE_REGION_PATTERNS.get(st_up) if is_metro_or_feature else None
+
     candidates: List[Dict[str, Any]] = []
     seen_ids = set()
     for v in videos:
         vid = v.get("video_id")
         if not vid or vid in seen_ids:
             continue
-        if not is_eligible_preview_duration(v.get("duration_seconds")):
+        title = str(v.get("title") or "")
+        ch = str(v.get("channel") or "")
+        if not is_eligible_preview_duration(v.get("duration_seconds"), title=title, channel=ch):
             continue
-        searchable = f"{v.get('title') or ''}\n{v.get('description') or ''}"
-        if any(p.search(searchable) for p in patterns):
+        if not is_video_date_compatible(v, target_date_str):
+            continue
+        searchable = f"{title}\n{v.get('description') or ''}"
+        venue_hit = any(p.search(searchable) for p in patterns)
+        region_hit = bool(region_pat and region_pat.search(title))
+        national_hit = bool(is_metro_or_feature and _NATIONAL_SHOW_RE.search(title))
+        if venue_hit or region_hit or national_hit:
             candidates.append(v)
             seen_ids.add(vid)
 
@@ -469,6 +618,7 @@ class YouTubeFeedDiscovery:
         ).strip()
         self._data_api_available: Optional[bool] = bool(self.api_key)
         self.last_matched_videos: List[Dict[str, Any]] = []
+        self.api_units_used: int = 0
 
     def _yt_api_get(self, endpoint: str, params: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         """Execute a low-quota YouTube Data API v3 GET request, cleanly degrading on 400/403."""
@@ -478,6 +628,7 @@ class YouTubeFeedDiscovery:
         q = dict(params, key=self.api_key)
         try:
             resp = requests.get(url, params=q, timeout=15)
+            self.api_units_used += 1
             if resp.status_code in (400, 401, 403):
                 err_txt = resp.text[:260]
                 logger.warning(
@@ -616,7 +767,7 @@ class YouTubeFeedDiscovery:
         if not raw_candidates:
             return []
 
-        # Batched videos.list (1 unit per 50 IDs) to filter out >30m videos and active livestreams
+        # Batched videos.list (1 unit per 50 IDs) to filter out >cap videos (65m flagship / 30m standard) and active livestreams
         meta_by_id = self._fetch_videos_metadata_batched([v["video_id"] for v in raw_candidates])
         filtered: List[Dict[str, Any]] = []
         skipped_long = 0
@@ -626,7 +777,7 @@ class YouTubeFeedDiscovery:
                 if meta.get("live_broadcast") in ("live", "upcoming"):
                     continue
                 dur_s = meta.get("duration_seconds")
-                if not is_eligible_preview_duration(dur_s):
+                if not is_eligible_preview_duration(dur_s, title=str(v.get("title") or ""), channel=str(v.get("channel") or "")):
                     skipped_long += 1
                     continue
                 v["duration_seconds"] = dur_s
@@ -635,7 +786,7 @@ class YouTubeFeedDiscovery:
             filtered.append(v)
 
         if skipped_long:
-            logger.info("YouTube Data API v3: filtered out %d video(s) exceeding 30-minute cap.", skipped_long)
+            logger.info("YouTube Data API v3: filtered out %d video(s) exceeding duration cap (30m standard / 65m flagship).", skipped_long)
         return filtered
 
     def fetch_recent_channel_videos(
@@ -646,7 +797,7 @@ class YouTubeFeedDiscovery:
         historical: bool = False,
     ) -> List[Dict[str, Any]]:
         channels = self.cfg.get("channels") or []
-        lookback = float(lookback_hours if lookback_hours is not None else self.cfg.get("lookback_hours", 36))
+        lookback = float(lookback_hours if lookback_hours is not None else self.cfg.get("lookback_hours", 72))
         anchor_utc = (upper_bound_utc or now_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
 
         # Primary: quota-safe YouTube Data API v3 (playlistItems.list UU... + batched videos.list <= 30m)
@@ -737,20 +888,33 @@ class YouTubeFeedDiscovery:
         cutoff_utc: Optional[datetime] = None,
         lookback_hours: float = 72.0,
         historical: bool = False,
+        target_date_str: Optional[str] = None,
+        state: Optional[str] = None,
+        tier: Optional[str] = None,
     ) -> Tuple[List[str], str]:
         """
-        Match venue-specific titles/descriptions from our 10 allowlisted channels (Data API v3 or Atom XML),
-        archived pre_race_intel items, and per-venue YouTube/Google video RSS (strictly < cutoff_utc & <= 30m).
+        Match venue-specific & flagship regional/national titles/descriptions from our allowlisted channels
+        (Data API v3 or Atom XML), archived pre_race_intel items, and per-venue YouTube/Google video RSS
+        (strictly < cutoff_utc, date-compatible, <= 65m flagship / <= 30m standard).
         Populates `self.last_matched_videos` for native Gemini FileData(file_uri=url) audio/video extraction.
         Returns (urls_used, focused_metadata_text).
         """
         max_vids = int(self.cfg.get("max_videos_per_meeting", 3))
         min_mentions = int(self.cfg.get("min_runner_mentions_for_general_video", 2))
         gen_keywords = self.cfg.get("general_preview_keywords") or [
-            "best bets", "racing preview", "midweek", "saturday racing", "tips",
+            "best bets", "racing preview", "weekend preview", "full set", "midweek", "saturday racing", "tips",
         ]
 
-        combined_videos = [v for v in (recent_videos or []) if is_eligible_preview_duration(v.get("duration_seconds"))]
+        combined_videos = [
+            v
+            for v in (recent_videos or [])
+            if is_eligible_preview_duration(
+                v.get("duration_seconds"),
+                title=str(v.get("title") or ""),
+                channel=str(v.get("channel") or ""),
+            )
+            and is_video_date_compatible(v, target_date_str)
+        ]
         # Only fall back to Google Video RSS if YouTube Data API v3 is unavailable
         if cutoff_utc is not None and self._data_api_available is not True:
             venue_rss_vids = self.fetch_venue_video_rss(
@@ -761,11 +925,19 @@ class YouTubeFeedDiscovery:
             )
             existing_ids = {v.get("video_id") for v in combined_videos}
             for vv in venue_rss_vids:
-                if vv.get("video_id") not in existing_ids:
+                if vv.get("video_id") not in existing_ids and is_video_date_compatible(vv, target_date_str):
                     combined_videos.append(vv)
                     existing_ids.add(vv.get("video_id"))
 
-        matched_venue = match_videos_to_meeting(combined_videos, meeting_name, aliases=aliases, max_videos=max_vids)
+        matched_venue = match_videos_to_meeting(
+            combined_videos,
+            meeting_name,
+            aliases=aliases,
+            max_videos=max_vids,
+            target_date_str=target_date_str,
+            state=state,
+            tier=tier,
+        )
         venue_ids = {v["video_id"] for v in matched_venue}
 
         urls: List[str] = []

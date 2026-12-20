@@ -3124,6 +3124,282 @@ def test_conditional_backfill_recalculation_regenerates_bets_and_quaddie_for_v1_
     assert q_recalc["new_quaddie_settlement"]["shadow_v1_0"]["quaddie"] is not None
 
 
+def test_racing_australia_form_parser_days_trials_debutant_and_zero_lookahead():
+    from pipeline.src.engine.backfill_recalc import compute_days_since_run_audit, compute_recent_trials_audit
+    from pipeline.src.sources.racing_australia import (
+        match_ra_meeting_key,
+        normalize_ra_horse_name,
+        parse_ra_calendar_keys,
+        parse_ra_form_html,
+    )
+
+    assert normalize_ra_horse_name("Goodness (NZ) (Blks)") == "goodness"
+    assert normalize_ra_horse_name("Sir Delius (GB)") == "sirdelius"
+
+    cal_html = """
+    <a href="/FreeFields/Results.aspx?Key=2026Dec19,NSW,Royal Randwick">Royal Randwick</a>
+    <a href="/FreeFields/Results.aspx?Key=2026Dec19,SA,Thomas Farms RC Murray Bridge">Murray Bridge</a>
+    <a href="/FreeFields/Results.aspx?Key=2026Dec19,NSW,Dubbo,Trial">Dubbo Trial</a>
+    """
+    keys = parse_ra_calendar_keys(cal_html)
+    assert "2026Dec19,NSW,Royal Randwick" in keys
+    assert "2026Dec19,SA,Thomas Farms RC Murray Bridge" in keys
+    assert all("Trial" not in k for k in keys)
+    assert match_ra_meeting_key(keys, "2026-12-19", "NSW", "Randwick") == "2026Dec19,NSW,Royal Randwick"
+    assert match_ra_meeting_key(keys, "2026-12-19", "SA", "Murray Bridge") == "2026Dec19,SA,Thomas Farms RC Murray Bridge"
+
+    sample_form_html = """
+    <span class='raceNum'>Race 8</span>
+    <table class="horse-form-table">
+      <span class="horse-number">11</span>
+      <span class="horse-name"><a href="../InteractiveForm/HorseFullForm.aspx?horsecode=ABC123">CHERRY HILLS (NZ)</a></span>
+      <b>Record:</b> 4:1-0-1
+      <table class="horse-last-start">
+        <tr class='OddRow'>
+          <td class='Pos'>1&nbsp;of&nbsp;8</td>
+          <td class='remain'><b><a>BDGO 20Dec26</a></b> 1300m Good4 FUTURE RUN, 0.20L</td>
+        </tr>
+        <tr class='EvenRow'>
+          <td class='Pos'>3&nbsp;of&nbsp;13</td>
+          <td class='remain'><b><a>SEYM 01Dec26</a></b> 1200m Good3 0 - 62, 1.10L</td>
+        </tr>
+        <tr class='OddRow'>
+          <td class='Pos'><I><b><font color='black'>J</font></b>1&nbsp;of&nbsp;7</I></td>
+          <td class='remain'><I><b><a>PAKS 27Nov26</a></b> 1000m JumpOut - Synth $000 0:59.56</I></td>
+        </tr>
+      </table>
+    </table>
+    <table class="horse-form-table">
+      <span class="horse-number">2</span>
+      <span class="horse-name"><a href="../InteractiveForm/HorseFullForm.aspx?horsecode=DEB001">FRESH DEBUTANT (IRE)</a></span>
+      <b>Record:</b> 0:0-0-0
+      <table class="horse-last-start">
+        <tr class='OddRow'>
+          <td class='Pos'><I><b><font color='black'>T</font></b>1&nbsp;of&nbsp;8</I></td>
+          <td class='remain'><I><b><a>RHIL 08Dec26</a></b> 900m Good4 2Y-BT $000, 0.50L</I></td>
+        </tr>
+      </table>
+    </table>
+    """
+    parsed = parse_ra_form_html(sample_form_html, race_date_str="2026-12-20")
+    assert parsed["runner_count"] == 2
+
+    ch = parsed["by_race_and_name"][(8, "cherryhills")]
+    # Post-race / same-day 20Dec26 row MUST be rejected by strict < race_date guard!
+    assert len(ch["past_runs"]) == 1 and ch["past_runs"][0]["date"] == "2026-12-01"
+    assert ch["days_since_last_run"] == 19
+    assert ch["is_debutant"] is False
+    assert len(ch["trial_runs"]) == 1 and ch["trial_runs"][0]["kind"] == "JumpOut"
+    ds_aud = compute_days_since_run_audit(ch["days_since_last_run"], ch["days_since_last_trial"])
+    assert ds_aud["score"] == 7.2 and ds_aud["populated"] is True
+    tr_aud = compute_recent_trials_audit(ch["trial_runs"], race_date="2026-12-20")
+    assert tr_aud["score"] == 8.7 and tr_aud["populated"] is True
+
+    deb = parsed["by_race_and_name"][(8, "freshdebutant")]
+    assert deb["is_debutant"] is True
+    assert deb["days_since_last_run"] is None
+    assert deb["days_since_last_trial"] == 12
+    deb_ds = compute_days_since_run_audit(deb["days_since_last_run"], deb["days_since_last_trial"])
+    assert deb_ds["score"] == 7.0 and deb_ds["populated"] is True
+
+
+def test_nsw_pre_stewards_resolves_official_royal_randwick_key():
+    from pipeline.src.sources.nsw_freefields import NswFreeFieldsSource
+
+    class _FakeHttp:
+        def __init__(self):
+            self.urls = []
+
+        def get_text(self, url, headers=None, allow_404=True):
+            self.urls.append(url)
+            if "Calendar" in url:
+                return "<a href='/FreeFields/Results.aspx?Key=2026Dec19,NSW,Royal Randwick'>Royal Randwick</a>"
+            if "Royal%20Randwick" in url:
+                return """
+                <html><title>Pre-Stewards Comments</title>
+                <table><tr><td>5</td><td>WILD COURAGE</td><td>05/12/2026</td><td>Rosehill</td>
+                <td>Held up for clear running in the home straight until the 150m.</td></tr></table></html>
+                """
+            return "<html><title>Pre-Stewards Comments</title><table></table></html>"
+
+    fake_http = _FakeHttp()
+    nsw = NswFreeFieldsSource(fake_http)
+    checked, lookup = nsw.fetch_meeting_pre_stewards("2026-12-19", "Randwick", "NSW")
+    assert checked is True
+    assert "wildcourage" in lookup
+    assert any("Royal%20Randwick" in u for u in fake_http.urls)
+
+
+def test_youtube_72h_lookback_65m_flagship_cap_wins_guard_and_date_matching():
+    from pipeline.src.sources.youtube_feed import (
+        is_eligible_preview_duration,
+        is_post_race_youtube_title,
+        is_video_date_compatible,
+        match_videos_to_meeting,
+    )
+
+    # 1) Sky Racing race-win wraps dropped vs preview "who wins" / "best wins" preserved
+    assert is_post_race_youtube_title("BAVARIA WINS G3 GRAND PRIX STAKES AT EAGLE FARM") is True
+    assert is_post_race_youtube_title("FOUR INTHE MORNING WINS TAB HIGHWAY HANDICAP AT RANDWICK") is True
+    assert is_post_race_youtube_title("Moulamein 12 12 2026 Race 6") is True
+    assert is_post_race_youtube_title("Who Wins the Sandown Feature? Saturday Preview") is False
+    assert is_post_race_youtube_title("Best Wins & Value Plays for Randwick Saturday") is False
+
+    # 2) 65-minute cap applies to flagship preview shows while standard clips stay at 30m
+    assert is_eligible_preview_duration(52 * 60, title="The Weekend Preview for Saturday's Racing Across Australia") is True
+    assert is_eligible_preview_duration(52 * 60, title="Random 52 Minute Interview") is False
+    assert is_eligible_preview_duration(70 * 60, title="The Weekend Preview for Saturday's Racing Across Australia") is False
+
+    # 3) Strict meeting-date compatibility across 72h lookback (Thu recording for Sat OK; Sunday/wrong-date rejected)
+    v_thu_for_sat = {
+        "video_id": "J1hc5x8ovA0",
+        "channel": "Punters",
+        "title": "Rose's Best Bet - Sandown (19/12/26)",
+        "description": "Sandown Saturday best bet",
+        "published_at": "2026-12-17T08:00:00+00:00",
+        "duration_seconds": 180,
+    }
+    v_recording_date = {
+        "video_id": "_3a3EeH0MUs",
+        "channel": "Punters",
+        "title": "Sandown Preview (17/12/26)",
+        "description": "Saturday preview",
+        "published_at": "2026-12-17T06:00:00+00:00",
+        "duration_seconds": 600,
+    }
+    v_wrong_day = {
+        "video_id": "kuop2nsiRqk",
+        "channel": "Racenet",
+        "title": "Sandown Sunday Preview (20/12/26)",
+        "description": "Sunday card",
+        "published_at": "2026-12-18T07:00:00+00:00",
+        "duration_seconds": 400,
+    }
+    v_regional_flagship = {
+        "video_id": "5dZBtZae9XQ",
+        "channel": "SENTrack",
+        "title": "Mark Hunter's FULL SET for Racing in Melbourne Saturday",
+        "description": "Melbourne Saturday tips",
+        "published_at": "2026-12-18T03:54:00+00:00",
+        "duration_seconds": 48 * 60,
+    }
+
+    assert is_video_date_compatible(v_thu_for_sat, "2026-12-19") is True
+    assert is_video_date_compatible(v_recording_date, "2026-12-19") is True
+    assert is_video_date_compatible(v_wrong_day, "2026-12-19") is False
+    assert is_video_date_compatible(v_regional_flagship, "2026-12-19") is True
+    assert is_video_date_compatible(v_regional_flagship, "2026-12-16") is False  # Saturday show != Wednesday
+
+    matched = match_videos_to_meeting(
+        [v_thu_for_sat, v_recording_date, v_wrong_day, v_regional_flagship],
+        meeting_name="Sandown",
+        target_date_str="2026-12-19",
+        state="VIC",
+        tier="Metro",
+        max_videos=5,
+    )
+    matched_ids = {v["video_id"] for v in matched}
+    assert "J1hc5x8ovA0" in matched_ids
+    assert "_3a3EeH0MUs" in matched_ids
+    assert "5dZBtZae9XQ" in matched_ids
+    assert "kuop2nsiRqk" not in matched_ids
+
+
+def test_legacy_delta_wp_dual_model_recalculation_without_post_lock_bias_leakage():
+    import copy
+    from pipeline.src.engine.backfill_recalc import (
+        apply_factor_updates_and_recalculate_race,
+        compute_youtube_transcripts_audit,
+    )
+    from pipeline.src.engine.scorer_23pt import apply_progressive_meeting_bias, load_factor_weights, rescore_runners_with_weights
+    from pipeline.src.engine.scorer_24pt import score_race_25pt
+    from pipeline.src.engine.settlement import settle_race
+
+    race = _sample_race(field_size=6)
+    race["date"] = "2026-12-12"
+    race["model_version"] = "v1.1"
+    race["race_number"] = 6
+    track_meta = {"name": "Gawler", "home_straight_m": 350, "turning": "Anti-clockwise"}
+    weather = {"source": "Open-Meteo (Best Match)", "wind_kph": 8.0, "wind_speed_kmh": 8.0, "headwind_kmh": 0.0, "effect": "Calm"}
+
+    scored = score_race_25pt(race, track_meta, weather)
+    # Build two runners nearly tied pre-jump: #2 leads #1 by 0.25 pts when #23=5.0
+    base_aud = copy.deepcopy(scored[0]["audit_23pt"])
+    r1 = copy.deepcopy(scored[0])
+    r2 = copy.deepcopy(scored[1])
+    r1["runner_number"], r2["runner_number"] = 1, 2
+    r1["live_win"], r1["opening_win"] = 4.0, 4.0
+    r2["live_win"], r2["opening_win"] = 4.0, 4.0
+    r1["audit_23pt"] = copy.deepcopy(base_aud)
+    r2["audit_23pt"] = copy.deepcopy(base_aud)
+    for item in r1["audit_23pt"]:
+        if item["key"] == "youtube_transcripts":
+            item["score"] = 5.0
+            item["populated"] = False
+        elif item["key"] == "market_fluc":
+            item["score"] = 5.0
+    for item in r2["audit_23pt"]:
+        if item["key"] == "youtube_transcripts":
+            item["score"] = 5.0
+            item["populated"] = False
+        elif item["key"] == "market_fluc":
+            # Give #2 an exact +2.19 pt pre-jump edge (2.75 * 0.796) so adding #23=9.5 on #1 vs 1.5 on #2
+            # flips #1 ahead in v1.1 (+2.388 > 2.19) while #2 stays ahead in v1.0 (+2.000 < 2.20)!
+            item["score"] = 7.75
+
+    v11_cfg = load_factor_weights()
+    full_scored = rescore_runners_with_weights([r1, r2] + scored[2:], v11_cfg)
+    # Deliberately omit locked_audit_23pt (simulating legacy pre-snapshot Firestore race!)
+    for sr in full_scored:
+        sr.pop("locked_audit_23pt", None)
+        sr.pop("locked_composite_score", None)
+    race["scored_runners"] = full_scored
+    race.update(price_and_generate_bets(race, weights_cfg=v11_cfg))
+
+    locked_comp_r1 = next(x["composite_score"] for x in race["scored_runners"] if x["runner_number"] == 1)
+    locked_comp_r2 = next(x["composite_score"] for x in race["scored_runners"] if x["runner_number"] == 2)
+    assert locked_comp_r2 > locked_comp_r1
+
+    # Corrupt live audit_23pt with post-lock progressive bias (simulating historical post_race_settle bug),
+    # while leaving composite_score untouched as it actually stood in Firestore!
+    for sr in race["scored_runners"]:
+        for item in sr["audit_23pt"]:
+            if item["key"] == "current_meeting_bias":
+                item["score"] = 9.0 if sr["runner_number"] == 1 else 1.0
+                item["weighted_points"] = round((item["score"] / 10.0) * item["weight"], 3)
+
+    race["results"] = [
+        {"position": 1, "runner_number": 1, "name": "H1", "barrier": 1, "margin_length": 0.0},
+        {"position": 2, "runner_number": 2, "name": "H2", "barrier": 2, "margin_length": 1.0},
+        {"position": 3, "runner_number": 3, "name": "H3", "barrier": 3, "margin_length": 2.0},
+        {"position": 4, "runner_number": 4, "name": "H4", "barrier": 4, "margin_length": 3.0},
+    ]
+    race["dividends"] = {"best_tote_win": {"1": 4.0, "2": 4.0}, "exacta": 14.0}
+    old_s = settle_race(race, results=race["results"], dividends=race["dividends"], scratched_numbers=set(), compute_shadow_v1=False)
+
+    # Backfill #23 YouTube sentiment: #1 boosted to 9.5, #2 penalized to 1.5
+    updates = {
+        1: {"youtube_transcripts": compute_youtube_transcripts_audit({"score": 9.5, "note": "Top tip", "channel": "Racing.com"})},
+        2: {"youtube_transcripts": compute_youtube_transcripts_audit({"score": 1.5, "note": "Risk", "channel": "Racing.com"})},
+    }
+    res = apply_factor_updates_and_recalculate_race(race, old_s, updates)
+
+    # Exact delta_wp check on v1.1 (NO post-lock current_meeting_bias leakage!):
+    # w11_yt = 2.985 -> #1 delta = (9.5-5.0)/10 * 2.985 = +1.343; #2 delta = (1.5-5.0)/10 * 2.985 = -1.045
+    new_r1_v11 = next(x["composite_score"] for x in res["updated_race"]["scored_runners"] if x["runner_number"] == 1)
+    new_r2_v11 = next(x["composite_score"] for x in res["updated_race"]["scored_runners"] if x["runner_number"] == 2)
+    assert abs((new_r1_v11 - locked_comp_r1) - 1.34) <= 0.02
+    assert abs((new_r2_v11 - locked_comp_r2) - (-1.04)) <= 0.02
+
+    # Verify v1.1 flipped to #1 while shadow_v1_0 stayed on #2 (exact +20% relative #23 weight divergence!)
+    assert res["updated_settlement"]["win_all"]["runner_number"] == 1
+    assert res["updated_settlement"]["win_all"]["won"] is True
+    assert res["updated_settlement"]["shadow_v1_0"]["top_runner_number"] == 2
+    assert res["updated_settlement"]["shadow_v1_0"]["win_all"]["won"] is False
+    assert res["updated_settlement"]["shadow_v1_0"]["rank_changed"] is True
+
+
+
 
 
 

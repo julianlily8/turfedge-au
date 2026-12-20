@@ -28,6 +28,7 @@ from pipeline.src.sources.news_rss import (
     load_archived_youtube_sentiments,
 )
 from pipeline.src.sources.nsw_freefields import NswFreeFieldsSource, parse_ladbrokes_blog_notes
+from pipeline.src.sources.racing_australia import RacingAustraliaFormSource, normalize_ra_horse_name
 from pipeline.src.sources.weather import WeatherSource, has_valid_weather_wind
 from pipeline.src.sources.youtube import load_configured_youtube_urls
 from pipeline.src.sources.youtube_feed import YouTubeFeedDiscovery, format_youtube_sentiments_text
@@ -151,6 +152,7 @@ def run_morning_ingest(
     yt_discovery = YouTubeFeedDiscovery(http)
     news_rss = NewsRssSource(http)
     nsw_ff = NswFreeFieldsSource(http)
+    ra_form = RacingAustraliaFormSource(http)
     yt_fs_config = store.get_doc("config", "youtube_previews")
 
     meetings = ladbrokes.fetch_aus_meetings(date_str, include_country=False, include_country_features=True)
@@ -386,6 +388,12 @@ def run_morning_ingest(
             state=meeting["state"],
             aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["display_name"]],
         )
+        ra_meeting_form = ra_form.fetch_meeting_form(
+            date_str=date_str,
+            state=meeting["state"],
+            meeting_name=meeting["display_name"],
+            aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["name"]],
+        )
         blog_notes_map = parse_ladbrokes_blog_notes(ladbrokes_blog_html, all_runner_names)
 
         rss_cutoff = _compute_meeting_rss_cutoff(fetched_events, now_utc)
@@ -403,6 +411,9 @@ def run_morning_ingest(
             cutoff_utc=rss_cutoff,
             lookback_hours=72.0,
             historical=False,
+            target_date_str=date_str,
+            state=meeting.get("state"),
+            tier=meeting.get("tier"),
         )
         new_yt_sentiments, newly_extracted_yt_ids = gemini.extract_youtube_runner_sentiments(
             meeting_name=meeting["display_name"],
@@ -435,6 +446,8 @@ def run_morning_ingest(
             yt_extracted_video_ids=newly_extracted_yt_ids,
         )
 
+        ra_by_rn = ra_meeting_form.get("by_race_and_name") or {}
+        ra_by_name = ra_meeting_form.get("by_name") or {}
         for ev in fetched_events:
             attach_enrichment_to_runners(
                 ev.get("runners") or [],
@@ -443,6 +456,25 @@ def run_morning_ingest(
                 blog_notes_by_horse=blog_notes_map,
                 nsw_freefields_checked=nsw_checked,
             )
+            # Merge nationwide Racing Australia Form.aspx dated past runs (#10) & inline T/J trials (#8)
+            # without downgrading any richer NSW FreeFields trial data already attached
+            ev_rnum = int(ev.get("race_number") or 0)
+            for r in ev.get("runners") or []:
+                norm_n = normalize_ra_horse_name(r.get("name") or "")
+                ra_rec = ra_by_rn.get((ev_rnum, norm_n)) or ra_by_name.get(norm_n)
+                if not ra_rec:
+                    continue
+                if ra_rec.get("past_runs") and not r.get("past_performances"):
+                    r["past_performances"] = list(ra_rec["past_runs"])
+                if ra_rec.get("trial_runs"):
+                    existing_trials = list(r.get("trial_runs") or [])
+                    seen_td = {(t.get("date"), t.get("venue")) for t in existing_trials if isinstance(t, dict)}
+                    for tr in ra_rec["trial_runs"]:
+                        if (tr.get("date"), tr.get("venue")) not in seen_td:
+                            existing_trials.append(tr)
+                            seen_td.add((tr.get("date"), tr.get("venue")))
+                    existing_trials.sort(key=lambda x: str(x.get("date") or ""), reverse=True)
+                    r["trial_runs"] = existing_trials
             ev["scored_runners"] = score_race_23pt(
                 ev,
                 meeting["track_meta"],
