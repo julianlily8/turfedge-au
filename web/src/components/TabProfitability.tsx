@@ -1514,16 +1514,40 @@ export function TabProfitability({
                                 </span>
                                 <span
                                   className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
-                                    s.quaddie.won
+                                    s.quaddie.void || s.quaddie.status === 'VOID'
+                                      ? 'bg-amber-500/20 text-amber-300'
+                                      : s.quaddie.won
                                       ? 'bg-emerald-500/20 text-emerald-300'
                                       : 'bg-rose-500/15 text-rose-300'
                                   }`}
                                 >
-                                  {s.quaddie.won ? 'W' : 'L'}
+                                  {s.quaddie.void || s.quaddie.status === 'VOID'
+                                    ? 'VOID'
+                                    : s.quaddie.won
+                                    ? 'W'
+                                    : 'L'}
                                 </span>
-                                {s.quaddie.legs_won !== undefined && (
+                                {s.quaddie.legs_won !== undefined && !s.quaddie.void && s.quaddie.status !== 'VOID' && (
                                   <span className="text-[10px] text-slate-400">
                                     ({s.quaddie.legs_won}/4 legs)
+                                  </span>
+                                )}
+                                {(s.quaddie.has_substitutions || (s.quaddie.substitutions && s.quaddie.substitutions.length > 0)) && (
+                                  <span
+                                    title={(s.quaddie.substitutions || [])
+                                      .map(
+                                        (sub) =>
+                                          `${sub.race_number ? `R${sub.race_number}` : `Leg ${sub.leg}`}: #${sub.scratched} SCR → ${
+                                            sub.sub !== null && sub.sub !== undefined ? `#${sub.sub}` : 'UNRESOLVED'
+                                          }${sub.duplicate_share ? ' (2× share)' : ''}`
+                                      )
+                                      .join(' | ')}
+                                    className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-bold uppercase text-sky-300 ring-1 ring-sky-500/30"
+                                  >
+                                    SUB
+                                    {(s.quaddie.substitutions || []).some((sub) => sub.duplicate_share)
+                                      ? ' · 2× SHARE'
+                                      : ''}
                                   </span>
                                 )}
                               </div>
@@ -1597,6 +1621,22 @@ export function TabProfitability({
                                   >
                                     {b.status}
                                   </strong>
+                                  {b.isPartial && (
+                                    <span
+                                      className="rounded bg-amber-500/20 px-1 py-0.2 text-[9px] font-bold text-amber-300"
+                                      title={`Partial scratching refund: $${b.stake.toFixed(2)} live · $${(b.refund ?? 0).toFixed(2)} ref`}
+                                    >
+                                      PARTIAL ${b.stake.toFixed(2)}
+                                    </span>
+                                  )}
+                                  {b.hasSubstitutions && (
+                                    <span
+                                      className="rounded bg-sky-500/20 px-1 py-0.2 text-[9px] font-bold text-sky-300"
+                                      title={b.subText || 'Substitute runner applied'}
+                                    >
+                                      SUB{(b.substitutions || []).some((sub) => sub.duplicate_share) ? ' 2×' : ''}
+                                    </span>
+                                  )}
                                   {b.status === 'W' && b.effectiveReturn > 0 && (
                                     <span className={isUnderStakeWin ? 'text-amber-300' : 'text-emerald-300'}>
                                       ${b.effectiveReturn.toFixed(isUnderStakeWin ? 2 : 0)}
@@ -1649,7 +1689,19 @@ export function TabProfitability({
                                   className="rounded-xl border border-slate-800 bg-slate-900/75 p-3 text-xs"
                                 >
                                   <div className="flex items-center justify-between gap-2">
-                                    <span className="font-bold text-slate-100">{b.label}</span>
+                                    <div className="flex flex-wrap items-center gap-1.5">
+                                      <span className="font-bold text-slate-100">{b.label}</span>
+                                      {b.isPartial && (
+                                        <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase text-amber-300 ring-1 ring-amber-500/30">
+                                          PARTIAL · ${b.stake.toFixed(2)} live · ${(b.refund ?? 0).toFixed(2)} ref
+                                        </span>
+                                      )}
+                                      {b.hasSubstitutions && (
+                                        <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-bold uppercase text-sky-300 ring-1 ring-sky-500/30">
+                                          SUB{(b.substitutions || []).some((sub) => sub.duplicate_share) ? ' · 2× SHARE' : ''}
+                                        </span>
+                                      )}
+                                    </div>
                                     <span
                                       className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
                                         b.status === 'W' && b.profit < 0
@@ -1672,10 +1724,30 @@ export function TabProfitability({
                                   </div>
                                   <div className="mt-1 font-mono text-[11px] text-slate-200">{b.comboText}</div>
                                   {b.subText && <div className="mt-0.5 text-[10px] text-slate-400">{b.subText}</div>}
+                                  {b.hasSubstitutions && b.substitutions && b.substitutions.length > 0 && (
+                                    <div className="mt-1.5 rounded-lg border border-sky-500/25 bg-sky-950/20 px-2 py-1 text-[10px] text-sky-200">
+                                      <span className="font-bold uppercase tracking-wide text-sky-300">
+                                        Quaddie Substitutes:
+                                      </span>{' '}
+                                      {b.substitutions
+                                        .map((sub) => {
+                                          const legLbl = sub.race_number ? `R${sub.race_number}` : `Leg ${sub.leg}`;
+                                          const subLbl =
+                                            sub.sub !== null && sub.sub !== undefined
+                                              ? `#${sub.sub}${sub.sub_name ? ` ${sub.sub_name}` : ''}`
+                                              : 'UNRESOLVED';
+                                          return `${legLbl}: #${sub.scratched} SCR → ${subLbl}${
+                                            sub.duplicate_share ? ' (2× share)' : ''
+                                          }`;
+                                        })
+                                        .join(' · ')}
+                                    </div>
+                                  )}
 
                                   <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-slate-800 pt-2">
                                     <div className="text-[11px] text-slate-300">
-                                      Stake ${b.stake.toFixed(0)} → Return{' '}
+                                      Stake ${b.stake.toFixed(b.isPartial ? 2 : 0)}
+                                      {b.isPartial && b.refund ? ` (+$${b.refund.toFixed(2)} ref)` : ''} → Return{' '}
                                       <strong className="text-white">${b.effectiveReturn.toFixed(2)}</strong>{' '}
                                       <span className={b.profit >= 0 ? 'text-emerald-400' : 'text-rose-400'}>
                                         ({b.profit >= 0 ? '+' : ''}${b.profit.toFixed(2)})

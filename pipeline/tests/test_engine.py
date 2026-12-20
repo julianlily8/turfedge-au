@@ -2179,7 +2179,9 @@ def test_wind_impact_calm_populated_vs_unavailable_missing_and_safe_backfill(tmp
             }
 
     w_src = WeatherSource(_FakeWeatherHttp())
-    calm_weather = w_src.fetch_track_weather(track_meta, target_date="2026-12-12")
+    from datetime import date as _date
+    today_str = _date.today().strftime("%Y-%m-%d")
+    calm_weather = w_src.fetch_track_weather(track_meta, target_date=today_str)
     assert calm_weather["source"] == "Open-Meteo (Best Match)"
     assert calm_weather["wind_kph"] == 4.2
     assert calm_weather["effect"] == "Calm"
@@ -2290,4 +2292,267 @@ def test_wind_impact_calm_populated_vs_unavailable_missing_and_safe_backfill(tmp
     assert patched_s["top_runner_factor_scores"]["wind_impact"] == NEUTRAL_SCORE
     assert patched_s["win_all"]["profit"] == orig_settled_profit
     assert patched_s["shadow_v1_0"]["top_runner_factor_populated"]["wind_impact"] is True
+
+
+def test_exotic_combination_level_scratching_refunds_and_shadow_parity():
+    from pipeline.src.engine.scorer_24pt import score_race_25pt
+    from pipeline.src.engine.settlement import expand_exotic_combos, settle_race, settle_single_exotic
+
+    # Verify Cartesian expansion for Standard Exacta (1,2 / 1,2,3 -> 4 combos) and Banker Exacta (1 / 2,3 -> 2 combos)
+    assert len(expand_exotic_combos([[1, 2], [1, 2, 3]])) == 4
+    assert len(expand_exotic_combos([[1], [2, 3]])) == 2
+    assert len(expand_exotic_combos([[1, 2], [1, 2, 3, 4], [1, 2, 3, 4, 5]])) == 18
+    assert len(expand_exotic_combos([[1, 2], [1, 2, 3, 4], [1, 2, 3, 4], [1, 2, 3, 4, 5]])) == 24
+
+    std_exacta = {
+        "display": "1,2 / 1,2,3",
+        "legs": [[1, 2], [1, 2, 3]],
+        "structure": "Standard",
+        "unit_stake": 10.0,
+        "skipped": False,
+    }
+    banker_exacta = {
+        "display": "1 / 2,3",
+        "legs": [[1], [2, 3]],
+        "structure": "Banker (Short Fav)",
+        "unit_stake": 10.0,
+        "skipped": False,
+    }
+    std_tri = {
+        "display": "1,2 / 1,2,3,4 / 1,2,3,4,5",
+        "legs": [[1, 2], [1, 2, 3, 4], [1, 2, 3, 4, 5]],
+        "structure": "Standard",
+        "unit_stake": 10.0,
+        "skipped": False,
+    }
+    std_f4 = {
+        "display": "1,2 / 1,2,3,4 / 1,2,3,4 / 1,2,3,4,5",
+        "legs": [[1, 2], [1, 2, 3, 4], [1, 2, 3, 4], [1, 2, 3, 4, 5]],
+        "structure": "Standard",
+        "unit_stake": 10.0,
+        "skipped": False,
+    }
+
+    # (a) #1 scratched with combos_live > 0: Standard Exacta [[1,2],[1,2,3]] has 4 orig combos:
+    #     (1,2),(1,3),(2,1),(2,3). With #1 SCR -> only (2,3) survives (1/4 live -> $2.50 stake, $7.50 refund).
+    # (a1) Partial refund on LOSS
+    ex_part_loss = settle_single_exotic("exacta", std_exacta, [4, 5, 6, 7], {"exacta": 18.0}, {1}, 2)
+    assert ex_part_loss["status"] == "PARTIAL"
+    assert ex_part_loss["partial_refund"] is True
+    assert ex_part_loss["combos_orig"] == 4 and ex_part_loss["combos_live"] == 1
+    assert ex_part_loss["effective_stake"] == 2.50 and ex_part_loss["stake"] == 2.50
+    assert ex_part_loss["refund"] == 7.50
+    assert ex_part_loss["won"] is False and ex_part_loss["return"] == 0.0
+    assert ex_part_loss["profit"] == -2.50
+
+    # (a2) Partial refund on WIN: (2,3) wins with $20 div -> payout uses ORIGINAL flexi share (10/4 = 2.5x) = $50.00!
+    #      Net profit = $50.00 - $2.50 = +$47.50 (NOT over-staked on the surviving combo!)
+    ex_part_win = settle_single_exotic("exacta", std_exacta, [2, 3, 4, 5], {"exacta": 20.0}, {1}, 2)
+    assert ex_part_win["status"] == "PARTIAL"
+    assert ex_part_win["won"] is True
+    assert ex_part_win["effective_stake"] == 2.50 and ex_part_win["refund"] == 7.50
+    assert ex_part_win["return"] == 50.00
+    assert ex_part_win["profit"] == 47.50
+
+    # (b) Non-#1 leg scratched (e.g., #3 scratched in Exacta & Trifecta & First 4)
+    # Exacta [[1,2],[1,2,3]] with #3 SCR: (1,2),(2,1) survive -> 2/4 live ($5.00 stake, $5.00 ref)
+    ex_non1 = settle_single_exotic("exacta", std_exacta, [1, 2, 4, 5], {"exacta": 12.0}, {3}, 2)
+    assert ex_non1["status"] == "PARTIAL"
+    assert ex_non1["combos_orig"] == 4 and ex_non1["combos_live"] == 2
+    assert ex_non1["effective_stake"] == 5.00 and ex_non1["refund"] == 5.00
+    assert ex_non1["scratched_runners"] == [3]
+    assert ex_non1["won"] is True and ex_non1["return"] == 30.00 and ex_non1["profit"] == 25.00
+
+    # Trifecta [[1,2],[1,2,3,4],[1,2,3,4,5]] (18 combos) with #5 SCR:
+    # combos without #5: leg1 in {1,2}(2) * leg2 in {1,2,3,4}\{l1}(3) * leg3 in {1,2,3,4}\{l1,l2}(2) = 12 live!
+    tri_non1 = settle_single_exotic("trifecta", std_tri, [6, 7, 8, 9], {"trifecta": 80.0}, {5}, 3)
+    assert tri_non1["status"] == "PARTIAL"
+    assert tri_non1["combos_orig"] == 18 and tri_non1["combos_live"] == 12
+    assert tri_non1["effective_stake"] == 6.67 and tri_non1["refund"] == 3.33
+    assert tri_non1["profit"] == -6.67
+
+    # First 4 [[1,2],[1,2,3,4],[1,2,3,4],[1,2,3,4,5]] (24 combos) with #4 SCR:
+    # 0 combos survive because 4 distinct runners are required and only {1,2,3,5} remain,
+    # wait: {1,2,3,5} has 4 runners, but leg2/leg3 only contain {1,2,3}!
+    # So leg1 in {1,2} (2), leg2 in {1,2,3}\{l1} (2), leg3 in {1,2,3}\{l1,l2} (1), leg4 = 5 (1) -> 4 live combos!
+    f4_non1 = settle_single_exotic("first4", std_f4, [1, 2, 3, 5], {"first4": 240.0}, {4}, 4)
+    assert f4_non1["status"] == "PARTIAL"
+    assert f4_non1["combos_orig"] == 24 and f4_non1["combos_live"] == 4
+    assert f4_non1["effective_stake"] == 1.67 and f4_non1["refund"] == 8.33
+    assert f4_non1["won"] is True and f4_non1["return"] == 100.00 and f4_non1["profit"] == 98.33
+
+    # (c) combos_live == 0 -> FULL VOID ($0 stake, $10 refund, $0 profit)
+    # Banker Exacta [[1],[2,3]] with #1 SCR -> 0/2 combos live -> VOID
+    ex_void = settle_single_exotic("exacta", banker_exacta, [2, 3, 4, 5], {"exacta": 14.0}, {1}, 2)
+    assert ex_void["status"] == "VOID"
+    assert ex_void["void"] is True
+    assert ex_void["combos_orig"] == 2 and ex_void["combos_live"] == 0
+    assert ex_void["effective_stake"] == 0.0 and ex_void["stake"] == 0.0
+    assert ex_void["refund"] == 10.0 and ex_void["return"] == 0.0 and ex_void["profit"] == 0.0
+
+    # (d) Unchanged combos_live == combos_orig (scratched runner #9 not in ticket) -> $10 stake unchanged
+    ex_full = settle_single_exotic("exacta", std_exacta, [4, 5, 6, 7], {"exacta": 15.0}, {9}, 2)
+    assert ex_full["status"] == "SETTLED"
+    assert ex_full["partial_refund"] is False and ex_full["void"] is False
+    assert ex_full["combos_orig"] == 4 and ex_full["combos_live"] == 4
+    assert ex_full["effective_stake"] == 10.0 and ex_full["refund"] == 0.0
+    assert ex_full["profit"] == -10.0
+
+    # End-to-end settle_race check verifying shadow_v1_0 receives identical partial/void scratching accounting!
+    race = _sample_race(field_size=8)
+    race["date"] = "2026-12-12"
+    race["model_version"] = "v1.1"
+    track_meta = {"name": "Randwick", "home_straight_m": 410, "turning": "Clockwise"}
+    weather = {"source": "Open-Meteo", "wind_speed_kmh": 10.0, "wind_kph": 10.0, "rain_expected_mm": 0.0, "effect": "Crosswind"}
+    race["scored_runners"] = score_race_25pt(race, track_meta, weather)
+    race.update(price_and_generate_bets(race))
+    top_num = int(race["scored_runners"][0]["runner_number"])
+    other_nums = [int(r["runner_number"]) for r in race["scored_runners"][1:]]
+    results = [
+        {"position": idx + 1, "runner_number": rn, "name": f"H{rn}", "barrier": rn, "margin_length": idx * 0.5}
+        for idx, rn in enumerate(other_nums)
+    ]
+    settled = settle_race(
+        race,
+        results=results,
+        dividends={"best_tote_win": {str(other_nums[0]): 4.5}, "exacta": 24.0, "trifecta": 90.0, "first4": 300.0},
+        scratched_numbers={top_num},
+    )
+    assert settled["win_all"]["void"] is True
+    if settled.get("exacta"):
+        assert settled["exacta"]["status"] in ("PARTIAL", "VOID")
+        assert settled["exacta"]["effective_stake"] < 10.0
+        assert settled["exacta"]["refund"] > 0.0
+    assert "shadow_v1_0" in settled
+    if settled["shadow_v1_0"].get("exacta"):
+        assert settled["shadow_v1_0"]["exacta"]["status"] in ("PARTIAL", "VOID")
+        assert settled["shadow_v1_0"]["exacta"]["refund"] > 0.0
+
+
+def test_quaddie_substitute_runner_duplicate_share_abandoned_and_shadow_parity():
+    from pipeline.src.engine.settlement import _settle_quaddie_ticket, settle_meeting_quaddie
+
+    def _mk_leg_race(rid: str, rnum: int, winner: int, scratched: list, sp_map: dict, status: str = "Settled", q_div=None, official_sub=None):
+        runners = []
+        for rn, sp in sp_map.items():
+            runners.append(
+                {
+                    "runner_number": rn,
+                    "name": f"Horse {rn}",
+                    "live_win": sp,
+                    "is_scratched": rn in scratched,
+                    "favourite": sp == min(v for k, v in sp_map.items() if k not in scratched),
+                }
+            )
+        return {
+            "race_id": rid,
+            "race_number": rnum,
+            "name": f"Race {rnum}",
+            "status": status,
+            "scratched_numbers": list(scratched),
+            "final_sp_by_runner": {str(k): v for k, v in sp_map.items() if k not in scratched},
+            "official_substitute": official_sub,
+            "scored_runners": runners,
+            "top_10": [
+                {
+                    "runner_number": rn,
+                    "name": f"Horse {rn}",
+                    "probabilities": {"win": 0.35 if idx == 0 else 0.25},
+                }
+                for idx, rn in enumerate(sorted(sp_map.keys(), reverse=True))
+            ],
+            "results": [] if status.lower() == "abandoned" else [{"position": 1, "runner_number": winner, "name": f"Horse {winner}"}],
+            "dividends": {"quaddie": q_div} if q_div else {},
+        }
+
+    # Ticket: 2 x 2 x 2 x 2 = 16 combos -> flexi share = 10/16 = 0.625 (62.5%)
+    base_ticket = {
+        "display": "1,2 / 3,4 / 5,6 / 8,9",
+        "combinations": 16,
+        "legs": [
+            {"race_id": "r5", "race_number": 5, "runner_numbers": [1, 2], "runner_names": ["H1", "H2"]},
+            {"race_id": "r6", "race_number": 6, "runner_numbers": [3, 4], "runner_names": ["H3", "H4"]},
+            {"race_id": "r7", "race_number": 7, "runner_numbers": [5, 6], "runner_names": ["H5", "H6"]},
+            {"race_id": "r8", "race_number": 8, "runner_numbers": [8, 9], "runner_names": ["H8", "H9"]},
+        ],
+    }
+
+    # (e1) Scratched runner replaced by NEW substitute -> WIN!
+    #      Leg 4: #8 SCR, SP favourite is #2 ($2.40) which wins R8! Ticket originally had [8, 9] -> becomes [2, 9] -> 4/4 WIN!
+    races_sub_win = {
+        "r5": _mk_leg_race("r5", 5, winner=1, scratched=[], sp_map={1: 2.5, 2: 4.0}),
+        "r6": _mk_leg_race("r6", 6, winner=3, scratched=[], sp_map={3: 3.0, 4: 5.0}),
+        "r7": _mk_leg_race("r7", 7, winner=5, scratched=[], sp_map={5: 3.2, 6: 6.0}),
+        "r8": _mk_leg_race("r8", 8, winner=2, scratched=[8], sp_map={2: 2.4, 8: 3.1, 9: 5.5}, q_div=400.0),
+    }
+    q_win = _settle_quaddie_ticket(base_ticket, races_sub_win)
+    assert q_win["won"] is True and q_win["legs_won"] == 4
+    assert q_win["effective_stake"] == 10.0 and q_win["refund"] == 0.0
+    assert q_win["hit_count"] == 1
+    assert q_win["return"] == 250.00 and q_win["profit"] == 240.00  # 400 * (10/16) * 1
+    assert q_win["has_substitutions"] is True
+    assert q_win["effective_legs"][3] == [2, 9]
+    assert len(q_win["substitutions"]) == 1
+    assert q_win["substitutions"][0]["scratched"] == 8
+    assert q_win["substitutions"][0]["sub"] == 2
+    assert q_win["substitutions"][0]["duplicate_share"] is False
+
+    # (e2) Scratched runner replaced by NEW substitute -> LOSS (sub #2 runs unplaced, #7 wins)
+    races_sub_loss = dict(races_sub_win)
+    races_sub_loss["r8"] = _mk_leg_race("r8", 8, winner=7, scratched=[8], sp_map={2: 2.4, 7: 8.0, 8: 3.1, 9: 5.5}, q_div=400.0)
+    q_loss = _settle_quaddie_ticket(base_ticket, races_sub_loss)
+    assert q_loss["won"] is False and q_loss["legs_won"] == 3
+    assert q_loss["effective_stake"] == 10.0 and q_loss["return"] == 0.0 and q_loss["profit"] == -10.0
+    assert q_loss["has_substitutions"] is True and q_loss["substitutions"][0]["sub"] == 2
+
+    # (f) Scratched runner whose substitute is ALREADY selected in that leg -> 2x SHARE payout!
+    #     Leg 4 has [8, 9]; #8 SCR, and #9 is the official SP fav ($2.10) AND wins R8!
+    #     DO NOT deduplicate: effective leg becomes [9, 9] -> hit_count == 2 -> pays 400 * (10/16) * 2 = $500.00!
+    races_dup_win = dict(races_sub_win)
+    races_dup_win["r8"] = _mk_leg_race("r8", 8, winner=9, scratched=[8], sp_map={2: 6.0, 8: 3.0, 9: 2.1}, q_div=400.0)
+    q_dup = _settle_quaddie_ticket(base_ticket, races_dup_win)
+    assert q_dup["won"] is True and q_dup["legs_won"] == 4
+    assert q_dup["effective_legs"][3] == [9, 9]
+    assert q_dup["hit_count"] == 2
+    assert q_dup["substitutions"][0]["sub"] == 9
+    assert q_dup["substitutions"][0]["duplicate_share"] is True
+    assert q_dup["return"] == 500.00 and q_dup["profit"] == 490.00  # 2x duplicate share!
+    assert q_dup["effective_stake"] == 10.0 and q_dup["combos_orig"] == 16
+
+    # (g1) Abandoned Quaddie (leg abandoned with no run-pool dividend) -> VOID ($0 stake, $10 refund)
+    races_aband = dict(races_sub_win)
+    races_aband["r8"] = _mk_leg_race("r8", 8, winner=0, scratched=[], sp_map={2: 3.0, 8: 4.0}, status="Abandoned", q_div=None)
+    q_void = _settle_quaddie_ticket(base_ticket, races_aband)
+    assert q_void["status"] == "VOID" and q_void["void"] is True
+    assert q_void["effective_stake"] == 0.0 and q_void["stake"] == 0.0
+    assert q_void["refund"] == 10.0 and q_void["return"] == 0.0 and q_void["profit"] == 0.0
+    assert q_void["abandoned_legs"] == [8]
+
+    # (g2) Abandoned single leg inside an official run pool (quaddie_div > 0 declared) -> all leg selections win!
+    races_aband_paid = dict(races_sub_win)
+    races_aband_paid["r8"] = _mk_leg_race("r8", 8, winner=0, scratched=[], sp_map={2: 3.0, 8: 4.0}, status="Abandoned", q_div=160.0)
+    q_paid = _settle_quaddie_ticket(base_ticket, races_aband_paid)
+    assert q_paid["status"] == "SETTLED" and q_paid["void"] is False and q_paid["won"] is True
+    # Abandoned leg had 2 selections -> hit_count = 1*1*1*2 = 2 -> 160 * (10/16) * 2 = $200.00
+    assert q_paid["hit_count"] == 2 and q_paid["return"] == 200.00
+
+    # End-to-end settle_meeting_quaddie verifying shadow_v1_0 Quaddie ALSO applies substitute rules!
+    meeting = {
+        "date": "2026-12-12",
+        "meeting_slug": "pinjarra-park",
+        "display_name": "Pinjarra Park",
+        "tier": "Provincial",
+        "model_version": "v1.1",
+        "track_condition": "Good4",
+        "track_condition_band": "Good",
+        "quaddie_races": [5, 6, 7, 8],
+        "quaddie_ticket": base_ticket,
+    }
+    q_doc = settle_meeting_quaddie(meeting, list(races_dup_win.values()))
+    assert q_doc is not None
+    assert q_doc["quaddie"]["won"] is True and q_doc["quaddie"]["hit_count"] == 2
+    assert q_doc["quaddie"]["return"] == 500.00
+    assert "shadow_v1_0" in q_doc and q_doc["shadow_v1_0"]["quaddie"] is not None
+    assert q_doc["shadow_v1_0"]["quaddie"]["has_substitutions"] is True
+
 

@@ -1,4 +1,4 @@
-import type { MeetingDoc, RaceDoc, SettlementDoc } from './types';
+import type { MeetingDoc, QuaddieSubstitution, RaceDoc, SettledExoticBet, SettlementDoc } from './types';
 import { FACTOR_DEFINITIONS } from './localScorer23pt';
 
 export interface CoverageAuditStats {
@@ -364,10 +364,38 @@ export interface LedgerBetDetail {
   profit: number;
   isFlexi: boolean;
   flexiPct?: number;
+  isPartial?: boolean;
+  refund?: number;
+  combosOrig?: number;
+  combosLive?: number;
+  scratchedRunners?: number[];
+  hasSubstitutions?: boolean;
+  substitutions?: QuaddieSubstitution[];
+  hitCount?: number;
   overrideKey: string;
   hasOverride: boolean;
   comboText: string;
   subText?: string;
+}
+
+export function isExoticVoid(bet?: SettledExoticBet | null): boolean {
+  if (!bet) return true;
+  if (bet.void || bet.skipped) return true;
+  if ((bet.status || '').toUpperCase() === 'VOID') return true;
+  if (typeof bet.combos_live === 'number' && bet.combos_live <= 0) return true;
+  const eff = bet.effective_stake !== undefined && bet.effective_stake !== null ? bet.effective_stake : bet.stake;
+  return typeof eff === 'number' && eff <= 0;
+}
+
+export function getEffectiveStake(bet?: SettledExoticBet | null): number {
+  if (!bet || isExoticVoid(bet)) return 0;
+  if (typeof bet.effective_stake === 'number' && !Number.isNaN(bet.effective_stake)) {
+    return Math.round(bet.effective_stake * 100) / 100;
+  }
+  if (typeof bet.stake === 'number' && !Number.isNaN(bet.stake)) {
+    return Math.round(bet.stake * 100) / 100;
+  }
+  return 10.0;
 }
 
 export function getLedgerBetDetails(
@@ -484,57 +512,129 @@ export function getLedgerBetDetails(
 
   exoticSpecs.forEach(({ key, shortTag, label }) => {
     const bet = s[key];
-    if (!bet || bet.skipped || bet.stake <= 0) return;
-    const isVoid = Boolean(bet.void || bet.stake <= 0);
+    if (!bet || bet.skipped) return;
+    const isVoid = isExoticVoid(bet);
+    const effStake = isVoid ? 0 : getEffectiveStake(bet);
+    const refundAmt =
+      typeof bet.refund === 'number'
+        ? Math.round(bet.refund * 100) / 100
+        : isVoid
+        ? Math.round((bet.original_stake ?? 10) * 100) / 100
+        : 0;
+    const isPartial = Boolean(
+      !isVoid &&
+        (bet.partial_refund ||
+          (bet.status || '').toUpperCase() === 'PARTIAL' ||
+          (typeof bet.combos_orig === 'number' &&
+            typeof bet.combos_live === 'number' &&
+            bet.combos_live > 0 &&
+            bet.combos_live < bet.combos_orig) ||
+          refundAmt > 0.005)
+    );
     const oKey = overrideKey(s.settlement_id, key);
     const ov = overrides[oKey];
-    const ret = isVoid ? 0 : effectiveReturn(bet.won, bet.stake, bet.return, ov, bet.flexi_pct);
-    const stake = isVoid ? 0 : bet.stake;
+    const ret = isVoid ? 0 : effectiveReturn(bet.won, effStake, bet.return, ov, bet.flexi_pct);
+    const combosOrig = bet.combos_orig ?? bet.combinations;
+    const combosLive = bet.combos_live ?? (isVoid ? 0 : bet.combinations);
+    const subParts: string[] = [];
+    if (isVoid) {
+      subParts.push(`0/${combosOrig} combos live · $${refundAmt.toFixed(2)} refunded (all combos scratched)`);
+    } else if (isPartial) {
+      subParts.push(
+        `$${effStake.toFixed(2)} live · $${refundAmt.toFixed(2)} ref (${combosLive}/${combosOrig} combos · ${bet.flexi_pct.toFixed(1)}% flexi)`
+      );
+    } else {
+      subParts.push(`${combosOrig} combos · ${bet.flexi_pct.toFixed(1)}% flexi`);
+    }
+    if (bet.scratched_runners && bet.scratched_runners.length > 0) {
+      subParts.push(`SCR: ${bet.scratched_runners.map((n) => `#${n}`).join(', ')}`);
+    }
+    if (bet.dividend) {
+      subParts.push(`Official Div $${bet.dividend.toFixed(2)}`);
+    }
     items.push({
       betKey: key,
       shortTag,
       label: `${label} ($10 Flexi)`,
       status: isVoid ? 'VOID' : bet.won ? 'W' : 'L',
-      stake,
+      stake: effStake,
       officialOdds: bet.dividend && bet.dividend > 0 ? bet.dividend : null,
       effectiveReturn: ret,
-      profit: Math.round((ret - stake) * 100) / 100,
+      profit: Math.round((ret - effStake) * 100) / 100,
       isFlexi: true,
       flexiPct: bet.flexi_pct,
+      isPartial,
+      refund: refundAmt,
+      combosOrig,
+      combosLive,
+      scratchedRunners: bet.scratched_runners,
       overrideKey: oKey,
       hasOverride: ov !== undefined,
       comboText: bet.display,
-      subText: `${bet.combinations} combos · ${bet.flexi_pct.toFixed(1)}% flexi${
-        bet.dividend ? ` · Official Div $${bet.dividend.toFixed(2)}` : ''
-      }`,
+      subText: subParts.join(' · '),
     });
   });
 
-  if (s.quaddie) {
-    const isVoid = Boolean(s.quaddie.void || s.quaddie.stake <= 0);
+  if (s.quaddie && !s.quaddie.skipped) {
+    const q = s.quaddie;
+    const isVoid = isExoticVoid(q);
+    const effStake = isVoid ? 0 : getEffectiveStake(q);
+    const refundAmt =
+      typeof q.refund === 'number'
+        ? Math.round(q.refund * 100) / 100
+        : isVoid
+        ? Math.round((q.original_stake ?? 10) * 100) / 100
+        : 0;
+    const hitCount = q.hit_count && q.hit_count > 1 ? q.hit_count : 1;
+    const subs = q.substitutions || [];
+    const hasSubs = Boolean(q.has_substitutions || subs.length > 0);
     const oKey = overrideKey(s.settlement_id, 'quaddie');
     const ov = overrides[oKey];
     const ret = isVoid
       ? 0
-      : effectiveReturn(s.quaddie.won, s.quaddie.stake, s.quaddie.return, ov, s.quaddie.flexi_pct);
-    const stake = isVoid ? 0 : s.quaddie.stake;
+      : effectiveReturn(q.won, effStake, q.return, ov, q.flexi_pct, hitCount);
+    const subParts: string[] = [];
+    if (isVoid) {
+      subParts.push(`Abandoned Quaddie · $${refundAmt.toFixed(2)} refunded`);
+    } else {
+      subParts.push(`${q.legs_won ?? 0}/4 legs · ${q.combos_orig ?? q.combinations} combos · ${q.flexi_pct.toFixed(1)}% flexi`);
+      if (q.won && hitCount > 1) {
+        subParts.push(`${hitCount}× duplicate share`);
+      }
+      if (q.dividend) {
+        subParts.push(`Official Div $${q.dividend.toFixed(2)}`);
+      }
+    }
+    if (hasSubs) {
+      const subText = subs
+        .map((sub) => {
+          const legLbl = sub.race_number ? `R${sub.race_number}` : `L${sub.leg}`;
+          const target = sub.sub !== null && sub.sub !== undefined ? `#${sub.sub}` : 'UNRESOLVED';
+          return `${legLbl} #${sub.scratched}→${target}${sub.duplicate_share ? ' (2× share)' : ''}`;
+        })
+        .join(', ');
+      subParts.push(`SUB: ${subText}`);
+    }
     items.push({
       betKey: 'quaddie',
       shortTag: 'Quad',
       label: 'Quaddie ($10 Flexi)',
-      status: isVoid ? 'VOID' : s.quaddie.won ? 'W' : 'L',
-      stake,
-      officialOdds: s.quaddie.dividend && s.quaddie.dividend > 0 ? s.quaddie.dividend : null,
+      status: isVoid ? 'VOID' : q.won ? 'W' : 'L',
+      stake: effStake,
+      officialOdds: q.dividend && q.dividend > 0 ? q.dividend : null,
       effectiveReturn: ret,
-      profit: Math.round((ret - stake) * 100) / 100,
+      profit: Math.round((ret - effStake) * 100) / 100,
       isFlexi: true,
-      flexiPct: s.quaddie.flexi_pct,
+      flexiPct: q.flexi_pct,
+      refund: refundAmt,
+      combosOrig: q.combos_orig ?? q.combinations,
+      hasSubstitutions: hasSubs,
+      substitutions: subs,
+      hitCount,
       overrideKey: oKey,
       hasOverride: ov !== undefined,
-      comboText: s.quaddie.display,
-      subText: `${s.quaddie.legs_won ?? 0}/4 legs · ${s.quaddie.combinations} combos · ${s.quaddie.flexi_pct.toFixed(
-        1
-      )}% flexi${s.quaddie.dividend ? ` · Official Div $${s.quaddie.dividend.toFixed(2)}` : ''}`,
+      comboText: q.display,
+      subText: subParts.join(' · '),
     });
   }
 
@@ -721,13 +821,14 @@ function effectiveReturn(
   stake: number,
   defaultReturn: number,
   overrideOdds?: number,
-  flexiPct?: number
+  flexiPct?: number,
+  hitCount: number = 1
 ): number {
   if (!won) return 0;
   if (overrideOdds && overrideOdds > 0) {
     if (flexiPct !== undefined) {
-      // Exotic/Quaddie dividend override scaled by flexi %
-      return Math.round(overrideOdds * (flexiPct / 100) * 100) / 100;
+      // Exotic/Quaddie dividend override scaled by original flexi % (and duplicate hitCount for Quaddies)
+      return Math.round(overrideOdds * (flexiPct / 100) * Math.max(1, hitCount) * 100) / 100;
     }
     return Math.round(stake * overrideOdds * 100) / 100;
   }
@@ -916,11 +1017,13 @@ export function computeProfitability(
 
     (['exacta', 'trifecta', 'first4'] as const).forEach((exKey) => {
       const bet = s[exKey];
-      if (!bet || bet.void || bet.skipped || bet.stake <= 0) return;
+      if (!bet || isExoticVoid(bet)) return;
+      const effStake = getEffectiveStake(bet);
+      if (effStake <= 0) return;
       const ov = overrides[overrideKey(s.settlement_id, exKey)];
-      const ret = effectiveReturn(bet.won, bet.stake, bet.return, ov, bet.flexi_pct);
-      add(exKey, bet.stake, bet.won, ret, bet.void);
-      const delta = ret - bet.stake;
+      const ret = effectiveReturn(bet.won, effStake, bet.return, ov, bet.flexi_pct);
+      add(exKey, effStake, bet.won, ret, false);
+      const delta = ret - effStake;
       if (exKey === 'exacta') {
         exactaCum = Math.round((exactaCum + delta) * 100) / 100;
       } else if (exKey === 'trifecta') {
@@ -930,11 +1033,15 @@ export function computeProfitability(
       }
     });
 
-    if (s.quaddie && !s.quaddie.void && s.quaddie.stake > 0) {
-      const ov = overrides[overrideKey(s.settlement_id, 'quaddie')];
-      const ret = effectiveReturn(s.quaddie.won, s.quaddie.stake, s.quaddie.return, ov, s.quaddie.flexi_pct);
-      add('quaddie', s.quaddie.stake, s.quaddie.won, ret, s.quaddie.void);
-      quaddieCum = Math.round((quaddieCum + ret - s.quaddie.stake) * 100) / 100;
+    if (s.quaddie && !isExoticVoid(s.quaddie)) {
+      const effStake = getEffectiveStake(s.quaddie);
+      if (effStake > 0) {
+        const ov = overrides[overrideKey(s.settlement_id, 'quaddie')];
+        const hitCount = s.quaddie.hit_count && s.quaddie.hit_count > 1 ? s.quaddie.hit_count : 1;
+        const ret = effectiveReturn(s.quaddie.won, effStake, s.quaddie.return, ov, s.quaddie.flexi_pct, hitCount);
+        add('quaddie', effStake, s.quaddie.won, ret, false);
+        quaddieCum = Math.round((quaddieCum + ret - effStake) * 100) / 100;
+      }
     }
 
     const shortVenue = formatShortVenue(s.meeting_name);
@@ -1140,16 +1247,21 @@ export function computeStateCoverageBreakdown(
     const acc = getAcc(st);
 
     if (s.kind === 'quaddie') {
-      if (s.quaddie && !s.quaddie.void && s.quaddie.stake > 0) {
-        const ov = overrides[overrideKey(s.settlement_id, 'quaddie')];
-        const ret = effectiveReturn(
-          s.quaddie.won,
-          s.quaddie.stake,
-          s.quaddie.return,
-          ov,
-          s.quaddie.flexi_pct
-        );
-        pushBucket(acc.quaddie, s.quaddie.stake, s.quaddie.won, ret);
+      if (s.quaddie && !isExoticVoid(s.quaddie)) {
+        const effStake = getEffectiveStake(s.quaddie);
+        if (effStake > 0) {
+          const ov = overrides[overrideKey(s.settlement_id, 'quaddie')];
+          const hitCount = s.quaddie.hit_count && s.quaddie.hit_count > 1 ? s.quaddie.hit_count : 1;
+          const ret = effectiveReturn(
+            s.quaddie.won,
+            effStake,
+            s.quaddie.return,
+            ov,
+            s.quaddie.flexi_pct,
+            hitCount
+          );
+          pushBucket(acc.quaddie, effStake, s.quaddie.won, ret);
+        }
       }
       return;
     }
@@ -1217,10 +1329,12 @@ export function computeStateCoverageBreakdown(
 
     (['exacta', 'trifecta', 'first4'] as const).forEach((exKey) => {
       const bet = s[exKey];
-      if (!bet || bet.void || bet.skipped || bet.stake <= 0) return;
+      if (!bet || isExoticVoid(bet)) return;
+      const effStake = getEffectiveStake(bet);
+      if (effStake <= 0) return;
       const ov = overrides[overrideKey(s.settlement_id, exKey)];
-      const ret = effectiveReturn(bet.won, bet.stake, bet.return, ov, bet.flexi_pct);
-      pushBucket(acc[exKey], bet.stake, bet.won, ret);
+      const ret = effectiveReturn(bet.won, effStake, bet.return, ov, bet.flexi_pct);
+      pushBucket(acc[exKey], effStake, bet.won, ret);
     });
   });
 

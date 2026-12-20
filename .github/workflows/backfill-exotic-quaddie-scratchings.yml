@@ -1,0 +1,48 @@
+name: Backfill Exotic & Quaddie Scratchings (Settled-Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: 'Start date YYYY-MM-DD (inclusive)'
+        required: false
+        default: '2026-11-25'
+      end_date:
+        description: 'Optional end date YYYY-MM-DD (defaults to today in Australia/Sydney)'
+        required: false
+        default: ''
+      dry_run:
+        description: 'If true, audit only without writing to Firestore'
+        required: false
+        default: 'false'
+
+concurrency:
+  group: backfill-exotic-quaddie-scratchings
+  cancel-in-progress: false
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: pipeline/requirements.txt
+
+      - name: Install Python dependencies
+        run: pip install -r pipeline/requirements.txt
+
+      - name: Run Settled-Only Exotic & Quaddie Scratchings Backfill
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          START_DATE: ${{ github.event.inputs.start_date || '2026-11-25' }}
+          END_DATE: ${{ github.event.inputs.end_date || '' }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+        run: python -m pipeline.src.jobs.backfill_exotic_quaddie_scratchings

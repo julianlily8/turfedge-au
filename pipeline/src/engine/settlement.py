@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+import itertools
+import math
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pipeline.src.engine.pricing import (
     MIN_SRM_FIELD_SIZE,
@@ -39,6 +41,411 @@ def _srm_leg_won(pos: Optional[int], market: str) -> bool:
     if "top 10" in m:
         return pos <= 10
     return pos == 1
+
+
+def expand_exotic_combos(legs: List[List[int]]) -> List[Tuple[int, ...]]:
+    """
+    Expand any exotic leg structure (boxed, standout, banker, or mixed positional legs)
+    into all valid distinct ordered runner tuples of length len(legs).
+    """
+    if not legs:
+        return []
+    k = len(legs)
+    cleaned_legs = [list(dict.fromkeys(int(rn) for rn in leg if int(rn) > 0)) for leg in legs]
+    if any(not leg for leg in cleaned_legs):
+        return []
+    return [combo for combo in itertools.product(*cleaned_legs) if len(set(combo)) == k]
+
+
+def settle_single_exotic(
+    ex_key: str,
+    ticket: Optional[Dict[str, Any]],
+    top4_order: List[int],
+    dividends: Dict[str, Any],
+    scratched_set: Set[int],
+    required_order_len: int,
+) -> Optional[Dict[str, Any]]:
+    """
+    Settle an Exacta (len=2), Trifecta (len=3), or First 4 (len=4) ticket under the
+    exact combination-level partial-refund scratching model:
+      - combos_live == 0 -> VOID (effective_stake=0.0, refund=10.0, return=0.0, profit=0.0)
+      - 0 < combos_live < combos_orig -> PARTIAL (effective_stake=round(10 * live/orig, 2),
+        refund=round(10 - effective_stake, 2), winning return uses original flexi share 10/combos_orig)
+      - combos_live == combos_orig -> standard $10.00 flexi stake unchanged.
+    """
+    if (
+        not ticket
+        or ticket.get("skipped")
+        or float(ticket.get("unit_stake", UNIT_STAKE)) <= 0.0
+        or len(top4_order) < required_order_len
+    ):
+        return None
+
+    raw_legs = ticket.get("legs") or []
+    if len(raw_legs) != required_order_len:
+        return None
+
+    orig_combos = expand_exotic_combos(raw_legs)
+    combos_orig = len(orig_combos)
+    if combos_orig <= 0:
+        return None
+
+    live_combos = [c for c in orig_combos if not any(rn in scratched_set for rn in c)]
+    combos_live = len(live_combos)
+    ticket_runners = {int(rn) for leg in raw_legs for rn in leg}
+    hit_scratched = sorted(ticket_runners & scratched_set)
+    orig_flexi_share = UNIT_STAKE / combos_orig
+    orig_flexi_pct = round(orig_flexi_share * 100.0, 2)
+    div = float(dividends.get(ex_key) or 0.0)
+
+    if combos_live == 0:
+        return {
+            "category": ex_key,
+            "display": ticket["display"],
+            "legs": [[int(x) for x in leg] for leg in raw_legs],
+            "structure": ticket.get("structure"),
+            "combinations": combos_orig,
+            "combos_orig": combos_orig,
+            "combos_live": 0,
+            "flexi_pct": orig_flexi_pct,
+            "stake": 0.0,
+            "effective_stake": 0.0,
+            "original_stake": UNIT_STAKE,
+            "refund": UNIT_STAKE,
+            "status": "VOID",
+            "partial_refund": False,
+            "scratched_runners": hit_scratched,
+            "void": True,
+            "won": False,
+            "dividend": div if div > 0 else None,
+            "actual_odds_override": None,
+            "return": 0.0,
+            "profit": 0.0,
+        }
+
+    is_partial = combos_live < combos_orig
+    effective_stake = round(UNIT_STAKE * combos_live / combos_orig, 2) if is_partial else UNIT_STAKE
+    refund = round(UNIT_STAKE - effective_stake, 2) if is_partial else 0.0
+    winning_tuple = tuple(int(x) for x in top4_order[:required_order_len])
+    won = winning_tuple in set(live_combos)
+    ret = round(div * orig_flexi_share, 2) if (won and div > 0) else 0.0
+    profit = round(ret - effective_stake, 2)
+
+    return {
+        "category": ex_key,
+        "display": ticket["display"],
+        "legs": [[int(x) for x in leg] for leg in raw_legs],
+        "structure": ticket.get("structure"),
+        "combinations": combos_orig,
+        "combos_orig": combos_orig,
+        "combos_live": combos_live,
+        "flexi_pct": orig_flexi_pct,
+        "stake": effective_stake,
+        "effective_stake": effective_stake,
+        "original_stake": UNIT_STAKE,
+        "refund": refund,
+        "status": "PARTIAL" if is_partial else "SETTLED",
+        "partial_refund": is_partial,
+        "scratched_runners": hit_scratched,
+        "void": False,
+        "won": won,
+        "dividend": div if div > 0 else None,
+        "actual_odds_override": None,
+        "return": ret,
+        "profit": profit,
+    }
+
+
+def _collect_race_scratched_set(race: Dict[str, Any]) -> Set[int]:
+    """Collect all scratched runner numbers from stored race metadata, scored_runners, and settlement."""
+    scratched: Set[int] = set()
+    for rn in race.get("scratched_numbers") or []:
+        try:
+            rni = int(rn)
+            if rni > 0:
+                scratched.add(rni)
+        except (TypeError, ValueError):
+            pass
+    for r in race.get("scored_runners") or []:
+        if isinstance(r, dict) and r.get("is_scratched"):
+            rni = int(r.get("runner_number") or 0)
+            if rni > 0:
+                scratched.add(rni)
+    s_doc = race.get("settlement")
+    if isinstance(s_doc, dict):
+        wa = s_doc.get("win_all")
+        if isinstance(wa, dict) and wa.get("scratched") and wa.get("runner_number"):
+            scratched.add(int(wa["runner_number"]))
+    return scratched
+
+
+def resolve_quaddie_leg_substitute(
+    race: Dict[str, Any],
+    scratched_set: Set[int],
+) -> Tuple[Optional[int], str, str]:
+    """
+    Determine the official AU Tote substitute runner for a Quaddie leg:
+      1) Official feed substitute (`official_substitute` / `substitute`) if non-scratched.
+      2) Lowest non-scratched final win SP / odds (`final_sp_by_runner`, then `scored_runners` `live_win` / `flucs[-1]`),
+         breaking exact ties by `favourite=True` first and then lowest saddlecloth number (standard AU TAB rule).
+      3) If neither official sub nor valid non-scratched odds exist, return (None, '', 'unresolved') — never guess.
+    """
+    runners_by_num: Dict[int, Dict[str, Any]] = {}
+    for r in race.get("scored_runners") or []:
+        if isinstance(r, dict) and r.get("runner_number"):
+            runners_by_num[int(r["runner_number"])] = r
+    for res in race.get("results") or []:
+        if isinstance(res, dict) and res.get("runner_number"):
+            rn_i = int(res["runner_number"])
+            runners_by_num.setdefault(rn_i, {"runner_number": rn_i, "name": res.get("name") or f"#{rn_i}"})
+
+    def _name_of(rn: int) -> str:
+        return str((runners_by_num.get(rn) or {}).get("name") or f"#{rn}")
+
+    # 1) Explicit official substitute from feed
+    for sub_key in ("official_substitute", "substitute", "tote_substitute"):
+        raw_sub = race.get(sub_key)
+        if raw_sub is not None:
+            try:
+                sub_i = int(raw_sub)
+                if sub_i > 0 and sub_i not in scratched_set:
+                    return sub_i, _name_of(sub_i), "official_feed"
+            except (TypeError, ValueError):
+                pass
+
+    # 2) Lowest non-scratched final SP / live win odds
+    final_sp_map = race.get("final_sp_by_runner") or {}
+    candidates: List[Tuple[float, int, int]] = []  # (odds, fav_tiebreak 0=fav/1=non, runner_number)
+    if isinstance(final_sp_map, dict) and final_sp_map:
+        for k, raw_sp in final_sp_map.items():
+            try:
+                rn_i = int(k)
+                sp_val = float(raw_sp)
+            except (TypeError, ValueError):
+                continue
+            if rn_i <= 0 or rn_i in scratched_set or sp_val <= 1.0:
+                continue
+            is_fav = bool((runners_by_num.get(rn_i) or {}).get("favourite"))
+            candidates.append((sp_val, 0 if is_fav else 1, rn_i))
+
+    if not candidates:
+        for rn_i, r in runners_by_num.items():
+            if rn_i <= 0 or rn_i in scratched_set or r.get("is_scratched"):
+                continue
+            odds_val = 0.0
+            for ok in ("final_sp", "live_win", "opening_win"):
+                try:
+                    v = float(r.get(ok) or 0.0)
+                    if v > 1.0:
+                        odds_val = v
+                        break
+                except (TypeError, ValueError):
+                    pass
+            if odds_val <= 1.0:
+                flucs = [float(x) for x in (r.get("flucs") or []) if x is not None and float(x) > 1.0]
+                if flucs:
+                    odds_val = flucs[-1]
+            if odds_val > 1.0:
+                is_fav = bool(r.get("favourite"))
+                candidates.append((odds_val, 0 if is_fav else 1, rn_i))
+
+    if candidates:
+        candidates.sort()
+        sub_rn = candidates[0][2]
+        return sub_rn, _name_of(sub_rn), "sp_favourite"
+
+    return None, "", "unresolved"
+
+
+def _settle_quaddie_ticket(
+    ticket: Dict[str, Any],
+    race_by_id: Dict[str, Dict[str, Any]],
+    meeting_abandoned: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """
+    Settle a 4-leg $10 flexi Quaddie under standard Australian Tote substitute & abandoned-leg rules:
+      - Keeps effective_stake = $10.00 and combos_orig unchanged for individual runner scratchings.
+      - Replaces every scratched runner in any leg with the leg's official substitute / SP favourite,
+        PRESERVING duplicate slots (no deduplication, e.g. [8, 5] with #8 SCR & sub #5 -> [5, 5]).
+      - Computes hit_count as the product of matching occurrences of the leg winner(s) across all 4 legs,
+        paying dividend * (10.0 / combos_orig) * hit_count.
+      - Handles abandoned legs: if official quaddie dividend > 0 was declared on a run pool, all selections
+        in the abandoned leg count as live winners; otherwise VOIDs the Quaddie with $10.00 refund.
+    """
+    legs = ticket.get("legs") or []
+    if len(legs) != 4:
+        return None
+
+    quaddie_div: Optional[float] = None
+    abandoned_leg_nums: List[int] = []
+    leg_races: List[Dict[str, Any]] = []
+
+    for leg in legs:
+        r = race_by_id.get(leg["race_id"])
+        if not r:
+            return None
+        r_status = (r.get("status") or "").strip().lower()
+        is_abandoned_leg = r_status == "abandoned" or meeting_abandoned
+        has_results = bool(r.get("results") or [])
+        if not has_results and not is_abandoned_leg:
+            return None  # Not all 4 legs finalized yet
+        if is_abandoned_leg and not has_results:
+            abandoned_leg_nums.append(int(leg["race_number"]))
+        q_div = (r.get("dividends") or {}).get("quaddie")
+        if q_div and float(q_div) > 0:
+            quaddie_div = float(q_div)
+        leg_races.append(r)
+
+    combos_orig = int(ticket.get("combinations") or 0)
+    if combos_orig <= 0:
+        combos_orig = 1
+        for leg in legs:
+            combos_orig *= max(1, len(leg.get("runner_numbers") or []))
+    orig_flexi_share = UNIT_STAKE / combos_orig
+    orig_flexi_pct = round(orig_flexi_share * 100.0, 2)
+
+    # Abandoned Quaddie check: if any leg is abandoned and no official run-pool dividend was declared -> VOID
+    if abandoned_leg_nums and not (quaddie_div and quaddie_div > 0 and len(abandoned_leg_nums) < 4):
+        return {
+            "category": "quaddie",
+            "display": ticket["display"],
+            "legs": [
+                {
+                    "race_number": leg["race_number"],
+                    "runner_numbers": [int(x) for x in leg["runner_numbers"]],
+                    "runner_names": leg.get("runner_names") or [],
+                }
+                for leg in legs
+            ],
+            "effective_legs": [[int(x) for x in leg["runner_numbers"]] for leg in legs],
+            "combinations": combos_orig,
+            "combos_orig": combos_orig,
+            "flexi_pct": orig_flexi_pct,
+            "legs_won": 0,
+            "hit_count": 0,
+            "substitutions": [],
+            "has_substitutions": False,
+            "unresolved_substitutions": False,
+            "abandoned_legs": abandoned_leg_nums,
+            "stake": 0.0,
+            "effective_stake": 0.0,
+            "original_stake": UNIT_STAKE,
+            "refund": UNIT_STAKE,
+            "status": "VOID",
+            "void": True,
+            "won": False,
+            "dividend": None,
+            "actual_odds_override": None,
+            "return": 0.0,
+            "profit": 0.0,
+        }
+
+    substitutions: List[Dict[str, Any]] = []
+    effective_legs: List[List[int]] = []
+    leg_match_counts: List[int] = []
+    unresolved_any = False
+
+    for leg_idx, (leg, r) in enumerate(zip(legs, leg_races), start=1):
+        orig_runners = [int(x) for x in (leg.get("runner_numbers") or [])]
+        rnum = int(leg["race_number"])
+        r_status = (r.get("status") or "").strip().lower()
+        results = r.get("results") or []
+
+        # Abandoned leg inside a run pool with official dividend -> all selections in this leg are winners
+        if r_status == "abandoned" and not results:
+            effective_legs.append(list(orig_runners))
+            leg_match_counts.append(len(orig_runners))
+            continue
+
+        scratched_set = _collect_race_scratched_set(r)
+        # Preserve duplicates strictly as a list (NO set deduplication!)
+        eff_runners: List[int] = []
+        sub_cache: Optional[Tuple[Optional[int], str, str]] = None
+        for rn in orig_runners:
+            if rn in scratched_set:
+                if sub_cache is None:
+                    sub_cache = resolve_quaddie_leg_substitute(r, scratched_set)
+                sub_rn, sub_name, sub_src = sub_cache
+                if sub_rn is None:
+                    unresolved_any = True
+                    eff_runners.append(rn)
+                    substitutions.append(
+                        {
+                            "leg": leg_idx,
+                            "race_number": rnum,
+                            "scratched": rn,
+                            "sub": None,
+                            "sub_name": "",
+                            "sub_source": "unresolved",
+                            "duplicate_share": False,
+                        }
+                    )
+                else:
+                    eff_runners.append(sub_rn)
+                    substitutions.append(
+                        {
+                            "leg": leg_idx,
+                            "race_number": rnum,
+                            "scratched": rn,
+                            "sub": sub_rn,
+                            "sub_name": sub_name,
+                            "sub_source": sub_src,
+                            "duplicate_share": False,  # updated right below once full eff_runners is built
+                        }
+                    )
+            else:
+                eff_runners.append(rn)
+
+        # Mark duplicate_share=True whenever the substitute appears >= 2 times in this leg's effective slots
+        for sub_entry in substitutions:
+            if sub_entry["leg"] == leg_idx and sub_entry["sub"] is not None:
+                sub_entry["duplicate_share"] = eff_runners.count(int(sub_entry["sub"])) >= 2
+
+        effective_legs.append(eff_runners)
+        winner_nums = {int(res["runner_number"]) for res in results if int(res.get("position") or 0) == 1}
+        if not winner_nums and results:
+            winner_nums = {int(results[0]["runner_number"])}
+        matches = sum(1 for rn in eff_runners if rn in winner_nums)
+        leg_match_counts.append(matches)
+
+    legs_won = sum(1 for c in leg_match_counts if c > 0)
+    hit_count = math.prod(leg_match_counts) if all(c > 0 for c in leg_match_counts) else 0
+    won = hit_count > 0
+    ret = round(quaddie_div * orig_flexi_share * hit_count, 2) if (won and quaddie_div) else 0.0
+
+    return {
+        "category": "quaddie",
+        "display": ticket["display"],
+        "legs": [
+            {
+                "race_number": leg["race_number"],
+                "runner_numbers": [int(x) for x in leg["runner_numbers"]],
+                "runner_names": leg.get("runner_names") or [],
+            }
+            for leg in legs
+        ],
+        "effective_legs": effective_legs,
+        "combinations": combos_orig,
+        "combos_orig": combos_orig,
+        "flexi_pct": orig_flexi_pct,
+        "legs_won": legs_won,
+        "hit_count": hit_count,
+        "substitutions": substitutions,
+        "has_substitutions": bool(substitutions),
+        "unresolved_substitutions": unresolved_any,
+        "abandoned_legs": abandoned_leg_nums,
+        "stake": UNIT_STAKE,
+        "effective_stake": UNIT_STAKE,
+        "original_stake": UNIT_STAKE,
+        "refund": 0.0,
+        "status": "SETTLED",
+        "void": False,
+        "won": won,
+        "dividend": quaddie_div,
+        "actual_odds_override": None,
+        "return": ret,
+        "profit": round(ret - UNIT_STAKE, 2),
+    }
 
 
 def settle_race(
@@ -232,73 +639,17 @@ def settle_race(
     exotics = race.get("exotics") or {}
     exotic_settlements: Dict[str, Any] = {}
 
-    # Exacta ($10 flexi — never stake or count skipped low-payout/small-field exotics)
-    ex = exotics.get("exacta")
-    if ex and not ex.get("skipped") and float(ex.get("unit_stake", UNIT_STAKE)) > 0 and len(top4_order) >= 2:
-        l1, l2 = ex["legs"][0], ex["legs"][1]
-        won = (top4_order[0] in l1) and (top4_order[1] in l2)
-        div = float(dividends.get("exacta") or 0.0)
-        flexi = float(ex["flexi_pct"]) / 100.0
-        ret = round(div * flexi, 2) if (won and div > 0) else 0.0
-        exotic_settlements["exacta"] = {
-            "category": "exacta",
-            "display": ex["display"],
-            "combinations": ex["combinations"],
-            "flexi_pct": ex["flexi_pct"],
-            "stake": UNIT_STAKE,
-            "won": won,
-            "dividend": div if div > 0 else None,
-            "actual_odds_override": None,
-            "return": ret,
-            "profit": round(ret - UNIT_STAKE, 2),
-        }
-
-    # Trifecta ($10 flexi — skip if gated out)
-    tri = exotics.get("trifecta")
-    if tri and not tri.get("skipped") and float(tri.get("unit_stake", UNIT_STAKE)) > 0 and len(top4_order) >= 3:
-        l1, l2, l3 = tri["legs"][0], tri["legs"][1], tri["legs"][2]
-        won = (top4_order[0] in l1) and (top4_order[1] in l2) and (top4_order[2] in l3)
-        div = float(dividends.get("trifecta") or 0.0)
-        flexi = float(tri["flexi_pct"]) / 100.0
-        ret = round(div * flexi, 2) if (won and div > 0) else 0.0
-        exotic_settlements["trifecta"] = {
-            "category": "trifecta",
-            "display": tri["display"],
-            "combinations": tri["combinations"],
-            "flexi_pct": tri["flexi_pct"],
-            "stake": UNIT_STAKE,
-            "won": won,
-            "dividend": div if div > 0 else None,
-            "actual_odds_override": None,
-            "return": ret,
-            "profit": round(ret - UNIT_STAKE, 2),
-        }
-
-    # First 4 ($10 flexi — skip if gated out)
-    f4 = exotics.get("first4")
-    if f4 and not f4.get("skipped") and float(f4.get("unit_stake", UNIT_STAKE)) > 0 and len(top4_order) >= 4:
-        l1, l2, l3, l4 = f4["legs"][0], f4["legs"][1], f4["legs"][2], f4["legs"][3]
-        won = (
-            (top4_order[0] in l1)
-            and (top4_order[1] in l2)
-            and (top4_order[2] in l3)
-            and (top4_order[3] in l4)
+    for ex_key, req_len in (("exacta", 2), ("trifecta", 3), ("first4", 4)):
+        settled_ex = settle_single_exotic(
+            ex_key=ex_key,
+            ticket=exotics.get(ex_key),
+            top4_order=top4_order,
+            dividends=dividends,
+            scratched_set=scratched_set,
+            required_order_len=req_len,
         )
-        div = float(dividends.get("first4") or 0.0)
-        flexi = float(f4["flexi_pct"]) / 100.0
-        ret = round(div * flexi, 2) if (won and div > 0) else 0.0
-        exotic_settlements["first4"] = {
-            "category": "first4",
-            "display": f4["display"],
-            "combinations": f4["combinations"],
-            "flexi_pct": f4["flexi_pct"],
-            "stake": UNIT_STAKE,
-            "won": won,
-            "dividend": div if div > 0 else None,
-            "actual_odds_override": None,
-            "return": ret,
-            "profit": round(ret - UNIT_STAKE, 2),
-        }
+        if settled_ex is not None:
+            exotic_settlements[ex_key] = settled_ex
 
     # Capture top runner's 25-point factor scores & explicit `populated` booleans for Tab 2 Factor Attribution!
     weather_obj = race.get("weather") or {}
@@ -410,7 +761,11 @@ def settle_meeting_quaddie(
     meeting: Dict[str, Any],
     meeting_races: List[Dict[str, Any]],
 ) -> Optional[Dict[str, Any]]:
-    """Settle meeting-level $10 flexi Quaddie once all 4 official Quaddie legs are finalized."""
+    """
+    Settle meeting-level $10 flexi Quaddie once all 4 official Quaddie legs are finalized
+    (including standard AU Tote substitute-runner rules with duplicate share preservation,
+    abandoned-leg handling, and parallel shadow_v1_0 Quaddie settlement).
+    """
     ticket = meeting.get("quaddie_ticket")
     if not ticket:
         return None
@@ -418,23 +773,11 @@ def settle_meeting_quaddie(
     if len(legs) != 4:
         return None
 
-    race_by_id = {r["race_id"]: r for r in meeting_races}
-    leg_hits = []
-    quaddie_div = None
-
-    for leg in legs:
-        r = race_by_id.get(leg["race_id"])
-        if not r or not (r.get("results") or []):
-            return None  # Not all 4 legs finished yet
-        winner_num = int(r["results"][0]["runner_number"])
-        leg_hits.append(winner_num in [int(x) for x in leg["runner_numbers"]])
-        q_div = (r.get("dividends") or {}).get("quaddie")
-        if q_div and float(q_div) > 0:
-            quaddie_div = float(q_div)
-
-    won = all(leg_hits)
-    flexi = float(ticket["flexi_pct"]) / 100.0
-    ret = round(quaddie_div * flexi, 2) if (won and quaddie_div) else 0.0
+    race_by_id = {r["race_id"]: r for r in meeting_races if r.get("race_id")}
+    meeting_abandoned = (meeting.get("status") or "").strip().lower() == "abandoned"
+    quaddie_settled = _settle_quaddie_ticket(ticket, race_by_id, meeting_abandoned=meeting_abandoned)
+    if quaddie_settled is None:
+        return None
 
     model_version = str(meeting.get("model_version") or resolve_model_version_for_date(meeting.get("date")))
     quaddie_doc: Dict[str, Any] = {
@@ -449,27 +792,7 @@ def settle_meeting_quaddie(
         "track_condition_band": meeting.get("track_condition_band", "Good"),
         "distance_band": "All",
         "fluc_direction": "All",
-        "quaddie": {
-            "category": "quaddie",
-            "display": ticket["display"],
-            "legs": [
-                {
-                    "race_number": leg["race_number"],
-                    "runner_numbers": leg["runner_numbers"],
-                    "runner_names": leg.get("runner_names") or [],
-                }
-                for leg in legs
-            ],
-            "combinations": ticket["combinations"],
-            "flexi_pct": ticket["flexi_pct"],
-            "legs_won": sum(1 for h in leg_hits if h),
-            "stake": UNIT_STAKE,
-            "won": won,
-            "dividend": quaddie_div,
-            "actual_odds_override": None,
-            "return": ret,
-            "profit": round(ret - UNIT_STAKE, 2),
-        },
+        "quaddie": quaddie_settled,
     }
 
     # Shadow v1.0 parallel Quaddie settlement for v1.1 meetings (2026-12-06+) at $0 extra API cost
@@ -488,40 +811,12 @@ def settle_meeting_quaddie(
                 shadow_races.append(r)
         shadow_ticket = build_meeting_quaddie(meeting, shadow_races)
         if shadow_ticket and len(shadow_ticket.get("legs") or []) == 4:
-            s_by_id = {sr["race_id"]: sr for sr in shadow_races}
-            s_hits = []
-            for s_leg in shadow_ticket["legs"]:
-                sr = s_by_id.get(s_leg["race_id"])
-                if sr and (sr.get("results") or []):
-                    w_num = int(sr["results"][0]["runner_number"])
-                    s_hits.append(w_num in [int(x) for x in s_leg["runner_numbers"]])
-            if len(s_hits) == 4:
-                s_won = all(s_hits)
-                s_flexi = float(shadow_ticket["flexi_pct"]) / 100.0
-                s_ret = round(quaddie_div * s_flexi, 2) if (s_won and quaddie_div) else 0.0
+            s_by_id = {sr["race_id"]: sr for sr in shadow_races if sr.get("race_id")}
+            shadow_q_settled = _settle_quaddie_ticket(shadow_ticket, s_by_id, meeting_abandoned=meeting_abandoned)
+            if shadow_q_settled is not None:
                 quaddie_doc["shadow_v1_0"] = {
                     "model_version": "v1.0",
-                    "quaddie": {
-                        "category": "quaddie",
-                        "display": shadow_ticket["display"],
-                        "legs": [
-                            {
-                                "race_number": leg["race_number"],
-                                "runner_numbers": leg["runner_numbers"],
-                                "runner_names": leg.get("runner_names") or [],
-                            }
-                            for leg in shadow_ticket["legs"]
-                        ],
-                        "combinations": shadow_ticket["combinations"],
-                        "flexi_pct": shadow_ticket["flexi_pct"],
-                        "legs_won": sum(1 for h in s_hits if h),
-                        "stake": UNIT_STAKE,
-                        "won": s_won,
-                        "dividend": quaddie_div,
-                        "actual_odds_override": None,
-                        "return": s_ret,
-                        "profit": round(s_ret - UNIT_STAKE, 2),
-                    },
+                    "quaddie": shadow_q_settled,
                 }
 
     return quaddie_doc

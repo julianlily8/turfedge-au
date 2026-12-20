@@ -618,6 +618,15 @@ class LadbrokesSource:
 
         parsed_dividends = self._parse_dividends(dividends_raw)
 
+        official_sub: Optional[int] = None
+        for sub_key in ("substitute", "tote_substitute", "substitute_runner_number", "official_substitute"):
+            raw_sub = race.get(sub_key)
+            if raw_sub is not None and str(raw_sub).strip().isdigit():
+                sub_i = int(str(raw_sub).strip())
+                if sub_i > 0:
+                    official_sub = sub_i
+                    break
+
         result_payload = {
             "race_id": race_id,
             "meeting_id": race.get("meeting_id") or "",
@@ -642,6 +651,7 @@ class LadbrokesSource:
                 0.0,
             ),
             "positions_paid": int(race.get("positions_paid") or 3),
+            "official_substitute": official_sub,
             "runners": runners,
             "results": parsed_results,
             "dividends": parsed_dividends,

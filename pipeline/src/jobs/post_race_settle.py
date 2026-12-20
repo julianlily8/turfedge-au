@@ -167,20 +167,34 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
             for r in (race.get("scored_runners") or [])
             if r.get("is_scratched")
         }
+        for srn in race.get("scratched_numbers") or []:
+            if int(srn or 0) > 0:
+                scratched_numbers.add(int(srn))
 
         post_race_runners_by_num: Dict[int, Dict[str, Any]] = {}
+        final_sp_by_runner: Dict[str, float] = dict(race.get("final_sp_by_runner") or {})
+        official_substitute = race.get("official_substitute")
         if needs_fetch:
             try:
                 ev = ladbrokes.fetch_race_event(race["race_id"])
                 results = ev.get("results") or []
                 dividends = ev.get("dividends") or {}
                 status = ev.get("status") or status
+                if ev.get("official_substitute"):
+                    official_substitute = ev["official_substitute"]
                 for lr in ev.get("runners") or []:
                     lr_num = int(lr.get("runner_number") or 0)
                     if lr_num > 0:
                         post_race_runners_by_num[lr_num] = lr
                     if lr.get("is_scratched"):
                         scratched_numbers.add(lr_num)
+                    elif lr_num > 0:
+                        flucs = [float(x) for x in (lr.get("flucs") or []) if x is not None and float(x) > 1.0]
+                        sp_val = float(lr.get("live_win") or 0.0)
+                        if sp_val <= 1.0 and flucs:
+                            sp_val = flucs[-1]
+                        if sp_val > 1.0:
+                            final_sp_by_runner[str(lr_num)] = round(sp_val, 2)
             except Exception as exc:
                 logger.error("Failed fetching post-race results for %s: %s", race["race_id"], exc)
                 by_meeting[slug].append(race)
@@ -215,6 +229,9 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
             "status": "Settled",
             "results": results,
             "dividends": dividends,
+            "scratched_numbers": sorted(scratched_numbers),
+            "final_sp_by_runner": final_sp_by_runner,
+            "official_substitute": official_substitute,
             "settlement": settlement_doc,
             "settled": True,
             "settled_at": settlement_doc["settled_at"],

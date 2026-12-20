@@ -294,6 +294,17 @@ export interface SettledSrmBet {
   profit: number;
 }
 
+export interface QuaddieSubstitution {
+  leg: number;
+  race_number?: number;
+  scratched: number;
+  sub: number | null;
+  sub_name?: string;
+  sub_source?: string;
+  duplicate_share?: boolean;
+  unresolved?: boolean;
+}
+
 export interface SettledExoticBet {
   category: string;
   display: string;
@@ -302,10 +313,24 @@ export interface SettledExoticBet {
     runner_numbers: number[];
     runner_names?: string[];
   }[];
+  effective_legs?: number[][];
   combinations: number;
+  combos_orig?: number;
+  combos_live?: number;
   flexi_pct: number;
   legs_won?: number;
   stake: number;
+  original_stake?: number;
+  effective_stake?: number;
+  refund?: number;
+  status?: 'SETTLED' | 'PARTIAL' | 'VOID' | string;
+  partial_refund?: boolean;
+  scratched_runners?: number[];
+  hit_count?: number;
+  substitutions?: QuaddieSubstitution[];
+  has_substitutions?: boolean;
+  unresolved_substitutions?: boolean;
+  abandoned_legs?: number[];
   won: boolean;
   void?: boolean;
   skipped?: boolean;
