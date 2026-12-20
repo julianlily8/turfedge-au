@@ -10,7 +10,8 @@ from zoneinfo import ZoneInfo
 
 from pipeline.src.engine.settlement import _settle_quaddie_ticket, settle_single_exotic
 from pipeline.src.firestore_client import FirestoreStore
-from pipeline.src.sources.ladbrokes import LadbrokesClient
+from pipeline.src.http_client import PoliteHttpClient
+from pipeline.src.sources.ladbrokes import LadbrokesSource
 
 AU_TZ = ZoneInfo("Australia/Sydney")
 V1_1_START_DATE = "2026-12-06"
@@ -332,7 +333,7 @@ def _rehydrate_quaddie_ticket(
 
 
 def _fetch_event_safe(race_id: str) -> Tuple[str, Optional[Dict[str, Any]]]:
-    client = LadbrokesClient()
+    client = LadbrokesSource(PoliteHttpClient())
     try:
         ev = client.fetch_race_event(race_id)
         return race_id, ev
