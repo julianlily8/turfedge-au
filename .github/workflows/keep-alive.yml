@@ -10,9 +10,14 @@ permissions:
   actions: write
   contents: read
 
+concurrency:
+  group: turfedge-keep-alive
+  cancel-in-progress: false
+
 jobs:
   keep-alive:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Re-enable scheduled racing workflows via GitHub API
         env:

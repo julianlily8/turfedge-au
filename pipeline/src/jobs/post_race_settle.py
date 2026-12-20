@@ -278,6 +278,13 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
         now_bias_iso = datetime.now(timezone.utc).isoformat()
 
         for r in m_races_sorted:
+            # Never mutate scored_runners[].audit_23pt on races that are already locked (pre_jump_analyzed) or settled,
+            # so shadow_v1_0 always evaluates the exact pre-jump locked factor snapshot with zero post-lock drift.
+            if r.get("settled") or r.get("pre_jump_analyzed"):
+                if r.get("results"):
+                    finished_so_far.append(r)
+                continue
+
             prev_bias = r.get("meeting_bias") or {}
             prev_sample = int(prev_bias.get("sample_size") or 0)
             prev_summary = str(prev_bias.get("summary") or "")
@@ -295,36 +302,6 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
                     "scored_runners": r.get("scored_runners") or [],
                     "updated_at": now_bias_iso,
                 }
-                # Keep top_runner_factor_scores & top_runner_factor_populated in sync for Tab 2 Factor Attribution (never alters picks/P&L)
-                top_runner = (r.get("scored_runners") or [None])[0]
-                if r.get("settled") and top_runner:
-                    w_valid = has_valid_weather_wind(r.get("weather"))
-                    f_scores: Dict[str, Any] = {}
-                    f_pop: Dict[str, bool] = {}
-                    for a in (top_runner.get("audit_23pt") or []):
-                        fk = a.get("key")
-                        if not fk:
-                            continue
-                        is_p = bool(a.get("populated", a.get("has_data", False)))
-                        if fk == "wind_impact":
-                            is_p = is_p or w_valid
-                        f_pop[fk] = is_p
-                        if is_p or a.get("has_data"):
-                            f_scores[fk] = a["score"]
-                    existing_s = r.get("settlement") or store.get_doc("settlements", r["race_id"])
-                    if isinstance(existing_s, dict) and existing_s.get("settlement_id"):
-                        existing_s["top_runner_factor_scores"] = f_scores
-                        existing_s["top_runner_factor_populated"] = f_pop
-                        race_bias_patch["settlement"] = existing_s
-                        store.set_doc(
-                            "settlements",
-                            existing_s["settlement_id"],
-                            {
-                                "top_runner_factor_scores": f_scores,
-                                "top_runner_factor_populated": f_pop,
-                            },
-                            merge=True,
-                        )
                 store.set_doc("races", r["race_id"], race_bias_patch, merge=True)
                 progressive_bias_updates += 1
 

@@ -220,7 +220,7 @@ def _unavailable_weather(bearing: float) -> Dict[str, Any]:
 
 
 class WeatherSource:
-    """Fetches BOM hourly forecast with automatic Open-Meteo BOM ACCESS-G & Best-Match fallbacks."""
+    """Fetches BOM hourly forecast with automatic Open-Meteo Best-Match & Archive fallbacks."""
 
     def __init__(self, http: PoliteHttpClient) -> None:
         self.http = http
@@ -266,20 +266,9 @@ class WeatherSource:
             except Exception as exc:
                 logger.warning("BOM native API unavailable for %s (%s); falling back to Open-Meteo", geohash, exc)
 
-        # 2) Fallback: Open-Meteo BOM ACCESS-G, then automatic Open-Meteo Best-Match if BOM model returns null slots
+        # 2) Fallback: Open-Meteo Best-Match directly (Open-Meteo discontinued bom_access_global)
         om_url = "https://api.open-meteo.com/v1/forecast"
         attempts = [
-            (
-                "Open-Meteo (BOM ACCESS-G)",
-                {
-                    "latitude": lat,
-                    "longitude": lon,
-                    "hourly": "temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
-                    "models": "bom_access_global",
-                    "forecast_days": 1,
-                    "timezone": "Australia/Sydney",
-                },
-            ),
             (
                 "Open-Meteo (Best Match)",
                 {

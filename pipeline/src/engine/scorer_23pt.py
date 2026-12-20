@@ -281,6 +281,52 @@ def _is_leader_runner(runner: Dict[str, Any]) -> bool:
     return False
 
 
+def compute_wind_impact_audit(runner: Dict[str, Any], weather: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Compute Factor #3 (wind_impact) score, populated flag, wind_kph, and reason for a single runner."""
+    w = weather or {}
+    pace_bucket = classify_runner_pace_style(runner)
+    is_leader = _is_leader_runner(runner)
+    is_on_pace = pace_bucket == "on_pace"
+    is_closer = pace_bucket == "closer"
+    headwind_kmh = float(w.get("headwind_kmh") or 0.0)
+
+    wind_populated = has_valid_weather_wind(w)
+    raw_wind_kph = w.get("wind_kph") if w.get("wind_kph") is not None else w.get("wind_speed_kmh")
+    wind_kph_val = round(float(raw_wind_kph), 1) if wind_populated and raw_wind_kph is not None else None
+    if not wind_populated:
+        wind_score = NEUTRAL_SCORE
+        wind_reason = "No weather data available"
+    elif abs(headwind_kmh) < 6.0:
+        wind_score = 5.0
+        wind_reason = f"{w.get('effect', 'Calm')} ({wind_kph_val} km/h); negligible pace bias."
+    elif headwind_kmh >= 6.0:
+        if is_leader:
+            wind_score = clamp(5.0 - min(2.2, headwind_kmh / 10.0))
+            wind_reason = f"{w.get('effect')} ({headwind_kmh:.0f} km/h headwind) penalises exposed leaders."
+        elif is_closer or not is_on_pace:
+            wind_score = clamp(5.0 + min(2.0, headwind_kmh / 10.0))
+            wind_reason = f"{w.get('effect')} ({headwind_kmh:.0f} km/h headwind) aids horses with cover."
+        else:
+            wind_score = 5.6
+            wind_reason = f"Can take cover into {str(w.get('effect') or 'headwind').lower()}."
+    else:
+        tw = abs(headwind_kmh)
+        if is_on_pace:
+            wind_score = clamp(5.0 + min(2.0, tw / 10.0))
+            wind_reason = f"{w.get('effect')} ({tw:.0f} km/h tailwind) helps leaders sustain speed."
+        else:
+            wind_score = clamp(5.0 - min(1.5, tw / 12.0))
+            wind_reason = f"{w.get('effect')} makes reeling in leaders harder."
+
+    return {
+        "score": clamp(wind_score),
+        "has_data": wind_populated,
+        "populated": wind_populated,
+        "wind_kph": wind_kph_val,
+        "reason": wind_reason,
+    }
+
+
 def _resolve_race_winner(race: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], Optional[Dict[str, Any]], int]:
     """
     Resolve (winner_result_meta, winner_runner_obj, active_field_size) from a finished race document,
@@ -1199,42 +1245,7 @@ def score_race_23pt(
         audit["rail_placement"] = {"score": clamp(rail_score), "has_data": True, "reason": rail_reason}
 
         # 3. Wind Speed & Direction Impact
-        wind_populated = has_valid_weather_wind(weather)
-        raw_wind_kph = (
-            weather.get("wind_kph") if weather.get("wind_kph") is not None else weather.get("wind_speed_kmh")
-        )
-        wind_kph_val = round(float(raw_wind_kph), 1) if wind_populated and raw_wind_kph is not None else None
-        if not wind_populated:
-            wind_score = NEUTRAL_SCORE
-            wind_reason = "No weather data available"
-        elif abs(headwind_kmh) < 6.0:
-            wind_score = 5.0
-            wind_reason = f"{weather.get('effect', 'Calm')} ({wind_kph_val} km/h); negligible pace bias."
-        elif headwind_kmh >= 6.0:
-            if is_leader:
-                wind_score = clamp(5.0 - min(2.2, headwind_kmh / 10.0))
-                wind_reason = f"{weather.get('effect')} ({headwind_kmh:.0f} km/h headwind) penalises exposed leaders."
-            elif is_closer or not is_on_pace:
-                wind_score = clamp(5.0 + min(2.0, headwind_kmh / 10.0))
-                wind_reason = f"{weather.get('effect')} ({headwind_kmh:.0f} km/h headwind) aids horses with cover."
-            else:
-                wind_score = 5.6
-                wind_reason = f"Can take cover into {str(weather.get('effect') or 'headwind').lower()}."
-        else:
-            tw = abs(headwind_kmh)
-            if is_on_pace:
-                wind_score = clamp(5.0 + min(2.0, tw / 10.0))
-                wind_reason = f"{weather.get('effect')} ({tw:.0f} km/h tailwind) helps leaders sustain speed."
-            else:
-                wind_score = clamp(5.0 - min(1.5, tw / 12.0))
-                wind_reason = f"{weather.get('effect')} makes reeling in leaders harder."
-        audit["wind_impact"] = {
-            "score": clamp(wind_score),
-            "has_data": wind_populated,
-            "populated": wind_populated,
-            "wind_kph": wind_kph_val,
-            "reason": wind_reason,
-        }
+        audit["wind_impact"] = compute_wind_impact_audit(r, weather)
 
         # 4. Current Meeting Track Bias
         if meeting_bias.get("sample_size", 0) == 0:

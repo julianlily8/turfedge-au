@@ -57,6 +57,63 @@ def expand_exotic_combos(legs: List[List[int]]) -> List[Tuple[int, ...]]:
     return [combo for combo in itertools.product(*cleaned_legs) if len(set(combo)) == k]
 
 
+def _build_winning_exotic_combos(
+    top4_order: List[int],
+    results: Optional[List[Dict[str, Any]]],
+    required_order_len: int,
+) -> List[Tuple[int, ...]]:
+    """
+    Build all valid ordered winning combinations of length `required_order_len`, accounting for
+    official dead heats in any position 1..required_order_len (e.g., 4th-place dead heat between #1 and #9
+    yields both (11,3,8,1) and (11,3,8,9); 1st-place dead heat between #2 and #9 yields both (2,9,...) and (9,2,...)).
+    """
+    if results:
+        by_pos: Dict[int, List[int]] = {}
+        for r in results:
+            try:
+                pos = int(r.get("position") or 0)
+                rn = int(r.get("runner_number") or 0)
+            except (TypeError, ValueError):
+                continue
+            if 1 <= pos <= required_order_len and rn > 0:
+                if rn not in by_pos.setdefault(pos, []):
+                    by_pos[pos].append(rn)
+        if by_pos:
+            prefixes: List[Tuple[int, ...]] = [()]
+            for pos in sorted(by_pos.keys()):
+                group = by_pos[pos]
+                next_prefixes: List[Tuple[int, ...]] = []
+                for pref in prefixes:
+                    rem = required_order_len - len(pref)
+                    if rem <= 0:
+                        next_prefixes.append(pref)
+                        continue
+                    take = min(len(group), rem)
+                    for perm in itertools.permutations(group, take):
+                        next_prefixes.append(pref + perm)
+                prefixes = next_prefixes
+            valid = [c for c in dict.fromkeys(prefixes) if len(c) == required_order_len and len(set(c)) == required_order_len]
+            if valid:
+                return valid
+    if len(top4_order) >= required_order_len:
+        return [tuple(int(x) for x in top4_order[:required_order_len])]
+    return []
+
+
+def _extract_locked_scored_runners(scored_list: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Return a copy of scored_list using immutable `locked_audit_23pt` whenever present."""
+    out: List[Dict[str, Any]] = []
+    for r in scored_list:
+        if not isinstance(r, dict):
+            continue
+        locked_aud = r.get("locked_audit_23pt")
+        if locked_aud:
+            out.append({**r, "audit_23pt": locked_aud})
+        else:
+            out.append(r)
+    return out
+
+
 def settle_single_exotic(
     ex_key: str,
     ticket: Optional[Dict[str, Any]],
@@ -64,14 +121,16 @@ def settle_single_exotic(
     dividends: Dict[str, Any],
     scratched_set: Set[int],
     required_order_len: int,
+    results: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[Dict[str, Any]]:
     """
     Settle an Exacta (len=2), Trifecta (len=3), or First 4 (len=4) ticket under the
-    exact combination-level partial-refund scratching model:
+    exact combination-level partial-refund scratching model & dead-heat combo dividend matching:
       - combos_live == 0 -> VOID (effective_stake=0.0, refund=10.0, return=0.0, profit=0.0)
       - 0 < combos_live < combos_orig -> PARTIAL (effective_stake=round(10 * live/orig, 2),
         refund=round(10 - effective_stake, 2), winning return uses original flexi share 10/combos_orig)
       - combos_live == combos_orig -> standard $10.00 flexi stake unchanged.
+      - Dead-heat matches look up exact `dividends[f"{ex_key}_by_combo"]["a-b-..."]` and sum all matched combos.
     """
     if (
         not ticket
@@ -96,7 +155,8 @@ def settle_single_exotic(
     hit_scratched = sorted(ticket_runners & scratched_set)
     orig_flexi_share = UNIT_STAKE / combos_orig
     orig_flexi_pct = round(orig_flexi_share * 100.0, 2)
-    div = float(dividends.get(ex_key) or 0.0)
+    fallback_div = float(dividends.get(ex_key) or 0.0)
+    by_combo_map = dividends.get(f"{ex_key}_by_combo") or {}
 
     if combos_live == 0:
         return {
@@ -117,7 +177,7 @@ def settle_single_exotic(
             "scratched_runners": hit_scratched,
             "void": True,
             "won": False,
-            "dividend": div if div > 0 else None,
+            "dividend": fallback_div if fallback_div > 0 else None,
             "actual_odds_override": None,
             "return": 0.0,
             "profit": 0.0,
@@ -126,9 +186,26 @@ def settle_single_exotic(
     is_partial = combos_live < combos_orig
     effective_stake = round(UNIT_STAKE * combos_live / combos_orig, 2) if is_partial else UNIT_STAKE
     refund = round(UNIT_STAKE - effective_stake, 2) if is_partial else 0.0
-    winning_tuple = tuple(int(x) for x in top4_order[:required_order_len])
-    won = winning_tuple in set(live_combos)
-    ret = round(div * orig_flexi_share, 2) if (won and div > 0) else 0.0
+
+    winning_combos = _build_winning_exotic_combos(top4_order, results, required_order_len)
+    live_set = set(live_combos)
+    matched_combos = [c for c in winning_combos if c in live_set]
+    won = bool(matched_combos)
+
+    matched_divs: List[float] = []
+    if won:
+        for mc in matched_combos:
+            ck = "-".join(str(x) for x in mc)
+            d_val = float(by_combo_map.get(ck) or 0.0) if isinstance(by_combo_map, dict) else 0.0
+            if d_val <= 0.0:
+                d_val = fallback_div
+            if d_val > 0.0:
+                matched_divs.append(d_val)
+        ret = round(sum(d_val * orig_flexi_share for d_val in matched_divs), 2) if matched_divs else 0.0
+        reported_div = round(sum(matched_divs), 2) if matched_divs else (fallback_div if fallback_div > 0 else None)
+    else:
+        ret = 0.0
+        reported_div = fallback_div if fallback_div > 0 else None
     profit = round(ret - effective_stake, 2)
 
     return {
@@ -149,7 +226,7 @@ def settle_single_exotic(
         "scratched_runners": hit_scratched,
         "void": False,
         "won": won,
-        "dividend": div if div > 0 else None,
+        "dividend": reported_div,
         "actual_odds_override": None,
         "return": ret,
         "profit": profit,
@@ -293,11 +370,17 @@ def _settle_quaddie_ticket(
             abandoned_leg_nums.append(int(leg["race_number"]))
         leg_races.append(r)
 
-    # Prefer final leg's main Quaddie dividend first so an Early Quaddie on R4 never overrides R7/R8
+    # Prefer final leg's main Quaddie dividend & per-combo map first so an Early Quaddie on R4 never overrides R7/R8
+    quaddie_by_combo: Dict[str, float] = {}
     for r in reversed(leg_races):
-        q_div = (r.get("dividends") or {}).get("quaddie")
-        if q_div and float(q_div) > 0:
-            quaddie_div = float(q_div)
+        r_divs = r.get("dividends") or {}
+        if quaddie_div is None:
+            q_div = r_divs.get("quaddie")
+            if q_div and float(q_div) > 0:
+                quaddie_div = float(q_div)
+        if not quaddie_by_combo and isinstance(r_divs.get("quaddie_by_combo"), dict) and r_divs["quaddie_by_combo"]:
+            quaddie_by_combo = {str(k): float(v) for k, v in r_divs["quaddie_by_combo"].items() if float(v or 0) > 0}
+        if quaddie_div is not None and quaddie_by_combo:
             break
 
     combos_orig = int(ticket.get("combinations") or 0)
@@ -347,6 +430,7 @@ def _settle_quaddie_ticket(
     substitutions: List[Dict[str, Any]] = []
     effective_legs: List[List[int]] = []
     leg_match_counts: List[int] = []
+    leg_winner_mults: List[Dict[Optional[int], int]] = []
     unresolved_any = False
 
     for leg_idx, (leg, r) in enumerate(zip(legs, leg_races), start=1):
@@ -359,6 +443,7 @@ def _settle_quaddie_ticket(
         if r_status == "abandoned" and not results:
             effective_legs.append(list(orig_runners))
             leg_match_counts.append(len(orig_runners))
+            leg_winner_mults.append({None: len(orig_runners)})
             continue
 
         scratched_set = _collect_race_scratched_set(r)
@@ -406,16 +491,45 @@ def _settle_quaddie_ticket(
                 sub_entry["duplicate_share"] = eff_runners.count(int(sub_entry["sub"])) >= 2
 
         effective_legs.append(eff_runners)
-        winner_nums = {int(res["runner_number"]) for res in results if int(res.get("position") or 0) == 1}
+        winner_nums = sorted({int(res["runner_number"]) for res in results if int(res.get("position") or 0) == 1})
         if not winner_nums and results:
-            winner_nums = {int(results[0]["runner_number"])}
-        matches = sum(1 for rn in eff_runners if rn in winner_nums)
-        leg_match_counts.append(matches)
+            winner_nums = [int(results[0]["runner_number"])]
+        w_mults: Dict[Optional[int], int] = {}
+        for wn in winner_nums:
+            cnt = eff_runners.count(wn)
+            if cnt > 0:
+                w_mults[wn] = cnt
+        leg_winner_mults.append(w_mults)
+        leg_match_counts.append(sum(w_mults.values()))
 
     legs_won = sum(1 for c in leg_match_counts if c > 0)
     hit_count = math.prod(leg_match_counts) if all(c > 0 for c in leg_match_counts) else 0
     won = hit_count > 0
-    ret = round(quaddie_div * orig_flexi_share * hit_count, 2) if (won and quaddie_div) else 0.0
+
+    reported_div = quaddie_div
+    if won:
+        total_ret = 0.0
+        matched_combo_divs: List[float] = []
+        for combo_items in itertools.product(*(d.items() for d in leg_winner_mults)):
+            w_runners = [w for w, _ in combo_items]
+            mult = math.prod(m for _, m in combo_items)
+            combo_div = 0.0
+            if quaddie_by_combo and all(w is not None for w in w_runners):
+                ck = "-".join(str(w) for w in w_runners)
+                combo_div = float(quaddie_by_combo.get(ck) or 0.0)
+            if combo_div <= 0.0 and quaddie_div:
+                combo_div = float(quaddie_div)
+            if combo_div > 0.0:
+                total_ret += combo_div * orig_flexi_share * mult
+                matched_combo_divs.append(combo_div)
+        ret = round(total_ret, 2)
+        if len(matched_combo_divs) == 1:
+            reported_div = round(matched_combo_divs[0], 2)
+        elif matched_combo_divs:
+            # Effective per-unit dividend across multiple matched dead-heat combos
+            reported_div = round(ret / (orig_flexi_share * max(1, hit_count)), 2)
+    else:
+        ret = 0.0
 
     return {
         "category": "quaddie",
@@ -445,7 +559,7 @@ def _settle_quaddie_ticket(
         "status": "SETTLED",
         "void": False,
         "won": won,
-        "dividend": quaddie_div,
+        "dividend": reported_div,
         "actual_odds_override": None,
         "return": ret,
         "profit": round(ret - UNIT_STAKE, 2),
@@ -655,6 +769,7 @@ def settle_race(
             dividends=dividends,
             scratched_set=scratched_set,
             required_order_len=req_len,
+            results=results,
         )
         if settled_ex is not None:
             exotic_settlements[ex_key] = settled_ex
@@ -719,9 +834,9 @@ def settle_race(
         "bsp_reconciled": bool(win_bet and win_bet.get("betfair_bsp") is not None),
     }
 
-    # Shadow v1.0 parallel tracking for every v1.1 race ($0 extra API cost using stored 25-point factor scores)
+    # Shadow v1.0 parallel tracking for every v1.1 race ($0 extra API cost using immutable pre-jump locked audit)
     if compute_shadow_v1 and model_version != "v1.0":
-        scored_list = race.get("scored_runners") or []
+        scored_list = _extract_locked_scored_runners(race.get("scored_runners") or [])
         if scored_list and any(isinstance(r, dict) and r.get("audit_23pt") for r in scored_list):
             v1_cfg = load_factor_weights_v1()
             shadow_runners = rescore_runners_with_weights(scored_list, v1_cfg)
@@ -808,7 +923,7 @@ def settle_meeting_quaddie(
         v1_cfg = load_factor_weights_v1()
         shadow_races: List[Dict[str, Any]] = []
         for r in meeting_races:
-            scored_list = r.get("scored_runners") or []
+            scored_list = _extract_locked_scored_runners(r.get("scored_runners") or [])
             if scored_list and any(isinstance(x, dict) and x.get("audit_23pt") for x in scored_list):
                 s_runners = rescore_runners_with_weights(scored_list, v1_cfg)
                 s_race = {**r, "scored_runners": s_runners}

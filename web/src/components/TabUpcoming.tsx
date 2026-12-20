@@ -651,7 +651,7 @@ export function TabUpcoming({
                           </div>
                           <span className="text-[11px] text-slate-400 tabular-nums">
                             {ex.combinations} combos · {ex.flexi_pct.toFixed(1)}% flexi
-                            {ex.est_anchor_div ? ` · Est $1 div ~$${ex.est_anchor_div.toFixed(0)}` : ''}
+                            {ex.est_anchor_div ? ` · Est $1 div ~$${ex.est_anchor_div.toFixed(2)}` : ''}
                           </span>
                         </div>
                         <div className="mt-0.5 font-mono text-xs font-semibold text-slate-100">{ex.display}</div>

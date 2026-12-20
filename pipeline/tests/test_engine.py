@@ -2746,5 +2746,384 @@ def test_early_quadrella_excluded_and_abandoned_fd_quaddie_algebra():
     assert q_hit["return"] == 38.00 and q_hit["profit"] == 28.00
 
 
+def test_shadow_v1_0_invariant_to_post_lock_progressive_bias_and_yt_flip_still_triggers():
+    import copy
+    from pipeline.src.engine.scorer_23pt import apply_progressive_meeting_bias
+    from pipeline.src.engine.scorer_24pt import score_race_25pt
+    from pipeline.src.engine.settlement import settle_race
+
+    race = _sample_race(field_size=8)
+    race["date"] = "2026-12-12"
+    race["model_version"] = "v1.1"
+    race["pre_jump_analyzed"] = True
+    track_meta = {"name": "Sandown", "home_straight_m": 400, "turning": "Anti-clockwise"}
+    weather = {"source": "Open-Meteo (Best Match)", "wind_speed_kmh": 8.0, "wind_kph": 8.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+
+    scored = score_race_25pt(race, track_meta, weather)
+    # All runners have neutral #23 (youtube_transcripts == 5.0); snapshot locked_audit_23pt at pre-jump lock
+    for sr in scored:
+        sr["locked_audit_23pt"] = copy.deepcopy(sr["audit_23pt"])
+        sr["locked_composite_score"] = sr["composite_score"]
+    race["scored_runners"] = scored
+    race.update(price_and_generate_bets(race))
+
+    live_top = int(race["win_selection"]["runner_number"])
+
+    # Simulate an accidental post-lock progressive meeting bias mutation on live audit_23pt
+    # (which our locked_audit_23pt snapshot must insulate shadow_v1_0 against)
+    race["race_number"] = 5
+    earlier_finished = [
+        {
+            "race_number": rn_prev,
+            "track_condition_band": "Good",
+            "results": [{"position": 1, "runner_number": 9, "barrier": 10}],
+            "scored_runners": [{"runner_number": 9, "barrier": 10, "speedmap_label": "Backmarker", "is_scratched": False}]
+            + [{"runner_number": j, "barrier": j, "speedmap_label": "Midfield", "is_scratched": False} for j in range(1, 9)],
+        }
+        for rn_prev in (1, 2, 3, 4)
+    ]
+    apply_progressive_meeting_bias(race, earlier_finished)
+
+    results = [
+        {"position": idx + 1, "runner_number": int(r["runner_number"]), "name": r["name"], "barrier": r["barrier"], "margin_length": idx * 0.5}
+        for idx, r in enumerate(race["scored_runners"][:4])
+    ]
+    settled = settle_race(
+        race,
+        results=results,
+        dividends={"best_tote_win": {str(results[0]["runner_number"]): 3.7}},
+        scratched_numbers=set(),
+    )
+    sh = settled["shadow_v1_0"]
+    assert sh["rank_changed"] is False
+    assert sh["top_runner_number"] == live_top
+
+    # Now verify a genuine #23 (YouTube) signal difference DOES still flip v1.1 vs shadow v1.0
+    race2 = _sample_race(field_size=6)
+    race2["date"] = "2026-12-12"
+    race2["model_version"] = "v1.1"
+    race2["pre_jump_analyzed"] = True
+    scored2 = score_race_25pt(race2, track_meta, weather)
+    # Make runner 0 and runner 1 almost tied, with runner 0 boosted by #23=9.5 and runner 1 penalized #23=1.5
+    base_aud = copy.deepcopy(scored2[0]["audit_23pt"])
+    r_a = copy.deepcopy(scored2[0])
+    r_b = copy.deepcopy(scored2[1])
+    r_a["live_win"] = 4.5
+    r_a["opening_win"] = 4.5
+    r_b["live_win"] = 4.5
+    r_b["opening_win"] = 4.5
+    r_a["audit_23pt"] = copy.deepcopy(base_aud)
+    r_b["audit_23pt"] = copy.deepcopy(base_aud)
+    for item in r_a["audit_23pt"]:
+        if item["key"] == "youtube_transcripts":
+            item["score"] = 9.5
+            item["has_data"] = True
+            item["populated"] = True
+        elif item["key"] == "market_fluc":
+            item["score"] = 5.0
+    for item in r_b["audit_23pt"]:
+        if item["key"] == "youtube_transcripts":
+            item["score"] = 1.5
+            item["has_data"] = True
+            item["populated"] = True
+        elif item["key"] == "market_fluc":
+            # Slightly higher non-YT score so v1.0 favors r_b, while v1.1 (+20% #23) flips to r_a
+            item["score"] = 7.72
+
+    from pipeline.src.engine.scorer_23pt import load_factor_weights, rescore_runners_with_weights
+    v11_cfg = load_factor_weights()
+    pair = rescore_runners_with_weights([r_a, r_b] + scored2[2:], v11_cfg)
+    for sr in pair:
+        sr["locked_audit_23pt"] = copy.deepcopy(sr["audit_23pt"])
+        sr["locked_composite_score"] = sr["composite_score"]
+    race2["scored_runners"] = pair
+    race2.update(price_and_generate_bets(race2, weights_cfg=v11_cfg))
+    res2 = [
+        {"position": idx + 1, "runner_number": int(r["runner_number"]), "name": r["name"], "barrier": r["barrier"], "margin_length": idx * 0.5}
+        for idx, r in enumerate(race2["scored_runners"][:4])
+    ]
+    settled2 = settle_race(race2, results=res2, dividends={"best_tote_win": {str(res2[0]["runner_number"]): 4.5}}, scratched_numbers=set())
+    assert int(race2["win_selection"]["runner_number"]) == int(r_a["runner_number"])
+    assert settled2["shadow_v1_0"]["top_runner_number"] == int(r_b["runner_number"])
+    assert settled2["shadow_v1_0"]["rank_changed"] is True
+
+
+def test_dead_heat_exact_combo_dividend_matching_first4_quaddie_and_dual_hit():
+    from pipeline.src.engine.settlement import _settle_quaddie_ticket, settle_single_exotic
+    from pipeline.src.sources.ladbrokes import LadbrokesSource
+
+    # 1) _parse_dividends keeps per-combo dead-heat dividends instead of blindly max()-ing
+    f4_divs = LadbrokesSource._parse_dividends(
+        [
+            {
+                "product_name": "First Four",
+                "dividend": 145.7,
+                "positions": [
+                    {"position": 1, "runner_number": 11},
+                    {"position": 2, "runner_number": 3},
+                    {"position": 3, "runner_number": 8},
+                    {"position": 4, "runner_number": 9},
+                ],
+            },
+            {
+                "product_name": "First Four",
+                "dividend": 67.7,
+                "positions": [
+                    {"position": 1, "runner_number": 11},
+                    {"position": 2, "runner_number": 3},
+                    {"position": 3, "runner_number": 8},
+                    {"position": 4, "runner_number": 1},
+                ],
+            },
+        ]
+    )
+    assert f4_divs["first4_by_combo"] == {"11-3-8-9": 145.7, "11-3-8-1": 67.7}
+
+    # Doomben R9 2026-12-05: 4th-place dead heat (#1 & #9); ticket holds 11-3-8-1 ONLY -> must pay $67.70 (not $145.70)
+    dh_results = [
+        {"position": 1, "runner_number": 11, "name": "H11"},
+        {"position": 2, "runner_number": 3, "name": "H3"},
+        {"position": 3, "runner_number": 8, "name": "H8"},
+        {"position": 4, "runner_number": 1, "name": "H1"},
+        {"position": 4, "runner_number": 9, "name": "H9"},
+    ]
+    ticket_one_dh = {
+        "display": "3,11 / 3,11,8,1 / 3,11,8,1 / 3,11,8,1,5",
+        "legs": [[3, 11], [3, 11, 8, 1], [3, 11, 8, 1], [3, 11, 8, 1, 5]],
+        "unit_stake": 10.0,
+        "skipped": False,
+    }
+    settled_one = settle_single_exotic("first4", ticket_one_dh, [11, 3, 8, 1], f4_divs, set(), 4, results=dh_results)
+    assert settled_one is not None and settled_one["won"] is True
+    assert settled_one["dividend"] == 67.7
+    assert settled_one["return"] == 28.21 and settled_one["profit"] == 18.21
+
+    # Ticket holding BOTH dead-heat combos (11-3-8-1 AND 11-3-8-9) sums both exact shares
+    ticket_both_dh = {
+        "display": "11 / 3 / 8 / 1,9",
+        "legs": [[11], [3], [8], [1, 9]],
+        "unit_stake": 10.0,
+        "skipped": False,
+    }
+    settled_both = settle_single_exotic("first4", ticket_both_dh, [11, 3, 8, 1], f4_divs, set(), 4, results=dh_results)
+    assert settled_both is not None and settled_both["won"] is True
+    # 2 combos -> $5/combo -> 5 * 67.7 + 5 * 145.7 = $1067.00
+    assert settled_both["return"] == 1067.00 and settled_both["profit"] == 1057.00
+
+    # 2) Newcastle Quaddie 2026-12-12: Leg 1 DH (#2 & #9); ticket holds #9 only -> must pay $31.40 (not $53.10)
+    q_divs = LadbrokesSource._parse_dividends(
+        [
+            {"product_name": "Quadrella", "dividend": 53.1, "positions": [2, 1, 4, 1]},
+            {"product_name": "Quadrella", "dividend": 31.4, "positions": [9, 1, 4, 1]},
+        ]
+    )
+    assert q_divs["quaddie_by_combo"] == {"2-1-4-1": 53.1, "9-1-4-1": 31.4}
+
+    race_by_id = {
+        "r3": {"race_id": "r3", "race_number": 3, "status": "Settled", "results": [{"position": 1, "runner_number": 2}, {"position": 1, "runner_number": 9}], "dividends": {}},
+        "r4": {"race_id": "r4", "race_number": 4, "status": "Settled", "results": [{"position": 1, "runner_number": 1}], "dividends": {}},
+        "r5": {"race_id": "r5", "race_number": 5, "status": "Settled", "results": [{"position": 1, "runner_number": 4}], "dividends": {}},
+        "r6": {"race_id": "r6", "race_number": 6, "status": "Settled", "results": [{"position": 1, "runner_number": 1}], "dividends": q_divs},
+    }
+    q_single = {
+        "display": "5,9,4 / 7,1,8 / 4,7 / 1,4",
+        "combinations": 36,
+        "legs": [
+            {"race_id": "r3", "race_number": 3, "runner_numbers": [5, 9, 4]},
+            {"race_id": "r4", "race_number": 4, "runner_numbers": [7, 1, 8]},
+            {"race_id": "r5", "race_number": 5, "runner_numbers": [4, 7]},
+            {"race_id": "r6", "race_number": 6, "runner_numbers": [1, 4]},
+        ],
+    }
+    sq_single = _settle_quaddie_ticket(q_single, race_by_id)
+    assert sq_single["won"] is True and sq_single["dividend"] == 31.4
+    assert sq_single["return"] == 8.72 and sq_single["profit"] == -1.28
+
+    # Quaddie holding BOTH dead-heat Leg-1 winners (#2 and #9) sums both combo payouts
+    q_both = {
+        "display": "2,9 / 1 / 4 / 1",
+        "combinations": 2,
+        "legs": [
+            {"race_id": "r3", "race_number": 3, "runner_numbers": [2, 9]},
+            {"race_id": "r4", "race_number": 4, "runner_numbers": [1]},
+            {"race_id": "r5", "race_number": 5, "runner_numbers": [4]},
+            {"race_id": "r6", "race_number": 6, "runner_numbers": [1]},
+        ],
+    }
+    sq_both = _settle_quaddie_ticket(q_both, race_by_id)
+    assert sq_both["won"] is True and sq_both["hit_count"] == 2
+    # 2 combos -> $5/combo -> 5 * 53.1 + 5 * 31.4 = $422.50
+    assert sq_both["return"] == 422.50 and sq_both["profit"] == 412.50
+
+
+def test_multi_scratching_same_leg_quaddie_3x_duplicate_share():
+    from pipeline.src.engine.settlement import _settle_quaddie_ticket
+
+    # Leg 1 selects [8, 7, 9]; BOTH #8 and #7 are scratched, SP fav / official sub is #9
+    # -> effective_legs[0] must be [9, 9, 9] (3x duplicate share!)
+    race_by_id = {
+        "r5": {
+            "race_id": "r5",
+            "race_number": 5,
+            "status": "Settled",
+            "scratched_numbers": [8, 7],
+            "official_substitute": 9,
+            "scored_runners": [
+                {"runner_number": 9, "name": "Super Sub", "live_win": 2.1, "is_scratched": False},
+                {"runner_number": 8, "name": "Scr One", "live_win": 3.5, "is_scratched": True},
+                {"runner_number": 7, "name": "Scr Two", "live_win": 4.2, "is_scratched": True},
+            ],
+            "results": [{"position": 1, "runner_number": 9, "name": "Super Sub"}],
+            "dividends": {},
+        },
+        "r6": {"race_id": "r6", "race_number": 6, "status": "Settled", "results": [{"position": 1, "runner_number": 2}], "dividends": {}},
+        "r7": {"race_id": "r7", "race_number": 7, "status": "Settled", "results": [{"position": 1, "runner_number": 3}], "dividends": {}},
+        "r8": {
+            "race_id": "r8",
+            "race_number": 8,
+            "status": "Settled",
+            "results": [{"position": 1, "runner_number": 4}],
+            "dividends": {"quaddie": 120.0, "quaddie_by_combo": {"9-2-3-4": 120.0}},
+        },
+    }
+    ticket = {
+        "display": "8,7,9 / 2,5 / 3 / 4",
+        "combinations": 6,
+        "legs": [
+            {"race_id": "r5", "race_number": 5, "runner_numbers": [8, 7, 9]},
+            {"race_id": "r6", "race_number": 6, "runner_numbers": [2, 5]},
+            {"race_id": "r7", "race_number": 7, "runner_numbers": [3]},
+            {"race_id": "r8", "race_number": 8, "runner_numbers": [4]},
+        ],
+    }
+    settled = _settle_quaddie_ticket(ticket, race_by_id)
+    assert settled["won"] is True
+    assert settled["effective_legs"][0] == [9, 9, 9]
+    assert settled["hit_count"] == 3
+    assert len(settled["substitutions"]) == 2
+    assert all(sub["sub"] == 9 and sub["duplicate_share"] is True for sub in settled["substitutions"])
+    # 120.0 * (10 / 6) * 3 = $600.00 return, +$590.00 profit
+    assert settled["return"] == 600.00 and settled["profit"] == 590.00
+
+
+def test_conditional_backfill_recalculation_regenerates_bets_and_quaddie_for_v1_1_and_shadow():
+    import copy
+    from pipeline.src.engine.backfill_recalc import (
+        apply_factor_updates_and_recalculate_race,
+        build_wind_updates_for_race,
+        recalculate_meeting_quaddie_if_needed,
+    )
+    from pipeline.src.engine.pricing import build_meeting_quaddie
+    from pipeline.src.engine.scorer_24pt import score_race_25pt
+    from pipeline.src.engine.settlement import settle_meeting_quaddie, settle_race
+
+    track_meta = {"name": "Sunshine Coast", "home_straight_m": 400, "turning": "Clockwise", "home_straight_bearing": 270}
+    no_weather = {"source": "Unavailable", "wind_kph": None, "wind_speed_kmh": None, "headwind_kmh": 0.0, "effect": "No data available"}
+    strong_tailwind = {
+        "source": "Open-Meteo Archive",
+        "wind_kph": 22.0,
+        "wind_speed_kmh": 22.0,
+        "headwind_kmh": -20.0,
+        "effect": "Strong Tailwind",
+        "rain_expected_mm": 0.0,
+    }
+
+    # Build a 4-race v1.1 meeting (2026-12-12) where R5 has #1 (Closer) barely ahead of #2 (Leader) under missing wind
+    races = []
+    for idx, rnum in enumerate((5, 6, 7, 8)):
+        r = _sample_race(field_size=8)
+        r["race_id"] = f"sc-r{rnum}"
+        r["race_number"] = rnum
+        r["date"] = "2026-12-12"
+        r["meeting_slug"] = "sunshine-coast"
+        r["model_version"] = "v1.1"
+        r["pre_jump_analyzed"] = True
+        if rnum == 5:
+            # Make #1 a Backmarker and #2 a Leader with identical odds & nearly identical scores
+            r["runners"][0]["speedmap_label"] = "Backmarker"
+            r["runners"][1]["speedmap_label"] = "Leader"
+            r["runners"][0]["live_win"] = 4.2
+            r["runners"][0]["opening_win"] = 4.2
+            r["runners"][1]["live_win"] = 4.2
+            r["runners"][1]["opening_win"] = 4.2
+        scored = score_race_25pt(r, track_meta, no_weather)
+        if rnum == 5:
+            # Tune #1 and #2 scores so #1 (Backmarker) leads by ~0.2 pts when wind=5.0,
+            # guaranteeing Strong Tailwind (Leader +2.0 vs Closer -1.5 on wind_impact) flips #2 -> #1!
+            r1 = next(x for x in scored if x["runner_number"] == 1)
+            r2 = next(x for x in scored if x["runner_number"] == 2)
+            base_a = copy.deepcopy(r1["audit_23pt"])
+            r2["audit_23pt"] = copy.deepcopy(base_a)
+            for item in r2["audit_23pt"]:
+                if item["key"] == "market_fluc":
+                    item["score"] = max(0.5, float(item["score"]) - 0.15)
+            from pipeline.src.engine.scorer_23pt import load_factor_weights, rescore_runners_with_weights
+            scored = rescore_runners_with_weights(scored, load_factor_weights())
+        for sr in scored:
+            sr["locked_audit_23pt"] = copy.deepcopy(sr["audit_23pt"])
+            sr["locked_composite_score"] = sr["composite_score"]
+        r["scored_runners"] = scored
+        r.update(price_and_generate_bets(r))
+        # Official result: #2 wins R5, top runners win R6-R8
+        winner_rn = 2 if rnum == 5 else int(r["scored_runners"][0]["runner_number"])
+        others = [int(x["runner_number"]) for x in r["scored_runners"] if int(x["runner_number"]) != winner_rn]
+        r["results"] = [
+            {"position": 1, "runner_number": winner_rn, "name": f"H{winner_rn}", "barrier": 1, "margin_length": 0.0},
+            {"position": 2, "runner_number": others[0], "name": f"H{others[0]}", "barrier": 2, "margin_length": 1.0},
+            {"position": 3, "runner_number": others[1], "name": f"H{others[1]}", "barrier": 3, "margin_length": 2.0},
+            {"position": 4, "runner_number": others[2], "name": f"H{others[2]}", "barrier": 4, "margin_length": 3.0},
+        ]
+        r["dividends"] = {
+            "best_tote_win": {str(winner_rn): 4.2},
+            "exacta": 18.0,
+            "trifecta": 90.0,
+            "first4": 250.0,
+            "quaddie": 140.0 if rnum == 8 else None,
+        }
+        r["settlement"] = settle_race(r, results=r["results"], dividends=r["dividends"], scratched_numbers=set())
+        races.append(r)
+
+    meeting = {
+        "date": "2026-12-12",
+        "meeting_slug": "sunshine-coast",
+        "name": "Sunshine Coast",
+        "display_name": "Sunshine Coast",
+        "state": "QLD",
+        "tier": "Provincial",
+        "model_version": "v1.1",
+        "quaddie_races": [5, 6, 7, 8],
+    }
+    meeting["quaddie_ticket"] = build_meeting_quaddie(meeting, races)
+    existing_q_s = settle_meeting_quaddie(meeting, races)
+
+    # Confirm BEFORE backfill: R5 had #1 on top (loss)
+    r5 = races[0]
+    assert int(r5["win_selection"]["runner_number"]) == 1
+    assert r5["settlement"]["win_all"]["won"] is False
+
+    # Backfill strong tailwind on R5 -> MUST flip #2 to #1, regenerate bets, AND re-settle BOTH v1.1 AND shadow_v1_0!
+    wind_updates = build_wind_updates_for_race(r5, strong_tailwind)
+    recalc = apply_factor_updates_and_recalculate_race(r5, r5["settlement"], wind_updates, weather=strong_tailwind)
+    assert recalc["score_changed"] is True
+    assert recalc["ranking_changed"] is True
+    assert recalc["bets_changed"] is True
+    assert int(recalc["updated_race"]["win_selection"]["runner_number"]) == 2
+    assert recalc["updated_settlement"]["win_all"]["won"] is True
+    assert recalc["updated_settlement"]["win_all"]["profit"] == 32.0
+    # Both v1.1 AND shadow_v1_0 must reflect the recalculated winner!
+    assert recalc["updated_settlement"]["shadow_v1_0"]["win_all"]["runner_number"] == 2
+    assert recalc["updated_settlement"]["shadow_v1_0"]["win_all"]["won"] is True
+    assert any(d["bet_type"] == "win_all" and d["net_delta"] == 42.0 for d in recalc["bet_diffs"])
+    assert any(d["bet_type"] == "shadow_v1_0.win_all" and d["net_delta"] == 42.0 for d in recalc["bet_diffs"])
+
+    # Meeting Quaddie recalculation must also update Leg 1 order/selections for BOTH v1.1 and shadow_v1_0
+    updated_races = [recalc["updated_race"]] + races[1:]
+    q_recalc = recalculate_meeting_quaddie_if_needed(meeting, updated_races, existing_q_s)
+    assert q_recalc["new_ticket"] is not None
+    assert q_recalc["new_ticket"]["legs"][0]["runner_numbers"][0] == 2
+    assert q_recalc["new_quaddie_settlement"]["shadow_v1_0"]["quaddie"] is not None
+
+
+
 
 

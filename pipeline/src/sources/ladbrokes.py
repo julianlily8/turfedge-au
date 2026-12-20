@@ -737,7 +737,11 @@ class LadbrokesSource:
 
     @staticmethod
     def _parse_dividends(dividends_raw: List[Dict[str, Any]]) -> Dict[str, Any]:
-        """Extract Best Tote Win/Place and official Exacta, Trifecta, First4, Quaddie dividends."""
+        """
+        Extract Best Tote Win/Place and official Exacta, Trifecta, First4, Quaddie dividends.
+        Also stores per-combination maps (`*_by_combo`, e.g. `11-3-8-1: 67.7`) keyed by official
+        `positions` so dead-heat races pay the exact dividend for the winning combination(s) held.
+        """
         win_divs: Dict[int, List[float]] = {}
         place_divs: Dict[int, List[float]] = {}
         exotics: Dict[str, List[float]] = {
@@ -746,6 +750,28 @@ class LadbrokesSource:
             "first4": [],
             "quaddie": [],
         }
+        exotics_by_combo: Dict[str, Dict[str, List[float]]] = {
+            "exacta": {},
+            "trifecta": {},
+            "first4": {},
+            "quaddie": {},
+        }
+
+        def _combo_key(pos_list: Any, expected_len: int) -> Optional[str]:
+            if not isinstance(pos_list, list) or len(pos_list) != expected_len:
+                return None
+            try:
+                if all(isinstance(p, dict) for p in pos_list):
+                    ordered = sorted(pos_list, key=lambda p: int(p.get("position") or 0))
+                    nums = [int(p.get("runner_number") or 0) for p in ordered]
+                else:
+                    nums = [int(p) for p in pos_list]
+                if all(n > 0 for n in nums):
+                    return "-".join(str(n) for n in nums)
+            except (TypeError, ValueError, AttributeError):
+                return None
+            return None
+
         for d in dividends_raw:
             if not isinstance(d, dict):
                 continue
@@ -765,16 +791,28 @@ class LadbrokesSource:
                     place_divs.setdefault(rn, []).append(val)
             elif "exacta" in pname_norm:
                 exotics["exacta"].append(val)
+                ck = _combo_key(positions, 2)
+                if ck:
+                    exotics_by_combo["exacta"].setdefault(ck, []).append(val)
             elif "trifecta" in pname_norm:
                 exotics["trifecta"].append(val)
+                ck = _combo_key(positions, 3)
+                if ck:
+                    exotics_by_combo["trifecta"].setdefault(ck, []).append(val)
             elif (
                 pname_norm in ("first_4", "first4", "first_four", "firstfour", "superfecta")
                 or ("first" in pname_raw and ("4" in pname_raw or "four" in pname_raw))
                 or "superfecta" in pname_raw
             ):
                 exotics["first4"].append(val)
+                ck = _combo_key(positions, 4)
+                if ck:
+                    exotics_by_combo["first4"].setdefault(ck, []).append(val)
             elif ("quaddie" in pname_norm or "quadrella" in pname_norm) and "early" not in pname_norm:
                 exotics["quaddie"].append(val)
+                ck = _combo_key(positions, 4)
+                if ck:
+                    exotics_by_combo["quaddie"].setdefault(ck, []).append(val)
 
         return {
             "best_tote_win": {str(k): round(max(v), 2) for k, v in win_divs.items()},
@@ -783,4 +821,8 @@ class LadbrokesSource:
             "trifecta": round(max(exotics["trifecta"]), 2) if exotics["trifecta"] else None,
             "first4": round(max(exotics["first4"]), 2) if exotics["first4"] else None,
             "quaddie": round(max(exotics["quaddie"]), 2) if exotics["quaddie"] else None,
+            "exacta_by_combo": {ck: round(max(vs), 2) for ck, vs in exotics_by_combo["exacta"].items()},
+            "trifecta_by_combo": {ck: round(max(vs), 2) for ck, vs in exotics_by_combo["trifecta"].items()},
+            "first4_by_combo": {ck: round(max(vs), 2) for ck, vs in exotics_by_combo["first4"].items()},
+            "quaddie_by_combo": {ck: round(max(vs), 2) for ck, vs in exotics_by_combo["quaddie"].items()},
         }
