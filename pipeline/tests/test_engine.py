@@ -3687,6 +3687,78 @@ def test_pre_race_intel_caches_ra_form_across_daily_runs():
     assert loaded["by_race_and_name"][(1, "test runner")]["days_since_last_run"] == 14
 
 
+def test_commit_firestore_batches_byte_and_count_chunking():
+    """Verify _commit_firestore_batches splits large payloads by both byte cap and op count, and handles empty ops cleanly."""
+    from pipeline.src.jobs.backfill_factors_v2 import (
+        _chunk_firestore_ops,
+        _commit_firestore_batches,
+        _estimate_firestore_op_bytes,
+    )
+
+    class _FakeRef:
+        def __init__(self, coll, doc_id):
+            self.coll = coll
+            self.doc_id = doc_id
+
+    class _FakeColl:
+        def __init__(self, coll):
+            self.coll = coll
+        def document(self, doc_id):
+            return _FakeRef(self.coll, doc_id)
+
+    class _FakeBatch:
+        def __init__(self, committed_log):
+            self.ops = []
+            self.committed_log = committed_log
+        def set(self, ref, data, merge=False):
+            self.ops.append((ref.coll, ref.doc_id, data, merge))
+        def commit(self):
+            self.committed_log.append(list(self.ops))
+
+    class _FakeDB:
+        def __init__(self):
+            self.committed_batches = []
+        def collection(self, coll):
+            return _FakeColl(coll)
+        def batch(self):
+            return _FakeBatch(self.committed_batches)
+
+    class _FakeStore:
+        def __init__(self, dry_run=False):
+            self.dry_run = dry_run
+            self.db = _FakeDB()
+
+    # 1) Empty list commits cleanly with 0 batches
+    st_empty = _FakeStore()
+    assert _commit_firestore_batches(st_empty, []) == 0
+    assert st_empty.db.committed_batches == []
+    assert _chunk_firestore_ops([]) == []
+
+    # 2) Large payloads split cleanly without exceeding configured byte cap
+    large_ops = [
+        ("races", f"race_{i}", {"payload": "x" * 90_000, "idx": i}, True)
+        for i in range(6)
+    ]
+    max_bytes = 220_000
+    st_bytes = _FakeStore()
+    committed = _commit_firestore_batches(st_bytes, large_ops, max_ops=45, max_bytes=max_bytes)
+    assert committed == 6
+    assert len(st_bytes.db.committed_batches) == 3  # 2 ops (~180 KB) per batch, 3 batches total
+    for batch_ops in st_bytes.db.committed_batches:
+        batch_bytes = sum(_estimate_firestore_op_bytes(c, d, data) for c, d, data, _ in batch_ops)
+        assert batch_bytes <= max_bytes
+        assert len(batch_ops) <= 45
+    flat_ids = [d for b in st_bytes.db.committed_batches for _, d, _, _ in b]
+    assert flat_ids == [f"race_{i}" for i in range(6)]
+
+    # 3) Count cap also splits tiny ops cleanly
+    tiny_ops = [("settlements", f"s_{i}", {"ok": True}, False) for i in range(5)]
+    st_count = _FakeStore()
+    assert _commit_firestore_batches(st_count, tiny_ops, max_ops=2, max_bytes=2_000_000) == 5
+    assert [len(b) for b in st_count.db.committed_batches] == [2, 2, 1]
+
+
+
 
 
 

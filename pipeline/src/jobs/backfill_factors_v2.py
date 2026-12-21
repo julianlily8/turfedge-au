@@ -46,7 +46,10 @@ logger = logging.getLogger("backfill_factors_v2")
 
 CORE_STATES = {"VIC", "NSW", "SA"}
 TARGET_FACTORS = ("days_since_run", "recent_trials", "stewards_comments", "youtube_transcripts")
-FIRESTORE_BATCH_LIMIT = 400
+FIRESTORE_BATCH_MAX_OPS = 45
+FIRESTORE_BATCH_MAX_BYTES = 2_000_000  # ~1.91 MiB UTF-8 JSON (generous headroom for protobuf + DocumentMask under Firestore limits)
+FIRESTORE_SINGLE_DOC_WARN_BYTES = 850_000
+FIRESTORE_BATCH_LIMIT = FIRESTORE_BATCH_MAX_OPS
 
 
 def _parse_iso_utc(raw: Optional[str]) -> Optional[datetime]:
@@ -302,11 +305,58 @@ def compute_full_ledger_snapshot(
     }
 
 
+def _estimate_firestore_op_bytes(coll: str, doc_id: str, data: Dict[str, Any]) -> int:
+    """Estimate UTF-8 serialized JSON payload size for a single Firestore write op."""
+    payload = json.dumps(data, separators=(",", ":"), default=str).encode("utf-8")
+    return len(payload) + len(coll.encode("utf-8")) + len(doc_id.encode("utf-8")) + 64
+
+
+def _chunk_firestore_ops(
+    ops: List[Tuple[str, str, Dict[str, Any], bool]],
+    *,
+    max_ops: int = FIRESTORE_BATCH_MAX_OPS,
+    max_bytes: int = FIRESTORE_BATCH_MAX_BYTES,
+) -> List[Tuple[List[Tuple[str, str, Dict[str, Any], bool]], int]]:
+    """
+    Split Firestore write ops into batches bounded by BOTH operation count (`<= max_ops`)
+    and estimated serialized UTF-8 byte size (`<= max_bytes`).
+    """
+    if not ops:
+        return []
+    safe_max_ops = max(1, int(max_ops))
+    safe_max_bytes = max(1, int(max_bytes))
+    chunks: List[Tuple[List[Tuple[str, str, Dict[str, Any], bool]], int]] = []
+    cur_chunk: List[Tuple[str, str, Dict[str, Any], bool]] = []
+    cur_bytes = 0
+
+    for op in ops:
+        coll, doc_id, data, _merge = op
+        op_bytes = _estimate_firestore_op_bytes(coll, doc_id, data)
+        if op_bytes >= FIRESTORE_SINGLE_DOC_WARN_BYTES:
+            logger.warning(
+                "Large single Firestore op %s/%s: est_bytes=%d (approaching 1 MiB doc cap)",
+                coll, doc_id, op_bytes,
+            )
+        if cur_chunk and (len(cur_chunk) >= safe_max_ops or (cur_bytes + op_bytes) > safe_max_bytes):
+            chunks.append((cur_chunk, cur_bytes))
+            cur_chunk = []
+            cur_bytes = 0
+        cur_chunk.append(op)
+        cur_bytes += op_bytes
+
+    if cur_chunk:
+        chunks.append((cur_chunk, cur_bytes))
+    return chunks
+
+
 def _commit_firestore_batches(
     store: FirestoreStore,
     ops: List[Tuple[str, str, Dict[str, Any], bool]],
+    *,
+    max_ops: int = FIRESTORE_BATCH_MAX_OPS,
+    max_bytes: int = FIRESTORE_BATCH_MAX_BYTES,
 ) -> int:
-    """Commit Firestore writes in safe batches of <= FIRESTORE_BATCH_LIMIT (400) operations."""
+    """Commit Firestore writes in count-bounded and byte-bounded batches with progress logging."""
     if store.dry_run or not ops:
         return 0
     db = getattr(store, "db", None)
@@ -315,16 +365,20 @@ def _commit_firestore_batches(
             store.set_doc(coll, doc_id, data, merge=merge)
         return len(ops)
 
+    chunks = _chunk_firestore_ops(ops, max_ops=max_ops, max_bytes=max_bytes)
+    total_chunks = len(chunks)
     written = 0
-    for i in range(0, len(ops), FIRESTORE_BATCH_LIMIT):
-        chunk = ops[i : i + FIRESTORE_BATCH_LIMIT]
+    for idx, (chunk, est_bytes) in enumerate(chunks, start=1):
         batch = db.batch()
         for coll, doc_id, data, merge in chunk:
             ref = db.collection(coll).document(doc_id)
             batch.set(ref, data, merge=merge)
         batch.commit()
         written += len(chunk)
-        logger.info("Committed Firestore batch %d..%d (%d ops)", i + 1, i + len(chunk), len(chunk))
+        logger.info(
+            "Committed Firestore batch %d/%d | ops=%d | est_bytes=%d | cumulative_committed=%d",
+            idx, total_chunks, len(chunk), est_bytes, written,
+        )
     return written
 
 
@@ -1265,7 +1319,6 @@ def run_backfill_factors(
             elif res["metadata_changed"] and u_settle is not None:
                 projected_settlements_by_id[rid] = copy.deepcopy(u_settle)
                 if not dry_run:
-                    write_ops.append(("races", rid, {"scored_runners": u_race.get("scored_runners"), "settlement": u_settle}, True))
                     write_ops.append(
                         (
                             "settlements",
@@ -1277,6 +1330,7 @@ def run_backfill_factors(
                             True,
                         )
                     )
+                    write_ops.append(("races", rid, {"scored_runners": u_race.get("scored_runners"), "settlement": u_settle}, True))
 
         # Meeting-level Quaddie conditional recalculation for BOTH models
         if m_doc and any_m_score_changed:
