@@ -3,6 +3,10 @@ name: Research v1.2 Audit (Read-Only)
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: "Mode: audit | preflight"
+        required: false
+        default: "audit"
       start_date:
         description: "Start date (YYYY-MM-DD)"
         required: false
@@ -34,5 +38,6 @@ jobs:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: |
           PYTHONPATH=. python -m pipeline.src.jobs.research_v12_audit \
+            --mode "${{ github.event.inputs.mode || 'audit' }}" \
             --start-date "${{ github.event.inputs.start_date || '2026-11-25' }}" \
             --end-date "${{ github.event.inputs.end_date || '2026-12-20' }}"

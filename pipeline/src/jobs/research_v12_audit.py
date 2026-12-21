@@ -10,12 +10,18 @@ from collections import Counter, defaultdict
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
-from pipeline.src.engine.pricing import price_and_generate_bets
+from pipeline.src.engine.pricing import (
+    _build_exotics,
+    _harville_top_k_probs,
+    build_meeting_quaddie,
+    price_and_generate_bets,
+)
 from pipeline.src.engine.scorer_23pt import (
     NEUTRAL_SCORE,
     load_factor_weights_v1,
     rescore_runners_with_weights,
 )
+from pipeline.src.engine.settlement import settle_race
 from pipeline.src.firestore_client import FirestoreStore
 
 CORE_STATES = {"VIC", "NSW", "SA"}
@@ -1465,17 +1471,551 @@ def run_research_audit(
     print(f"\nAUDIT COMPLETE | runtime={time.monotonic() - t0:.2f}s | firestore_writes=0 | weights_modified=0")
 
 
+def _make_v12_weights_candidates(v10_cfg: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
+    """Build clean offline v1.2 candidate weight configs from frozen v1.0 (zero writes to config files)."""
+    base_factors = copy.deepcopy(v10_cfg.get("factors") or [])
+
+    # Candidate A (Surgical): zero #11, #12, #22; trim #13+#15 (r=+0.866) to 4.5% (2.0% + 2.5%); renormalize cleanly.
+    raw_a: Dict[str, float] = {}
+    for f in base_factors:
+        k = str(f["key"])
+        w = float(f["weight"])
+        if k in ("gear_changes", "weight_claims", "trainer_jockey_commentary"):
+            raw_a[k] = 0.0
+        elif k == "jockey_form":
+            raw_a[k] = 2.0
+        elif k == "jockey_course_record":
+            raw_a[k] = 2.5
+        else:
+            raw_a[k] = w
+    # Renormalize all non-zero factors except fixed #13/#15 (4.5%) so remaining sum to 95.5%
+    rem_sum_a = sum(v for k, v in raw_a.items() if k not in ("jockey_form", "jockey_course_record") and v > 0)
+    scale_a = 95.5 / max(rem_sum_a, 1e-9)
+    w_a: Dict[str, float] = {}
+    for k, v in raw_a.items():
+        if k in ("jockey_form", "jockey_course_record") or v == 0.0:
+            w_a[k] = round(v, 2)
+        else:
+            w_a[k] = round(v * scale_a, 2)
+    # Fix 0.01 rounding drift on largest weight (market_fluc)
+    drift_a = round(100.0 - sum(w_a.values()), 2)
+    w_a["market_fluc"] = round(w_a["market_fluc"] + drift_a, 2)
+
+    # Candidate B (Surgical + Gentle Track-Noise Trim): also trim negative-margin #2 rail (3.5->2.0) & #4 bias (5.0->2.5)
+    raw_b = dict(raw_a)
+    raw_b["rail_placement"] = 2.0
+    raw_b["current_meeting_bias"] = 2.5
+    fixed_b = {"jockey_form", "jockey_course_record", "rail_placement", "current_meeting_bias"}
+    fixed_sum_b = sum(raw_b[k] for k in fixed_b)  # 9.0
+    rem_sum_b = sum(v for k, v in raw_b.items() if k not in fixed_b and v > 0)
+    scale_b = (100.0 - fixed_sum_b) / max(rem_sum_b, 1e-9)
+    w_b: Dict[str, float] = {}
+    for k, v in raw_b.items():
+        if k in fixed_b or v == 0.0:
+            w_b[k] = round(v, 2)
+        else:
+            w_b[k] = round(v * scale_b, 2)
+    drift_b = round(100.0 - sum(w_b.values()), 2)
+    w_b["market_fluc"] = round(w_b["market_fluc"] + drift_b, 2)
+
+    def _pack(name: str, wmap: Dict[str, float]) -> Dict[str, Any]:
+        cfg = copy.deepcopy(v10_cfg)
+        cfg["model_version"] = name
+        for f in cfg["factors"]:
+            f["weight"] = wmap[str(f["key"])]
+        return cfg
+
+    return {
+        "v1.2A_Surgical": _pack("v1.2A", w_a),
+        "v1.2B_TrimTrack": _pack("v1.2B", w_b),
+    }
+
+
+def _benter_price_and_settle_exotics(
+    race_rec: Dict[str, Any],
+    benter_probs: List[float],
+    v12_comps: List[float],
+    weights_cfg: Dict[str, Any],
+) -> Dict[str, Any]:
+    """
+    Simulate exact price_and_generate_bets + settle_race exotics using Benter-calibrated
+    probabilities & v1.2 rankings (reusing stored results, dividends & scratchings).
+    """
+    orig_race = copy.deepcopy(race_rec["raw_race"])
+    runners_clean = race_rec["runners"]
+    prob_by_rn = {x["rn"]: p for x, p in zip(runners_clean, benter_probs)}
+    comp_by_rn = {x["rn"]: c for x, c in zip(runners_clean, v12_comps)}
+
+    # Update active runners' composite_score & build priced race with Benter probabilities directly
+    scr_set = {int(x) for x in (orig_race.get("scratched_numbers") or []) if x is not None}
+    active = []
+    for sr in orig_race.get("scored_runners") or []:
+        if not isinstance(sr, dict):
+            continue
+        rn = int(sr.get("runner_number") or 0)
+        if sr.get("is_scratched") or rn in scr_set or rn not in prob_by_rn:
+            continue
+        c = copy.deepcopy(sr)
+        c["composite_score"] = round(comp_by_rn[rn], 2)
+        # Keep ranking aligned to Benter win probability (which is how v1.2 picks #1-#5!)
+        c["_benter_p"] = prob_by_rn[rn]
+        active.append(c)
+
+    active.sort(key=lambda x: x["_benter_p"], reverse=True)
+    sorted_probs = [max(1e-6, float(sr["_benter_p"])) for sr in active]
+    harv = _harville_top_k_probs(sorted_probs)
+    for idx, (sr, h_probs) in enumerate(zip(active, harv), start=1):
+        sr["rank"] = idx
+        sr["probabilities"] = h_probs
+        p = sorted_probs[idx - 1]
+        sr["rated_price"] = round(1.0 / p, 2)
+        lv = float(sr.get("live_win") or 0.0)
+        sr["edge_pct"] = round(((lv / sr["rated_price"]) - 1.0) * 100.0, 1) if lv > 1.0 else 0.0
+        sr["is_value_overlay"] = bool(lv > sr["rated_price"])
+
+    race_for_ex = copy.deepcopy(orig_race)
+    race_for_ex["scored_runners"] = active
+    race_for_ex["win_selection"] = active[0] if active else None
+    race_for_ex["exotics"] = _build_exotics(active)
+    race_for_ex["srm_combos"] = []
+
+    settled = settle_race(
+        race_for_ex,
+        results=orig_race.get("results") or [],
+        dividends=orig_race.get("dividends") or {},
+        scratched_numbers=scr_set,
+        compute_shadow_v1=False,
+    )
+    return settled
+
+
+def run_v12_preflight(
+    start_date: str = "2026-11-25",
+    end_date: str = "2026-12-20",
+    snapshot_json: Optional[str] = None,
+) -> None:
+    """Strictly read-only pre-flight leakage/inversion audit + v1.2 Benter/overlay/exotic simulation."""
+    t0 = time.monotonic()
+    meetings, races, settlements = _load_readonly_data(snapshot_json, start_date, end_date)
+    v10_cfg = load_factor_weights_v1()
+    factor_defs = list(v10_cfg.get("factors") or [])
+    factor_keys = [str(f["key"]) for f in factor_defs]
+    factor_w_v10 = {str(f["key"]): float(f["weight"]) for f in factor_defs}
+    candidates = _make_v12_weights_candidates(v10_cfg)
+
+    meeting_state_map: Dict[Tuple[str, str], str] = {}
+    for m in meetings:
+        d, slug, st = str(m.get("date") or "")[:10], str(m.get("slug") or ""), str(m.get("state") or "").upper()
+        if d and slug and st:
+            meeting_state_map[(d, slug)] = st
+    for r in races:
+        d, slug, st = str(r.get("date") or "")[:10], str(r.get("meeting_slug") or ""), str(r.get("state") or "").upper()
+        if d and slug and st and (d, slug) not in meeting_state_map:
+            meeting_state_map[(d, slug)] = st
+
+    race_by_id = {str(r.get("race_id") or r.get("_doc_id") or ""): r for r in races}
+    race_settlements = [s for s in settlements if s.get("kind") == "race"]
+
+    print("=" * 112)
+    print(f"TURFEDGE AU — READ-ONLY v1.2 PRE-FLIGHT LEAKAGE AUDIT & SIMULATION ({start_date} -> {end_date})")
+    print(f"Source: {'LOCAL SNAPSHOT ' + snapshot_json if snapshot_json else 'LIVE FIRESTORE (READ-ONLY)'} | 0 writes | 0 config edits")
+    print("=" * 112)
+
+    # Build full-field race list preserving raw_race, era, recovered_post_jump, and full audit reasons
+    full_races: List[Dict[str, Any]] = []
+    for s in sorted(race_settlements, key=lambda x: (str(x.get("date") or ""), str(x.get("meeting_slug") or ""), int(x.get("race_number") or 0))):
+        rid = str(s.get("race_id") or s.get("settlement_id") or s.get("_doc_id") or "")
+        race = race_by_id.get(rid)
+        if not race or str(race.get("status") or "").upper() == "ABANDONED":
+            continue
+        d = str(race.get("date") or s.get("date") or "")[:10]
+        slug = str(race.get("meeting_slug") or s.get("meeting_slug") or "")
+        st = str(race.get("state") or s.get("state") or meeting_state_map.get((d, slug)) or "UNK").upper()
+        results = race.get("results") or []
+        win_nums = {int(x["runner_number"]) for x in results if int(x.get("position") or 0) == 1 and x.get("runner_number") is not None}
+        if not win_nums:
+            t4 = s.get("top4_order") or []
+            if t4:
+                win_nums = {int(t4[0])}
+        if not win_nums:
+            continue
+
+        scr_set = {int(x) for x in (race.get("scratched_numbers") or []) if x is not None}
+        active_raw = [
+            sr for sr in (race.get("scored_runners") or [])
+            if isinstance(sr, dict) and not sr.get("is_scratched") and int(sr.get("runner_number") or 0) not in scr_set
+        ]
+        if len(active_raw) < 2:
+            continue
+        has_locked = all(bool(sr.get("locked_audit_23pt")) for sr in active_raw)
+
+        runners_clean = []
+        for sr in active_raw:
+            rn = int(sr.get("runner_number") or 0)
+            lv = float(sr.get("live_win") or 0.0)
+            if lv <= 1.0:
+                continue
+            aud_list = (sr.get("locked_audit_23pt") if has_locked else sr.get("audit_23pt")) or []
+            aud_map = {str(a.get("key")): a for a in aud_list if isinstance(a, dict) and a.get("key")}
+            f_scores, f_pop, f_reason = {}, {}, {}
+            for fk in factor_keys:
+                it = aud_map.get(fk) or {}
+                sc = float(it.get("score", NEUTRAL_SCORE))
+                f_scores[fk] = sc
+                f_pop[fk] = bool(it.get("populated", it.get("has_data", abs(sc - NEUTRAL_SCORE) > 1e-6)))
+                f_reason[fk] = str(it.get("reason") or "")
+            sp_val = _extract_runner_sp(race, sr)
+            tf_val = _extract_runner_top_fluc(sr)
+            fluc_obj = sr.get("market_fluc") or {}
+            open_w = float(fluc_obj.get("opening_win") or sr.get("opening_win") or 0.0)
+            fluc_pct = float(fluc_obj.get("fluc_pct") or 0.0)
+            v10_comp = sum((f_scores[fk] / 10.0) * factor_w_v10[fk] for fk in factor_keys)
+            runners_clean.append({
+                "rn": rn,
+                "name": str(sr.get("name") or ""),
+                "is_winner": rn in win_nums,
+                "live_win": lv,
+                "opening_win": open_w,
+                "fluc_pct": fluc_pct,
+                "sp": sp_val,
+                "top_fluc": tf_val,
+                "v10_comp": v10_comp,
+                "f_scores": f_scores,
+                "f_pop": f_pop,
+                "f_reason": f_reason,
+            })
+
+        n_win = sum(1 for x in runners_clean if x["is_winner"])
+        if len(runners_clean) < 2 or n_win == 0:
+            continue
+        s_lv = sum(1.0 / x["live_win"] for x in runners_clean)
+        has_all_sp = all(x["sp"] is not None and x["sp"] > 1.0 for x in runners_clean)
+        s_sp = sum(1.0 / x["sp"] for x in runners_clean) if has_all_sp else 0.0
+        for x in runners_clean:
+            x["y"] = (1.0 / n_win) if x["is_winner"] else 0.0
+            x["p_mkt"] = (1.0 / x["live_win"]) / s_lv
+            x["p_sp"] = ((1.0 / x["sp"]) / s_sp) if has_all_sp else None
+
+        full_races.append({
+            "rid": rid,
+            "date": d,
+            "slug": slug,
+            "state": st,
+            "race_number": int(race.get("race_number") or 0),
+            "is_train": d <= TRAIN_END_DATE,
+            "is_v11_live": d >= "2026-12-06" and not bool(race.get("recovered_post_jump")),
+            "recovered_post_jump": bool(race.get("recovered_post_jump")),
+            "pre_jump_analyzed": bool(race.get("pre_jump_analyzed")),
+            "has_all_sp": has_all_sp,
+            "runners": runners_clean,
+            "raw_race": race,
+            "settlement": s,
+        })
+
+    def _build_xy(rlist, feat_fn):
+        return [([feat_fn(x, r) for x in r["runners"]], [x["y"] for x in r["runners"]]) for r in rlist]
+
+    # =========================================================================
+    # PART 1: #25 MARKET FLUC LEAKAGE CHECK + #22/#12/#11/#21 HISTOGRAMS
+    # =========================================================================
+    print("\n### 1A. #25 MARKET_FLUC LEAKAGE AUDIT (Live Pre-Jump vs. Rebuilt vs. Recovered)")
+    sp_races = [r for r in full_races if r["has_all_sp"]]
+    groups_leak = {
+        "All SP races (2026-11-25..12-20)": sp_races,
+        "v1.0 era (<2026-12-06, rebuilt)": [r for r in sp_races if r["date"] < "2026-12-06"],
+        "v1.1 LIVE pre-jump (>=12-06, !rec)": [r for r in sp_races if r["is_v11_live"]],
+        "v1.1 recovered_post_jump (if any)": [r for r in sp_races if r["date"] >= "2026-12-06" and r["recovered_post_jump"]],
+    }
+    lhdr = f"{'Subset':<36} | {'Races':>5} | {'Run':>5} | {'lv==SP%':>7} | {'corr(mf,SP/lv)':>14} | {'Benter vs SP: b(mf) (z, p)':>28} | {'vs live_win: b(mf) (z, p)':>28}"
+    print(lhdr)
+    print("-" * len(lhdr))
+    for gname, rlist in groups_leak.items():
+        if len(rlist) < 5:
+            print(f"{gname:<36} | {len(rlist):>5} | {sum(len(r['runners']) for r in rlist):>5} | (too few races)")
+            continue
+        flat = [x for r in rlist for x in r["runners"]]
+        eq_sp = sum(1 for x in flat if abs(x["live_win"] - x["sp"]) < 1e-6) / len(flat) * 100.0
+        # Correlation between #25 score and subsequent firming into SP: log(live_win / sp) > 0 means firmed AFTER lock!
+        mf_v = [x["f_scores"]["market_fluc"] - 5.0 for x in flat]
+        post_move = [math.log(x["live_win"] / x["sp"]) for x in flat]
+        mm, mp = sum(mf_v) / len(flat), sum(post_move) / len(flat)
+        sm = math.sqrt(sum((v - mm) ** 2 for v in mf_v)) or 1.0
+        sp_sd = math.sqrt(sum((v - mp) ** 2 for v in post_move)) or 1.0
+        r_corr = sum((a - mm) * (b - mp) for a, b in zip(mf_v, post_move)) / (sm * sp_sd)
+
+        f_sp0 = fit_clogit_newton(_build_xy(rlist, lambda x, r: [math.log(max(x["p_sp"], 1e-12))]), 1)
+        f_sp1 = fit_clogit_newton(_build_xy(rlist, lambda x, r: [math.log(max(x["p_sp"], 1e-12)), x["f_scores"]["market_fluc"] - 5.0]), 2)
+        p_sp1 = _chi2_1df_p(2.0 * (f_sp0["nll"] - f_sp1["nll"]))
+
+        f_lv0 = fit_clogit_newton(_build_xy(rlist, lambda x, r: [math.log(max(x["p_mkt"], 1e-12))]), 1)
+        f_lv1 = fit_clogit_newton(_build_xy(rlist, lambda x, r: [math.log(max(x["p_mkt"], 1e-12)), x["f_scores"]["market_fluc"] - 5.0]), 2)
+        p_lv1 = _chi2_1df_p(2.0 * (f_lv0["nll"] - f_lv1["nll"]))
+        print(
+            f"{gname:<36} | {len(rlist):>5} | {len(flat):>5} | {eq_sp:>6.1f}% | {r_corr:>+14.3f} | "
+            f"{f_sp1['beta'][1]:>+6.3f} (z={f_sp1['z'][1]:+.2f}, p={p_sp1:.4f}) | "
+            f"{f_lv1['beta'][1]:>+6.3f} (z={f_lv1['z'][1]:+.2f}, p={p_lv1:.4f})"
+        )
+
+    # Also check how many races overall have recovered_post_jump=True or pre_jump_analyzed=False
+    rec_cnt = sum(1 for r in full_races if r["recovered_post_jump"])
+    pre_cnt = sum(1 for r in full_races if r["pre_jump_analyzed"])
+    print(f"  Flags across all 799 races: pre_jump_analyzed=True: {pre_cnt} | recovered_post_jump=True: {rec_cnt}")
+
+    # 1B. Factor Score Histograms & Win Rates for #22, #12, #11, #21
+    all_flat = [x for r in full_races for x in r["runners"]]
+    print("\n### 1B. Score Histogram & Win Rate Audit for Inverted/Negative-Slope Factors")
+    hist_specs = [
+        ("trainer_jockey_commentary", [
+            ("Unpop (5.0)", lambda x: not x["f_pop"]["trainer_jockey_commentary"]),
+            ("Pop < 5.0", lambda x: x["f_pop"]["trainer_jockey_commentary"] and x["f_scores"]["trainer_jockey_commentary"] < 5.0),
+            ("Pop == 5.0", lambda x: x["f_pop"]["trainer_jockey_commentary"] and abs(x["f_scores"]["trainer_jockey_commentary"] - 5.0) < 1e-6),
+            ("Pop (5.0, 5.9] [pos_ind=5.8]", lambda x: x["f_pop"]["trainer_jockey_commentary"] and 5.0 < x["f_scores"]["trainer_jockey_commentary"] <= 5.9),
+            ("Pop (5.9, 6.05] [race_cmt=6.0]", lambda x: x["f_pop"]["trainer_jockey_commentary"] and 5.9 < x["f_scores"]["trainer_jockey_commentary"] <= 6.05),
+            ("Pop (6.05, 6.3] [form_cmt=6.1]", lambda x: x["f_pop"]["trainer_jockey_commentary"] and 6.05 < x["f_scores"]["trainer_jockey_commentary"] <= 6.3),
+            ("Pop > 6.3 [blog=6.6/AI]", lambda x: x["f_pop"]["trainer_jockey_commentary"] and x["f_scores"]["trainer_jockey_commentary"] > 6.3),
+        ]),
+        ("weight_claims", [
+            ("Score < 4.5 (heavy topwt)", lambda x: x["f_scores"]["weight_claims"] < 4.5),
+            ("Score [4.5, 5.2) (above avg)", lambda x: 4.5 <= x["f_scores"]["weight_claims"] < 5.2),
+            ("Score [5.2, 6.0) (light)", lambda x: 5.2 <= x["f_scores"]["weight_claims"] < 6.0),
+            ("Score >= 6.0 (very light/claim)", lambda x: x["f_scores"]["weight_claims"] >= 6.0),
+        ]),
+        ("gear_changes", [
+            ("Unpop (5.0, no gear)", lambda x: not x["f_pop"]["gear_changes"]),
+            ("Pop <= 5.3 (standard=5.2)", lambda x: x["f_pop"]["gear_changes"] and x["f_scores"]["gear_changes"] <= 5.3),
+            ("Pop (5.3, 6.5] (1st gear=6.2)", lambda x: x["f_pop"]["gear_changes"] and 5.3 < x["f_scores"]["gear_changes"] <= 6.5),
+            ("Pop > 6.5 (1st blinkers=7.0)", lambda x: x["f_pop"]["gear_changes"] and x["f_scores"]["gear_changes"] > 6.5),
+        ]),
+        ("stewards_comments", [
+            ("Unpop (5.0)", lambda x: not x["f_pop"]["stewards_comments"]),
+            ("Pop < 5.0 (vet/adverse)", lambda x: x["f_pop"]["stewards_comments"] and x["f_scores"]["stewards_comments"] < 5.0),
+            ("Pop [5.0, 6.0] (note/mixed)", lambda x: x["f_pop"]["stewards_comments"] and 5.0 <= x["f_scores"]["stewards_comments"] <= 6.0),
+            ("Pop (6.0, 7.0] (mod excuse)", lambda x: x["f_pop"]["stewards_comments"] and 6.0 < x["f_scores"]["stewards_comments"] <= 7.0),
+            ("Pop > 7.0 (severe excuse)", lambda x: x["f_pop"]["stewards_comments"] and x["f_scores"]["stewards_comments"] > 7.0),
+        ]),
+    ]
+    for fk, buckets in hist_specs:
+        print(f"\n  [{fk}]")
+        print(f"    {'Bucket':<34} | {'N':>5} | {'Wins':>5} | {'Act%':>6} | {'MktNV%':>6} | {'Act-Mkt':>7} | {'POT@lv':>7} | Sample Reason")
+        for blbl, pred in buckets:
+            sub = [x for x in all_flat if pred(x)]
+            if not sub:
+                continue
+            n = len(sub)
+            w = sum(x["y"] for x in sub)
+            act = w / n * 100.0
+            mkt = sum(x["p_mkt"] for x in sub) / n * 100.0
+            pot = sum(x["live_win"] * x["y"] - 1.0 for x in sub) / n * 100.0
+            samp = next((x["f_reason"][fk][:52].replace("\n", " ") for x in sub if x["f_reason"][fk]), "")
+            print(f"    {blbl:<34} | {n:>5} | {w:>5.1f} | {act:>5.2f}% | {mkt:>5.2f}% | {act-mkt:>+6.2f}% | {pot:>+6.1f}% | {samp}")
+
+    # =========================================================================
+    # PART 2: CLEAN v1.2 CANDIDATE EVALUATION + BENTER / OVERLAY / EXOTIC SIM
+    # =========================================================================
+    print("\n### 2. CLEAN v1.2 CANDIDATES — WEIGHT DIFFS, BENTER LIFT & OOS SIMULATION")
+    print("\n--- 2A. Candidate Weight Diffs vs. Frozen factor_weights_v1.json ---")
+    wdhdr = f"{'#':>2} {'Factor Key':<26} | {'v1.0':>6} | {'v1.2A (Surg)':>12} | {'DiffA':>6} | {'v1.2B (Trim)':>12} | {'DiffB':>6}"
+    print(wdhdr)
+    print("-" * len(wdhdr))
+    wa_map = {str(f["key"]): float(f["weight"]) for f in candidates["v1.2A_Surgical"]["factors"]}
+    wb_map = {str(f["key"]): float(f["weight"]) for f in candidates["v1.2B_TrimTrack"]["factors"]}
+    for idx, fk in enumerate(factor_keys, start=1):
+        w0, wa, wb = factor_w_v10[fk], wa_map[fk], wb_map[fk]
+        print(f"{idx:>2} {fk:<26} | {w0:>5.2f}% | {wa:>11.2f}% | {wa-w0:>+5.2f} | {wb:>11.2f}% | {wb-w0:>+5.2f}")
+    print(f"   {'TOTAL':<26} | {sum(factor_w_v10.values()):>5.2f}% | {sum(wa_map.values()):>11.2f}% |        | {sum(wb_map.values()):>11.2f}% |")
+
+    train_races = [r for r in full_races if r["is_train"]]
+    val_races = [r for r in full_races if not r["is_train"]]
+    core5 = {"VIC", "NSW", "QLD", "WA", "SA"}
+
+    # Precompute composite scores (full AND ex-#25 non-fluc) for v1.0, v1.2A, v1.2B on every runner
+    model_cfgs = {"v1.0_Frozen": v10_cfg, **candidates}
+    for mname, cfg in model_cfgs.items():
+        wmap = {str(f["key"]): float(f["weight"]) for f in cfg["factors"]}
+        w_ex = sum(v for k, v in wmap.items() if k != "market_fluc") or 100.0
+        for r in full_races:
+            for x in r["runners"]:
+                x[f"comp_{mname}"] = sum((x["f_scores"][fk] / 10.0) * wmap[fk] for fk in factor_keys)
+                x[f"comp_exf_{mname}"] = sum((x["f_scores"][fk] / 10.0) * wmap[fk] for fk in factor_keys if fk != "market_fluc") / w_ex * 100.0
+
+    print("\n--- 2B. Benter Conditional Logit Lift: Full (with #25) vs. Non-Fluc Only (ex #25) ---")
+    bhdr = f"{'Model & Variant':<34} | {'Subset':<8} | {'a':>6} | {'b':>7} | {'z(b)':>6} | {'LR':>6} | {'p-val':>7} | {'OOS LL':>7} | {'OOS Brier':>9} | {'OOS Top1':>8}"
+    print(bhdr)
+    print("-" * len(bhdr))
+
+    # Baselines on OOS
+    f_mkt_tr = fit_clogit_newton(_build_xy(train_races, lambda x, r: [math.log(max(x["p_mkt"], 1e-12))]), 1)
+    oos_mkt = evaluate_probs_metrics(predict_clogit_probs(_build_xy(val_races, lambda x, r: [math.log(max(x["p_mkt"], 1e-12))]), f_mkt_tr["beta"]))
+    print(f"{'Calibrated Market Only (baseline)':<34} | {'live_win':<8} | {f_mkt_tr['beta'][0]:>6.3f} | {'0.000':>7} | {'--':>6} | {'--':>6} | {'--':>7} | {oos_mkt['race_ll']:>7.4f} | {oos_mkt['runner_brier']:>9.5f} | {oos_mkt['top1_acc']:>7.1f}%")
+
+    f_lv_null = fit_clogit_newton(_build_xy(full_races, lambda x, r: [math.log(max(x["p_mkt"], 1e-12))]), 1)
+    f_sp_null = fit_clogit_newton(_build_xy(sp_races, lambda x, r: [math.log(max(x["p_sp"], 1e-12))]), 1)
+
+    train_benter_fits: Dict[str, Dict[str, Any]] = {}
+    for mname in model_cfgs:
+        for variant, key_prefix in (("Full (with #25)", f"comp_{mname}"), ("Non-Fluc (ex #25)", f"comp_exf_{mname}")):
+            # 1) Full-field live_win LRT + strict OOS
+            f_all = fit_clogit_newton(_build_xy(full_races, lambda x, r, kp=key_prefix: [math.log(max(x["p_mkt"], 1e-12)), (x[kp] - 50.0) / 10.0]), 2)
+            lr_lv = 2.0 * (f_lv_null["nll"] - f_all["nll"])
+            f_tr = fit_clogit_newton(_build_xy(train_races, lambda x, r, kp=key_prefix: [math.log(max(x["p_mkt"], 1e-12)), (x[kp] - 50.0) / 10.0]), 2)
+            if variant.startswith("Full"):
+                train_benter_fits[mname] = f_tr
+            oos_m = evaluate_probs_metrics(predict_clogit_probs(_build_xy(val_races, lambda x, r, kp=key_prefix: [math.log(max(x["p_mkt"], 1e-12)), (x[kp] - 50.0) / 10.0]), f_tr["beta"]))
+            print(
+                f"{mname + ' ' + variant:<34} | {'live_win':<8} | {f_all['beta'][0]:>6.3f} | {f_all['beta'][1]:>+7.3f} | "
+                f"{f_all['z'][1]:>+6.2f} | {lr_lv:>6.2f} | {_chi2_1df_p(lr_lv):>7.4f} | {oos_m['race_ll']:>7.4f} | {oos_m['runner_brier']:>9.5f} | {oos_m['top1_acc']:>7.1f}%"
+            )
+            # 2) Closing SP subset LRT
+            f_sp = fit_clogit_newton(_build_xy(sp_races, lambda x, r, kp=key_prefix: [math.log(max(x["p_sp"], 1e-12)), (x[kp] - 50.0) / 10.0]), 2)
+            lr_sp = 2.0 * (f_sp_null["nll"] - f_sp["nll"])
+            print(
+                f"{mname + ' ' + variant:<34} | {'CloseSP':<8} | {f_sp['beta'][0]:>6.3f} | {f_sp['beta'][1]:>+7.3f} | "
+                f"{f_sp['z'][1]:>+6.2f} | {lr_sp:>6.2f} | {_chi2_1df_p(lr_sp):>7.4f} | {'(SPsub)':>7} | {'--':>9} | {'--':>8}"
+            )
+
+    # =========================================================================
+    # PART 2C: OVERLAY VOLUME & P/L SIMULATION ($1.50 min, <= $15 cap, flat $10)
+    # =========================================================================
+    print("\n--- 2C. Benter v1.2 Win & Overlay Volume + P/L Simulation ($1.50 <= live_win <= $15.00, flat $10) ---")
+    print("  Testing Train-fitted MLE (a, b) AND mild fundamental-tilt variants (b=0.40, b=0.60) on v1.2A & v1.2B")
+
+    def _sim_win_and_overlays(rlist: List[Dict[str, Any]], mname: str, a_val: float, b_val: float, states_filter: Optional[set] = None):
+        kp = f"comp_{mname}"
+        buckets = {k: [] for k in ("Win_All", "Ov_1.00x", "Ov_1.02x", "Ov_1.05x", "AnyOv1.0")}
+        for r in rlist:
+            if states_filter is not None and r["state"] not in states_filter:
+                continue
+            etas = [a_val * math.log(max(x["p_mkt"], 1e-12)) + b_val * ((x[kp] - 50.0) / 10.0) for x in r["runners"]]
+            probs = _softmax_stable(etas)
+            best_i = max(range(len(probs)), key=lambda i: probs[i])
+            top1 = r["runners"][best_i]
+            p1 = probs[best_i]
+            rp1 = 1.0 / max(p1, 1e-9)
+            lv = top1["live_win"]
+            if 1.50 <= lv <= 15.0:
+                rec = (top1["y"], lv, top1["sp"])
+                buckets["Win_All"].append(rec)
+                ratio = lv / rp1
+                if ratio >= 1.00:
+                    buckets["Ov_1.00x"].append(rec)
+                if ratio >= 1.02:
+                    buckets["Ov_1.02x"].append(rec)
+                if ratio >= 1.05:
+                    buckets["Ov_1.05x"].append(rec)
+            # Best-edge any-runner overlay in race ($1.50 <= lv <= $15.00, live_win / rated_price >= 1.00)
+            best_ov = None
+            best_rat = 1.00
+            for x, p in zip(r["runners"], probs):
+                xlv = x["live_win"]
+                if 1.50 <= xlv <= 15.0 and p > 1e-6:
+                    rat = xlv * p
+                    if rat >= best_rat:
+                        best_rat = rat
+                        best_ov = (x["y"], xlv, x["sp"])
+            if best_ov is not None:
+                buckets["AnyOv1.0"].append(best_ov)
+        return buckets
+
+    def _fmt_sim(recs):
+        if not recs:
+            return "  0b   0W   N/A     N/A"
+        n = len(recs)
+        w = sum(x[0] for x in recs)
+        pot_lv = sum(x[1] * x[0] - 1.0 for x in recs) / n * 100.0
+        sp_sub = [x for x in recs if x[2] is not None and x[2] > 1.0]
+        pot_sp = f"{sum(x[2]*x[0]-1.0 for x in sp_sub)/len(sp_sub)*100.0:+6.1f}%" if sp_sub else "    N/A"
+        return f"{n:>3}b {w:>4.1f}W {pot_lv:>+6.1f}% {pot_sp:>7}"
+
+    sim_configs = [
+        ("v1.2A MLE", "v1.2A_Surgical", train_benter_fits["v1.2A_Surgical"]["beta"][0], train_benter_fits["v1.2A_Surgical"]["beta"][1]),
+        ("v1.2A b=0.40", "v1.2A_Surgical", 1.00, 0.40),
+        ("v1.2A b=0.60", "v1.2A_Surgical", 0.95, 0.60),
+        ("v1.2B MLE", "v1.2B_TrimTrack", train_benter_fits["v1.2B_TrimTrack"]["beta"][0], train_benter_fits["v1.2B_TrimTrack"]["beta"][1]),
+        ("v1.2B b=0.40", "v1.2B_TrimTrack", 1.00, 0.40),
+    ]
+    shdr = f"{'Config (a, b)':<25} {'Scope':<6} {'Strat':<9} | {'Train (11-25..12-12) [lv, SP]':<29} | {'Holdout (12-13..12-20) [lv, SP]':<31}"
+    print(shdr)
+    print("-" * len(shdr))
+    for lbl, mname, av, bv in sim_configs:
+        for sc_name, st_f in (("All8", None), ("Core5", core5)):
+            tr_b = _sim_win_and_overlays(train_races, mname, av, bv, st_f)
+            va_b = _sim_win_and_overlays(val_races, mname, av, bv, st_f)
+            for strat in ("Win_All", "Ov_1.00x", "Ov_1.02x", "Ov_1.05x", "AnyOv1.0"):
+                tag = f"{lbl} ({av:.2f},{bv:.2f})" if (sc_name == "All8" and strat == "Win_All") else ""
+                print(f"{tag:<25} {sc_name:<6} {strat:<9} | {_fmt_sim(tr_b[strat]):<29} | {_fmt_sim(va_b[strat]):<31}")
+
+    # =========================================================================
+    # PART 2D: EXOTICS SIMULATION (Exacta / Trifecta / First 4) — v1.0 vs Benter v1.2A
+    # =========================================================================
+    print("\n--- 2D. Exotics Simulation (Exacta / Trifecta / First 4): Frozen v1.0 vs. Benter v1.2A MLE ---")
+    a12, b12 = train_benter_fits["v1.2A_Surgical"]["beta"]
+    cfg12 = candidates["v1.2A_Surgical"]
+    ex_v10: Dict[str, Dict[str, List[Tuple[float, float, float, bool]]]] = {k: defaultdict(list) for k in ("exacta", "trifecta", "first4")}
+    ex_v12: Dict[str, Dict[str, List[Tuple[float, float, float, bool]]]] = {k: defaultdict(list) for k in ("exacta", "trifecta", "first4")}
+
+    for r in full_races:
+        split_k = "Train" if r["is_train"] else "Holdout"
+        # Frozen v1.0 settled exotics directly from live settlements
+        s_doc = r["settlement"]
+        src_v10 = (s_doc.get("shadow_v1_0") or {}) if r["date"] >= "2026-12-06" else s_doc
+        for ek in ("exacta", "trifecta", "first4"):
+            b0 = src_v10.get(ek) if isinstance(src_v10, dict) else None
+            st0 = _eff_stake(b0, exotic=True)
+            if st0 > 0:
+                tup = (st0, float(b0.get("return") or 0.0), float(b0.get("profit") or 0.0), bool(b0.get("won")))
+                ex_v10[ek]["All"].append(tup)
+                ex_v10[ek][split_k].append(tup)
+                if r["state"] in core5:
+                    ex_v10[ek]["Core5"].append(tup)
+
+        # Benter v1.2A exotics using real results, dividends & scratchings
+        etas = [a12 * math.log(max(x["p_mkt"], 1e-12)) + b12 * ((x["comp_v1.2A_Surgical"] - 50.0) / 10.0) for x in r["runners"]]
+        probs = _softmax_stable(etas)
+        comps = [x["comp_v1.2A_Surgical"] for x in r["runners"]]
+        s12 = _benter_price_and_settle_exotics(r, probs, comps, cfg12)
+        for ek in ("exacta", "trifecta", "first4"):
+            b12_o = s12.get(ek)
+            st12 = _eff_stake(b12_o, exotic=True)
+            if st12 > 0:
+                tup = (st12, float(b12_o.get("return") or 0.0), float(b12_o.get("profit") or 0.0), bool(b12_o.get("won")))
+                ex_v12[ek]["All"].append(tup)
+                ex_v12[ek][split_k].append(tup)
+                if r["state"] in core5:
+                    ex_v12[ek]["Core5"].append(tup)
+
+    ehdr = f"{'Exotic':<9} {'Scope':<8} | {'v1.0: Bets  W   Net       POT%    POT(-1)':<43} | {'Benter v1.2A: Bets  W   Net       POT%    POT(-1)'}"
+    print(ehdr)
+    print("-" * len(ehdr))
+    for ek in ("exacta", "trifecta", "first4"):
+        for sc in ("All", "Core5", "Train", "Holdout"):
+            m0 = _summarize_bet_list(ex_v10[ek][sc])
+            m1 = _summarize_bet_list(ex_v12[ek][sc])
+            s0 = f"{m0['bets']:>4} {m0['wins']:>3} ${m0['net']:>+8.2f} {m0['pot_pct']:>+7.2f}% {m0['pot_drop1']:>+7.2f}%"
+            s1 = f"{m1['bets']:>4} {m1['wins']:>3} ${m1['net']:>+8.2f} {m1['pot_pct']:>+7.2f}% {m1['pot_drop1']:>+7.2f}%"
+            print(f"{ek:<9} {sc:<8} | {s0:<43} | {s1}")
+
+    print(f"\nPRE-FLIGHT COMPLETE | runtime={time.monotonic() - t0:.2f}s | firestore_writes=0 | weights_modified=0")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Strictly read-only v1.2 diagnostic & statistical audit.")
+    parser.add_argument("--mode", choices=("audit", "preflight"), default="audit")
     parser.add_argument("--start-date", default="2026-11-25")
     parser.add_argument("--end-date", default="2026-12-20")
     parser.add_argument("--snapshot-json", default=None, help="Optional local snapshot JSON for offline testing.")
     args = parser.parse_args()
-    run_research_audit(
-        start_date=args.start_date,
-        end_date=args.end_date,
-        snapshot_json=args.snapshot_json,
-    )
+    if args.mode == "preflight":
+        run_v12_preflight(
+            start_date=args.start_date,
+            end_date=args.end_date,
+            snapshot_json=args.snapshot_json,
+        )
+    else:
+        run_research_audit(
+            start_date=args.start_date,
+            end_date=args.end_date,
+            snapshot_json=args.snapshot_json,
+        )
 
 
 if __name__ == "__main__":
