@@ -29,6 +29,7 @@ from pipeline.src.sources.news_rss import (
     load_archived_youtube_sentiments,
 )
 from pipeline.src.sources.nsw_freefields import NswFreeFieldsSource, parse_ladbrokes_blog_notes
+from pipeline.src.sources.podcast_feed import PodcastFeedDiscovery, match_podcasts_to_meeting
 from pipeline.src.sources.racing_australia import RacingAustraliaFormSource, normalize_ra_horse_name
 from pipeline.src.sources.weather import WeatherSource, has_valid_weather_wind
 from pipeline.src.sources.youtube import load_configured_youtube_urls
@@ -151,6 +152,7 @@ def run_morning_ingest(
     ladbrokes = LadbrokesSource(http)
     weather_src = WeatherSource(http)
     yt_discovery = YouTubeFeedDiscovery(http)
+    podcast_discovery = PodcastFeedDiscovery(http)
     news_rss = NewsRssSource(http)
     nsw_ff = NswFreeFieldsSource(http)
     ra_form = RacingAustraliaFormSource(http)
@@ -184,6 +186,7 @@ def run_morning_ingest(
     # 3) Racing NSW FreeFields Barrier Trials from past 21 days (strictly < date_str)
     # 4) Ladbrokes daily racing tips blog article matching date_str
     recent_yt_videos = yt_discovery.fetch_recent_channel_videos(upper_bound_utc=now_utc)
+    recent_podcast_episodes, _ = podcast_discovery.fetch_recent_episodes(now_utc=now_utc)
     daily_news_articles = news_rss.fetch_daily_articles(cutoff_utc=now_utc, lookback_hours=72.0)
     nsw_trials_by_horse = nsw_ff.fetch_recent_trials(date_str, lookback_days=21, max_trial_meetings=6)
     ladbrokes_blog_html = nsw_ff.fetch_ladbrokes_daily_blog_html(date_str)
@@ -431,7 +434,26 @@ def run_morning_ingest(
             runner_names=all_runner_names,
             already_extracted_ids=cached_yt_ids,
         )
-        yt_runner_sentiments = {**cached_yt_sentiments, **new_yt_sentiments}
+        matched_podcasts = match_podcasts_to_meeting(
+            recent_podcast_episodes,
+            meeting_name=meeting["display_name"],
+            cutoff_utc=rss_cutoff,
+            aliases=(meeting.get("track_meta") or {}).get("aliases") or [meeting["name"]],
+            max_episodes=2,
+            target_date_str=date_str,
+            state=meeting.get("state"),
+            tier=meeting.get("tier"),
+            existing_youtube_videos=yt_discovery.last_matched_videos,
+        )
+        new_pod_sentiments, newly_extracted_pod_keys, _ = gemini.extract_podcast_runner_sentiments(
+            meeting_name=meeting["display_name"],
+            episode_records=matched_podcasts,
+            runner_names=all_runner_names,
+            already_extracted_keys=cached_yt_ids,
+            max_episodes=2,
+        )
+        yt_runner_sentiments = {**cached_yt_sentiments, **new_pod_sentiments, **new_yt_sentiments}
+        all_newly_extracted_ids = list(dict.fromkeys(list(newly_extracted_yt_ids) + list(newly_extracted_pod_keys)))
         yt_sentiment_text = format_youtube_sentiments_text(yt_runner_sentiments)
         yt_transcript = "\n\n".join(part for part in (yt_sentiment_text, yt_meta_text) if part)
 
@@ -453,7 +475,7 @@ def run_morning_ingest(
             rss_articles=news_rss.last_matched_articles,
             yt_videos=yt_discovery.last_matched_videos,
             yt_runner_sentiments=yt_runner_sentiments,
-            yt_extracted_video_ids=newly_extracted_yt_ids,
+            yt_extracted_video_ids=all_newly_extracted_ids,
             ra_form_cache=ra_meeting_form if (ra_meeting_form and ra_meeting_form.get("http_ok")) else None,
         )
 

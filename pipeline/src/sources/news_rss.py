@@ -407,7 +407,7 @@ def archive_pre_race_intel(
                 "score": round(float(entry.get("score", 5.0)), 2),
                 "note": str(entry.get("note") or "")[:220],
                 "channel": str(entry.get("channel") or "YouTube")[:60],
-                "video_id": str(entry.get("video_id") or "")[:32],
+                "video_id": str(entry.get("video_id") or "")[:120],
                 "published_at": pub_raw,
             }
 
@@ -431,7 +431,7 @@ def archive_pre_race_intel(
         "rss_articles": sorted(rss_by_key.values(), key=lambda x: x["published_at"], reverse=True)[:25],
         "youtube_videos": sorted(yt_by_key.values(), key=lambda x: x["published_at"], reverse=True)[:10],
         "yt_runner_sentiments": merged_sentiments,
-        "yt_extracted_video_ids": merged_extracted_ids[:20],
+        "yt_extracted_video_ids": merged_extracted_ids[:40],
         "updated_at": datetime.now(timezone.utc).isoformat(),
     }
     if has_ra_cache:

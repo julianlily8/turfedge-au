@@ -3,11 +3,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from pipeline.src.engine.scorer_23pt import NEUTRAL_SCORE, NO_DATA_LABEL, STRICT_TEXT_FACTORS, clamp, load_factor_weights
 from pipeline.src.sources.betfair_bsp import normalize_horse_name
+from pipeline.src.sources.podcast_feed import download_podcast_audio, fetch_podcast_transcript_text
 from pipeline.src.sources.youtube import canonical_youtube_url, extract_video_id
 from pipeline.src.sources.youtube_feed import is_eligible_preview_duration
 
@@ -343,6 +346,199 @@ class GeminiBatchAnalyzer:
             )
 
         return sentiments, newly_extracted_ids
+
+    def extract_podcast_runner_sentiments(
+        self,
+        meeting_name: str,
+        episode_records: List[Dict[str, Any]],
+        runner_names: List[str],
+        already_extracted_keys: Optional[List[str]] = None,
+        max_episodes: int = 2,
+        audio_cache_dir: Optional[str] = None,
+    ) -> Tuple[Dict[str, Dict[str, Any]], List[str], Dict[str, Any]]:
+        """
+        Extract grounded per-runner sentiments from verified pre-cutoff Podcast RSS episodes:
+          - Transcript-first: if `<podcast:transcript>` exists (SRT/VTT/HTML/JSON/TXT), send clean
+            text directly to Gemini (minimal tokens, 0 MP3 download).
+          - MP3 fallback: stream audio to a temp file under `audio_cache_dir`, upload via
+            `client.files.upload`, extract via Gemini audio, and ALWAYS clean up both the uploaded
+            Gemini file and the local temp MP3 in `finally:`.
+        Returns `(sentiments_map, newly_extracted_cache_keys, stats_dict)`.
+        """
+        stats = {"transcript_calls": 0, "audio_calls": 0, "audio_seconds": 0, "est_tokens": 0}
+        if not self.is_configured or not episode_records or not runner_names:
+            return {}, [], stats
+
+        try:
+            from google import genai
+            from google.genai import types
+        except ImportError:
+            logger.warning("google-genai not installed; skipping podcast extraction.")
+            return {}, [], stats
+
+        extracted_set = {str(x).strip() for x in (already_extracted_keys or []) if str(x).strip()}
+        norm_to_canonical: Dict[str, str] = {}
+        for rname in runner_names:
+            c = (rname or "").strip()
+            nk = normalize_horse_name(c)
+            if nk and nk not in norm_to_canonical:
+                norm_to_canonical[nk] = c
+        if not norm_to_canonical:
+            return {}, [], stats
+
+        eligible: List[Dict[str, Any]] = []
+        seen_keys = set(extracted_set)
+        for ep in episode_records:
+            if len(eligible) >= max_episodes:
+                break
+            if not isinstance(ep, dict):
+                continue
+            ckey = str(ep.get("cache_key") or "").strip()
+            if not ckey or ckey in seen_keys:
+                continue
+            if not ep.get("transcript_url") and not ep.get("audio_url"):
+                continue
+            seen_keys.add(ckey)
+            eligible.append(ep)
+
+        if not eligible:
+            return {}, [], stats
+
+        client = genai.Client(api_key=self.api_key)
+        runner_list_str = ", ".join(list(norm_to_canonical.values())[:700])
+        sentiments: Dict[str, Dict[str, Any]] = {}
+        newly_extracted_keys: List[str] = []
+        cache_dir = Path(audio_cache_dir) if audio_cache_dir else Path("/tmp/turfedge_podcast_tmp")
+
+        for ep in eligible:
+            if self._daily_quota_exhausted:
+                break
+            ckey = str(ep["cache_key"])
+            channel = str(ep.get("channel") or ep.get("feed_name") or "Podcast").strip()
+            title = str(ep.get("title") or "").strip()
+            pub_at = str(ep.get("published_at") or "").strip()
+            dur_s = int(ep.get("duration_seconds") or 0)
+
+            base_instructions = (
+                f"You are analyzing an Australian horse racing pre-race preview podcast episode for {meeting_name}.\n"
+                f"PODCAST: [{channel}] {title}\n"
+                f"RUNNERS RACING AT {meeting_name.upper()}: {runner_list_str}\n\n"
+                "INSTRUCTIONS (STRICT ANTI-HALLUCINATION & MATCHING-MEETING ATTRIBUTION):\n"
+                "1. ONLY include horses from the RUNNERS list above that are ACTUALLY discussed, tipped, praised, or knocked for their upcoming race at the MATCHING meeting/venue.\n"
+                "2. IGNORE any horse mentioned solely as a scratching/withdrawal, a past-start opponent, or racing at a different venue.\n"
+                "3. Assign each discussed horse a sentiment score from 1.5 to 9.5 (NOT 5.0):\n"
+                "   - 7.5-9.0: Best bet, strong push, standout trial/trackwork praise\n"
+                "   - 6.0-7.4: Positive mention, each-way/value hope, solid chance\n"
+                "   - 2.0-4.2: Lay, knock, risk/query, negative fitness or map assessment\n"
+                "4. Return valid JSON ONLY in this exact format (empty runners object {} if no listed runners are discussed for the matching meeting):\n"
+                '{"runners": {"Exact Horse Name": {"score": 7.6, "note": "1 concise grounded sentence citing the show, venue/race, and what the panelist said"}}}'
+            )
+
+            parsed: Optional[Dict[str, Any]] = None
+            transcript_text = ""
+            if ep.get("transcript_url"):
+                transcript_text = fetch_podcast_transcript_text(
+                    str(ep["transcript_url"]),
+                    content_type=str(ep.get("transcript_type") or ""),
+                )
+
+            if transcript_text:
+                full_prompt = f"{base_instructions}\n\nEPISODE TRANSCRIPT:\n{transcript_text}"
+                parsed = self._call_gemini_with_retry(client, types, full_prompt)
+                if parsed is not None:
+                    stats["transcript_calls"] += 1
+                    stats["est_tokens"] += (len(full_prompt) // 4)
+            elif ep.get("audio_url"):
+                safe_name = re.sub(r"[^a-zA-Z0-9._-]", "_", ckey)[:80] + ".mp3"
+                tmp_mp3 = cache_dir / safe_name
+                uploaded_file = None
+                try:
+                    dl = download_podcast_audio(str(ep["audio_url"]), tmp_mp3)
+                    if dl is None:
+                        continue
+                    uploaded_file = client.files.upload(file=str(dl))
+                    # Poll briefly if file state is still PROCESSING
+                    for _ in range(12):
+                        state_name = getattr(getattr(uploaded_file, "state", None), "name", "") or str(getattr(uploaded_file, "state", ""))
+                        if "ACTIVE" in state_name.upper() or not state_name:
+                            break
+                        if "FAILED" in state_name.upper():
+                            uploaded_file = None
+                            break
+                        time.sleep(2.5)
+                        uploaded_file = client.files.get(name=uploaded_file.name)
+                    if uploaded_file is not None:
+                        parsed = self._call_gemini_with_retry(client, types, [uploaded_file, base_instructions])
+                        if parsed is not None:
+                            stats["audio_calls"] += 1
+                            stats["audio_seconds"] += dur_s or 1800
+                            stats["est_tokens"] += (dur_s or 1800) * 32 + len(runner_list_str) // 4
+                            if dur_s > 2400:
+                                time.sleep(8.0)
+                except Exception as exc:
+                    logger.warning("Podcast audio extraction error [%s | %s]: %s", channel, ckey, exc)
+                finally:
+                    if uploaded_file is not None:
+                        try:
+                            client.files.delete(name=uploaded_file.name)
+                        except Exception:
+                            pass
+                    if tmp_mp3.exists():
+                        try:
+                            tmp_mp3.unlink()
+                        except OSError:
+                            pass
+
+            if self._daily_quota_exhausted:
+                break
+            if not parsed or not isinstance(parsed, dict):
+                continue
+
+            newly_extracted_keys.append(ckey)
+            raw_runners = parsed.get("runners") if isinstance(parsed.get("runners"), dict) else parsed
+            matched_here = 0
+            for raw_name, info in (raw_runners or {}).items():
+                if raw_name == "_model" or not isinstance(info, dict):
+                    continue
+                nk = normalize_horse_name(str(raw_name))
+                if nk not in norm_to_canonical:
+                    nk_match = next((k for k in norm_to_canonical if k == nk or (len(nk) >= 5 and (nk in k or k in nk))), None)
+                    if not nk_match:
+                        continue
+                    nk = nk_match
+                try:
+                    sc = clamp(float(info.get("score", NEUTRAL_SCORE)), 1.5, 9.5)
+                except (TypeError, ValueError):
+                    continue
+                note = str(info.get("note") or info.get("reason") or "").strip()
+                if abs(sc - NEUTRAL_SCORE) <= 1e-6 or not note:
+                    continue
+                if nk in sentiments:
+                    prev_sc = float(sentiments[nk]["score"])
+                    sentiments[nk]["score"] = clamp(0.5 * prev_sc + 0.5 * sc, 1.5, 9.5)
+                    if note.lower() not in sentiments[nk]["note"].lower():
+                        sentiments[nk]["note"] = f"{sentiments[nk]['note']} | {note}"[:220]
+                else:
+                    sentiments[nk] = {
+                        "name": norm_to_canonical[nk],
+                        "score": sc,
+                        "note": note[:220],
+                        "channel": channel,
+                        "video_id": ckey,
+                        "published_at": pub_at,
+                    }
+                matched_here += 1
+
+            logger.info(
+                "Podcast Gemini extraction [%s | %s | %s] for %s: extracted %d runner sentiment(s)",
+                channel,
+                ckey,
+                "transcript" if transcript_text else "audio",
+                meeting_name,
+                matched_here,
+            )
+
+        return sentiments, newly_extracted_keys, stats
 
     def _call_gemini_with_retry(self, client: Any, types: Any, prompt: Any) -> Optional[Dict[str, Any]]:
         if self._daily_quota_exhausted:

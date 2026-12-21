@@ -3554,6 +3554,109 @@ def test_youtube_throwback_old_year_age_restricted_and_gemini_403_no_retry():
     assert len(calls) == 1
 
 
+def test_podcast_rss_transcript_cutoff_yt_dedup_venue_guard_and_checkpoint_key():
+    """Verify <podcast:transcript> parsing, strict pubDate < cutoff_utc, YT<->Podcast dedup, QLD/NSW guard, and stable GUID key."""
+    from datetime import datetime, timezone
+    from pipeline.src.sources.news_rss import archive_pre_race_intel, load_archived_youtube_sentiments
+    from pipeline.src.sources.podcast_feed import (
+        clean_podcast_transcript_text,
+        is_duplicate_of_youtube,
+        make_podcast_cache_key,
+        match_podcasts_to_meeting,
+        parse_podcast_rss_xml,
+    )
+
+    sample_rss = """<?xml version="1.0" encoding="UTF-8"?>
+    <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:podcast="https://podcastindex.org/namespace/1.0">
+      <channel>
+        <item>
+          <guid>ep-pre-001</guid>
+          <title>NSW Punters Panel Dissect Tomorrow's Warwick Farm Meeting</title>
+          <pubDate>Tue, 15 Dec 2026 12:30:00 +0000</pubDate>
+          <itunes:duration>32:15</itunes:duration>
+          <enclosure url="https://cdn.example.com/ep1.mp3" type="audio/mpeg" />
+          <podcast:transcript url="https://cdn.example.com/ep1.srt" type="application/srt" />
+        </item>
+        <item>
+          <guid>ep-post-002</guid>
+          <title>Post-Race Warwick Farm Wash-Up &amp; Weekend Wrap</title>
+          <pubDate>Tue, 15 Dec 2026 13:00:00 +0000</pubDate>
+          <itunes:duration>25:00</itunes:duration>
+          <enclosure url="https://cdn.example.com/ep2.mp3" type="audio/mpeg" />
+        </item>
+        <item>
+          <guid>ep-future-003</guid>
+          <title>Warwick Farm Late Preview</title>
+          <pubDate>Wed, 16 Dec 2026 03:00:00 +0000</pubDate>
+          <itunes:duration>20:00</itunes:duration>
+          <enclosure url="https://cdn.example.com/ep3.mp3" type="audio/mpeg" />
+        </item>
+      </channel>
+    </rss>"""
+
+    fcfg = {
+        "slug": "racing_hq",
+        "name": "Racing HQ",
+        "network": "Sky Sports Radio",
+        "state_scope": ["NSW", "QLD"],
+        "youtube_twin_channels": ["Punters"],
+        "min_duration_seconds": 300,
+        "max_duration_seconds": 6000,
+        "lookback_hours": 72,
+    }
+    eps = parse_podcast_rss_xml(sample_rss, fcfg)
+    # (a) Post-race wash-up is dropped; transcript URL + SRT cleaner work cleanly
+    assert len(eps) == 2
+    assert eps[0]["has_transcript"] is True
+    assert eps[0]["cache_key"] == make_podcast_cache_key("racing_hq", "ep-pre-001") == "podcast:racing_hq:ep-pre-001"
+    srt_clean = clean_podcast_transcript_text("1\n00:00:01,000 --> 00:00:04,500\nBenevac is our best bet!\n\n2\n00:00:05,000 --> 00:00:07,000\nAt Randwick.", "application/srt")
+    assert "00:00:01" not in srt_clean and "Benevac is our best bet! At Randwick." == srt_clean
+
+    # Strict pubDate < cutoff_utc drops ep-future-003 (03:00Z >= 01:00Z cutoff)
+    cutoff = datetime(2026, 12, 16, 1, 0, tzinfo=timezone.utc)
+    m_nsw = match_podcasts_to_meeting(eps, "Warwick Farm", cutoff_utc=cutoff, target_date_str="2026-12-16", state="NSW", tier="Metro")
+    assert [e["guid"] for e in m_nsw] == ["ep-pre-001"]
+
+    # (c) QLD Warwick (2026-12-17_warwick-farm, state=QLD) must NOT match NSW Warwick Farm episode!
+    cutoff_qld = datetime(2026, 12, 17, 1, 0, tzinfo=timezone.utc)
+    m_qld = match_podcasts_to_meeting(eps, "Warwick Farm", aliases=["Warwick"], cutoff_utc=cutoff_qld, target_date_str="2026-12-17", state="QLD", tier="Provincial")
+    assert m_qld == []
+
+    # (b) Cross-source YouTube <-> Podcast twin deduplication
+    pod_ep = {
+        "feed_slug": "hold_all_tickets",
+        "title": "Winterbottom Stakes Previewed & Cosmic Crusader's best win",
+        "published_at": "2026-11-26T05:52:00+00:00",
+        "duration_seconds": 1756,
+        "youtube_twin_channels": ["Punters"],
+    }
+    yt_twin = [{"video_id": "ROBI_2_YhO4", "channel": "Punters", "title": "Winterbottom Stakes Previewed & what was Cosmic Crusader's best win?", "published_at": "2026-11-26T06:00:00+00:00", "duration_seconds": 1756}]
+    assert is_duplicate_of_youtube(pod_ep, yt_twin) == "ROBI_2_YhO4"
+    # Short 92s YouTube clip must NOT suppress a 29m full podcast episode
+    yt_short = [{"video_id": "IPDmyvihX3I", "channel": "Punters", "title": "Winterbottom jockey clip", "published_at": "2026-11-26T06:00:00+00:00", "duration_seconds": 92}]
+    assert is_duplicate_of_youtube(pod_ep, yt_short) is None
+
+    # (d) Stable podcast:<slug>:<guid> key persists intact in pre_race_intel without truncation
+    class _MemStore:
+        def __init__(self): self.docs = {}
+        def get_doc(self, c, i): return self.docs.get((c, i))
+        def set_doc(self, c, i, d, merge=False):
+            cur = dict(self.docs.get((c, i)) or {}) if merge else {}
+            cur.update(d)
+            self.docs[(c, i)] = cur
+
+    st = _MemStore()
+    pkey = make_podcast_cache_key("hold_all_tickets", "cd027589-35a3-41a5-ba30-ac2a005246be")
+    archive_pre_race_intel(
+        st, "2026-12-12", "pakenham", "Pakenham", datetime(2026, 12, 12, 1, 0, tzinfo=timezone.utc),
+        yt_runner_sentiments={"warnie": {"name": "Warnie", "score": 7.6, "note": "Podcast tip", "channel": "Hold All Tickets", "video_id": pkey, "published_at": "2026-12-10T05:22:00+00:00"}},
+        yt_extracted_video_ids=[pkey],
+    )
+    sents, ids = load_archived_youtube_sentiments(st, "2026-12-12", "pakenham", datetime(2026, 12, 12, 1, 0, tzinfo=timezone.utc))
+    assert pkey in ids and sents["warnie"]["video_id"] == pkey
+
+
+
 
 def test_pre_race_intel_caches_ra_form_across_daily_runs():
     """Verify archive_pre_race_intel / load_archived_ra_form caches Form.aspx parses across morning-ingest runs."""

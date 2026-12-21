@@ -27,6 +27,11 @@ from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.sources.betfair_bsp import BetfairBspSource, normalize_horse_name
 from pipeline.src.sources.news_rss import load_archived_youtube_sentiments
 from pipeline.src.sources.nsw_freefields import NswFreeFieldsSource
+from pipeline.src.sources.podcast_feed import (
+    PodcastFeedDiscovery,
+    is_duplicate_of_youtube,
+    match_podcasts_to_meeting,
+)
 from pipeline.src.sources.racing_australia import RacingAustraliaFormSource, normalize_ra_horse_name
 from pipeline.src.sources.youtube import fetch_local_video_captions
 from pipeline.src.sources.youtube_feed import (
@@ -329,7 +334,14 @@ def _load_checkpoint(path: Path) -> Dict[str, Any]:
             return json.loads(path.read_text(encoding="utf-8"))
         except Exception:
             pass
-    return {"ra_forms": {}, "nsw_stewards": {}, "yt_channel_videos": [], "yt_video_sentiments": {}}
+    return {
+        "ra_forms": {},
+        "nsw_stewards": {},
+        "yt_channel_videos": [],
+        "yt_video_sentiments": {},
+        "podcast_episodes": [],
+        "podcast_sentiments": {},
+    }
 
 
 def _save_checkpoint(path: Path, ckpt: Dict[str, Any]) -> None:
@@ -532,6 +544,9 @@ def run_backfill_factors(
     snapshot_json: Optional[str] = None,
     clear_empty_yt_cache: bool = False,
     refresh_yt_list: bool = False,
+    enable_podcasts: bool = True,
+    max_podcast_episodes: int = 35,
+    podcast_cache_dir: Optional[str] = None,
 ) -> Dict[str, Any]:
     t0 = time.monotonic()
     # Read-only Firestore store when dry_run=True! We still read live Firestore docs, just never write.
@@ -911,6 +926,157 @@ def run_backfill_factors(
     )
 
     # =========================================================================
+    # PHASE 3B: Podcast RSS Previews (folded into #23 youtube_transcripts)
+    # =========================================================================
+    podcast_sentiments: Dict[str, Dict[str, Dict[str, Any]]] = ckpt.setdefault("podcast_sentiments", {})
+    if clear_empty_yt_cache:
+        empty_pkeys = [k for k, v in list(podcast_sentiments.items()) if not v]
+        for k in empty_pkeys:
+            podcast_sentiments.pop(k, None)
+
+    meeting_matched_podcasts: Dict[Tuple[str, str], List[Dict[str, Any]]] = {}
+    podcast_matched_log: List[Dict[str, Any]] = []
+    pod_transcript_calls = 0
+    pod_audio_calls = 0
+    pod_audio_seconds = 0
+    pod_est_tokens = 0
+    pod_yt_dups_dropped = 0
+
+    if enable_podcasts:
+        pod_disc = PodcastFeedDiscovery()
+        pod_start = datetime.strptime(start_date[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc) - timedelta(days=3)
+        pod_end = datetime.strptime(end_date[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(hours=24)
+        pod_eps: List[Dict[str, Any]] = [] if refresh_yt_list else (ckpt.get("podcast_episodes") or [])
+        if not pod_eps:
+            pod_eps, _ = pod_disc.fetch_recent_episodes(start_utc=pod_start, end_utc=pod_end)
+            ckpt["podcast_episodes"] = pod_eps
+            _save_checkpoint(ckpt_file, ckpt)
+
+        # Build set of already-present YouTube videos (cached in pre_race_intel OR succeeded in checkpoint) for twin dedup
+        yt_present_for_dedup: List[Dict[str, Any]] = [
+            video_by_id[vid]
+            for vid in video_by_id
+            if vid in existing_extracted_vids or bool(yt_video_sentiments.get(vid))
+        ]
+        for ep in pod_eps:
+            if is_duplicate_of_youtube(ep, yt_present_for_dedup):
+                pod_yt_dups_dropped += 1
+
+        pod_to_meetings: Dict[str, List[Tuple[str, str]]] = defaultdict(list)
+        pod_by_key: Dict[str, Dict[str, Any]] = {}
+        for mk in active_meeting_keys:
+            d, slug = mk
+            m_doc = meetings_by_key.get(mk) or {}
+            m_races = races_by_meeting.get(mk) or []
+            if not m_races:
+                continue
+            st = (m_doc.get("state") or m_races[0].get("state") or "").upper()
+            tier = str(m_doc.get("tier") or m_races[0].get("tier") or "Provincial")
+            m_name = str(m_doc.get("display_name") or m_doc.get("name") or m_races[0].get("meeting_name") or slug)
+            aliases = list((m_doc.get("track_meta") or {}).get("aliases") or [])
+            if m_doc.get("name") and m_doc.get("name") not in aliases:
+                aliases.append(str(m_doc["name"]))
+            cutoff_utc = _compute_meeting_cutoff_utc(d, m_races)
+            matched_eps = match_podcasts_to_meeting(
+                pod_eps,
+                meeting_name=m_name,
+                cutoff_utc=cutoff_utc,
+                aliases=aliases,
+                max_episodes=3,
+                target_date_str=d,
+                state=st,
+                tier=tier,
+                existing_youtube_videos=yt_present_for_dedup,
+            )
+            if matched_eps:
+                meeting_matched_podcasts[mk] = matched_eps
+                for ep in matched_eps:
+                    pck = ep["cache_key"]
+                    pod_by_key[pck] = ep
+                    pod_to_meetings[pck].append(mk)
+
+        # Prioritize <podcast:transcript> episodes FIRST (fast text), then v1.1 (>=2026-12-06) MP3 shows, newest first
+        unique_pods_sorted = sorted(
+            pod_to_meetings.keys(),
+            key=lambda pk: (
+                bool(pod_by_key[pk].get("has_transcript")),
+                any(d >= "2026-12-06" for d, _ in pod_to_meetings[pk]),
+                len(pod_to_meetings[pk]),
+                str(pod_by_key[pk].get("published_at") or ""),
+            ),
+            reverse=True,
+        )
+        pod_processed = 0
+        for pck in unique_pods_sorted:
+            ep = pod_by_key[pck]
+            mkeys = pod_to_meetings[pck]
+            plog: Dict[str, Any] = {
+                "cache_key": pck,
+                "feed_slug": ep.get("feed_slug"),
+                "channel": ep.get("channel"),
+                "title": ep.get("title"),
+                "published_at": ep.get("published_at"),
+                "duration_sec": ep.get("duration_seconds"),
+                "has_transcript": bool(ep.get("has_transcript")),
+                "already_cached": pck in podcast_sentiments or pck in existing_extracted_vids,
+                "gemini_processed": False,
+                "extracted_runners": len(podcast_sentiments.get(pck) or {}),
+                "meetings": [f"{d} {slug}" for d, slug in mkeys],
+            }
+            podcast_matched_log.append(plog)
+            if pck in podcast_sentiments or pck in existing_extracted_vids:
+                continue
+            if not gemini.is_configured or pod_processed >= max_podcast_episodes:
+                continue
+
+            union_runners_p: List[str] = []
+            seen_prn = set()
+            for mk in mkeys:
+                for r in races_by_meeting.get(mk) or []:
+                    for sr in r.get("scored_runners") or []:
+                        if sr.get("is_scratched"):
+                            continue
+                        nm = str(sr.get("name") or "").strip()
+                        if nm and nm.lower() not in seen_prn:
+                            seen_prn.add(nm.lower())
+                            union_runners_p.append(nm)
+            if not union_runners_p:
+                continue
+
+            m_label = ", ".join(sorted({str((meetings_by_key.get(mk) or {}).get("display_name") or mk[1]) for mk in mkeys}))
+            try:
+                psents, pkeys, pstats = gemini.extract_podcast_runner_sentiments(
+                    meeting_name=m_label,
+                    episode_records=[ep],
+                    runner_names=union_runners_p,
+                    already_extracted_keys=[],
+                    max_episodes=1,
+                    audio_cache_dir=podcast_cache_dir,
+                )
+                if pkeys:
+                    podcast_sentiments[pck] = psents or {}
+                    _save_checkpoint(ckpt_file, ckpt)
+                    pod_processed += 1
+                    pod_transcript_calls += int(pstats.get("transcript_calls") or 0)
+                    pod_audio_calls += int(pstats.get("audio_calls") or 0)
+                    pod_audio_seconds += int(pstats.get("audio_seconds") or 0)
+                    pod_est_tokens += int(pstats.get("est_tokens") or 0)
+                    plog["gemini_processed"] = True
+                    plog["extracted_runners"] = len(psents or {})
+            except Exception as exc:
+                logger.warning("Podcast extraction failed for %s (%s): %s", pck, ep.get("title"), exc)
+
+        logger.info(
+            "PHASE3B_PODCAST_COMPLETE | matched_eps=%d | yt_dups_dropped=%d | transcript_calls=%d | audio_calls=%d | audio_min=%.1f | est_tokens=%d",
+            len(unique_pods_sorted),
+            pod_yt_dups_dropped,
+            pod_transcript_calls,
+            pod_audio_calls,
+            pod_audio_seconds / 60.0,
+            pod_est_tokens,
+        )
+
+    # =========================================================================
     # PHASE 4: Dual-Model Conditional Recalculation & Dry-Run Diff Simulation
     # =========================================================================
     bsp_cache: Dict[str, Dict[str, Dict[str, Any]]] = {}
@@ -942,13 +1108,27 @@ def run_backfill_factors(
         ra_by_name = ra_m.get("by_name") or {}
         nsw_stew_horses = (nsw_stewards_cache.get(ckey) or {}).get("horses") or {}
 
-        # Build meeting-scoped YouTube runner sentiments (strictly runners on THIS meeting's card!)
+        # Build meeting-scoped YouTube + Podcast RSS runner sentiments (folded into #23, strictly runners on THIS card!)
         meeting_yt_sentiments: Dict[str, Dict[str, Any]] = dict(existing_intel_by_meeting.get(mk) or {})
         for v in meeting_matched_vids.get(mk) or []:
             vid = v["video_id"]
             for norm_n, s_obj in (yt_video_sentiments.get(vid) or {}).items():
                 if norm_n not in meeting_yt_sentiments:
                     meeting_yt_sentiments[norm_n] = s_obj
+        for ep in meeting_matched_podcasts.get(mk) or []:
+            pck = ep["cache_key"]
+            for norm_n, s_obj in (podcast_sentiments.get(pck) or {}).items():
+                if norm_n not in meeting_yt_sentiments:
+                    meeting_yt_sentiments[norm_n] = s_obj
+                else:
+                    # Blend multiple independent audio/video sources smoothly when both discuss the same horse
+                    prev = meeting_yt_sentiments[norm_n]
+                    if str(prev.get("video_id") or "") != pck:
+                        blended_sc = round(0.5 * float(prev.get("score", 5.0)) + 0.5 * float(s_obj.get("score", 5.0)), 2)
+                        note_a = str(prev.get("note") or "")
+                        note_b = str(s_obj.get("note") or "")
+                        merged_note = note_a if note_b.lower() in note_a.lower() else f"{note_a} | {note_b}"[:220]
+                        meeting_yt_sentiments[norm_n] = {**prev, "score": blended_sc, "note": merged_note}
 
         updated_m_races: List[Dict[str, Any]] = []
         shadow_m_races: List[Dict[str, Any]] = []
@@ -1157,6 +1337,12 @@ def run_backfill_factors(
         "gemini_video_calls": gemini_calls,
         "gemini_video_minutes": round(gemini_video_seconds / 60.0, 1),
         "gemini_est_tokens": est_gemini_tokens,
+        "podcast_matched_episodes": podcast_matched_log,
+        "podcast_yt_duplicates_dropped": pod_yt_dups_dropped,
+        "podcast_transcript_calls": pod_transcript_calls,
+        "podcast_audio_calls": pod_audio_calls,
+        "podcast_audio_minutes": round(pod_audio_seconds / 60.0, 1),
+        "podcast_est_tokens": pod_est_tokens,
         "caption_calls": caption_calls,
         "races_score_changed": races_score_changed,
         "races_top1_changed": races_top1_changed,
@@ -1244,6 +1430,9 @@ def main() -> None:
     parser.add_argument("--use-local-captions", action="store_true")
     parser.add_argument("--clear-empty-yt-cache", action="store_true", help="Drop only empty/failed {} yt_video_sentiments entries while keeping succeeded videos.")
     parser.add_argument("--refresh-yt-list", action="store_true", help="Re-fetch YouTube Data API v3 channel list (populates ytAgeRestricted flags).")
+    parser.add_argument("--no-podcasts", action="store_true", help="Disable Podcast RSS ingestion.")
+    parser.add_argument("--max-podcast-episodes", type=int, default=int(os.environ.get("MAX_PODCAST_EPISODES", "35")))
+    parser.add_argument("--podcast-cache-dir", default=os.environ.get("PODCAST_CACHE_DIR", "").strip() or None)
     parser.add_argument("--checkpoint-path", default="backfill_factors_checkpoint.json")
     parser.add_argument("--report-path", default="backfill_factors_report.json")
     args = parser.parse_args()
@@ -1276,6 +1465,9 @@ def main() -> None:
         snapshot_json=args.snapshot_json,
         clear_empty_yt_cache=args.clear_empty_yt_cache,
         refresh_yt_list=args.refresh_yt_list,
+        enable_podcasts=not args.no_podcasts,
+        max_podcast_episodes=args.max_podcast_episodes,
+        podcast_cache_dir=args.podcast_cache_dir,
     )
 
 
