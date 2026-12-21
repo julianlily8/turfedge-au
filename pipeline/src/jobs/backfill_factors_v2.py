@@ -530,6 +530,8 @@ def run_backfill_factors(
     ra_cache_dir: Optional[str] = None,
     nsw_cache_dir: Optional[str] = None,
     snapshot_json: Optional[str] = None,
+    clear_empty_yt_cache: bool = False,
+    refresh_yt_list: bool = False,
 ) -> Dict[str, Any]:
     t0 = time.monotonic()
     # Read-only Firestore store when dry_run=True! We still read live Firestore docs, just never write.
@@ -718,7 +720,7 @@ def run_backfill_factors(
     anchor_end = datetime.strptime(end_date[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc) + timedelta(hours=12)
     span_hours = max(72.0, ((anchor_end - datetime.strptime(start_date[:10], "%Y-%m-%d").replace(tzinfo=timezone.utc)).total_seconds() / 3600.0) + 72.0)
 
-    yt_videos: List[Dict[str, Any]] = ckpt.get("yt_channel_videos") or []
+    yt_videos: List[Dict[str, Any]] = [] if refresh_yt_list else (ckpt.get("yt_channel_videos") or [])
     if not yt_videos:
         yt_videos = yt_disc.fetch_recent_channel_videos(
             now_utc=anchor_end,
@@ -781,6 +783,13 @@ def run_backfill_factors(
 
     # Check pre_race_intel cache + extract once per unique video (capped by max_gemini_videos)
     yt_video_sentiments: Dict[str, Dict[str, Dict[str, Any]]] = ckpt.setdefault("yt_video_sentiments", {})
+    if clear_empty_yt_cache:
+        empty_keys = [k for k, v in list(yt_video_sentiments.items()) if not v]
+        for k in empty_keys:
+            yt_video_sentiments.pop(k, None)
+        if empty_keys:
+            logger.info("Cleared %d empty/failed YouTube sentiment entries from checkpoint (preserving %d succeeded videos).", len(empty_keys), len(yt_video_sentiments))
+            _save_checkpoint(ckpt_file, ckpt)
     gemini_calls = 0
     gemini_video_seconds = 0
     est_gemini_tokens = 0
@@ -847,10 +856,12 @@ def run_backfill_factors(
             continue
 
         extracted: Dict[str, Dict[str, Any]] = {}
+        succeeded_extract = False
         if use_local_captions:
             cap = fetch_local_video_captions(vid)
             if cap:
                 caption_calls += 1
+                succeeded_extract = True
                 cap_low = cap.lower()
                 for nm in union_runners:
                     if len(nm) >= 4 and nm.lower() in cap_low:
@@ -875,6 +886,7 @@ def run_backfill_factors(
                 )
                 if ext_ids:
                     extracted = sents or {}
+                    succeeded_extract = True
                     dur_s = int(v.get("duration_seconds") or 600)
                     gemini_calls += 1
                     gemini_video_seconds += dur_s
@@ -885,8 +897,9 @@ def run_backfill_factors(
             except Exception as exc:
                 logger.warning("Gemini YouTube extraction failed for %s (%s): %s", vid, v.get("title"), exc)
 
-        yt_video_sentiments[vid] = extracted
-        _save_checkpoint(ckpt_file, ckpt)
+        if succeeded_extract:
+            yt_video_sentiments[vid] = extracted
+            _save_checkpoint(ckpt_file, ckpt)
 
     logger.info(
         "PHASE3_YOUTUBE_COMPLETE | api_units=%d | matched_videos=%d | gemini_calls=%d | est_video_min=%.1f | est_tokens=%d",
@@ -1229,6 +1242,8 @@ def main() -> None:
     parser.add_argument("--max-workers", type=int, default=4)
     parser.add_argument("--max-gemini-videos", type=int, default=int(os.environ.get("MAX_GEMINI_VIDEOS", "25")))
     parser.add_argument("--use-local-captions", action="store_true")
+    parser.add_argument("--clear-empty-yt-cache", action="store_true", help="Drop only empty/failed {} yt_video_sentiments entries while keeping succeeded videos.")
+    parser.add_argument("--refresh-yt-list", action="store_true", help="Re-fetch YouTube Data API v3 channel list (populates ytAgeRestricted flags).")
     parser.add_argument("--checkpoint-path", default="backfill_factors_checkpoint.json")
     parser.add_argument("--report-path", default="backfill_factors_report.json")
     args = parser.parse_args()
@@ -1259,6 +1274,8 @@ def main() -> None:
         ra_cache_dir=args.ra_cache_dir,
         nsw_cache_dir=args.nsw_cache_dir,
         snapshot_json=args.snapshot_json,
+        clear_empty_yt_cache=args.clear_empty_yt_cache,
+        refresh_yt_list=args.refresh_yt_list,
     )
 
 

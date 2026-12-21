@@ -55,6 +55,10 @@ _YT_POST_RACE_PHRASES = (
     "claims the",
     "full replay",
     "race replay",
+    "throwback",
+    "flashback",
+    "on this day",
+    "classic replay",
 )
 _YT_POST_RACE_WORD_RE = re.compile(r"\b(?:result|results|replay|replays|review|stewards|winner|won)\b", re.IGNORECASE)
 _YT_POST_RACE_WINS_RE = re.compile(r"\bwins\b", re.IGNORECASE)
@@ -251,6 +255,12 @@ def is_video_date_compatible(video: Dict[str, Any], target_date_str: Optional[st
     pub_date = pub_dt.date() if pub_dt else None
     # Also allow Australia/Sydney local publish date (UTC+10/+11) for recording-date titles like 'Sandown Preview (17/12/26)'
     pub_syd_date = (pub_dt + timedelta(hours=11)).date() if pub_dt else None
+
+    # 0) Past-year throwback guard (e.g., '2022 Northerly Stakes' must not match a 2026 card; allows future years like '2027')
+    for ym in re.finditer(r"\b(20\d{2})\b", title):
+        yr = int(ym.group(1))
+        if 2000 <= yr < target_dt.year:
+            return False
 
     # 1) Explicit numeric dates in title: DD/MM/YY, DD/MM/YYYY, or DD/MM
     explicit_dates: List[Tuple[int, int]] = []
@@ -571,6 +581,8 @@ def match_videos_to_meeting(
         title = str(v.get("title") or "")
         desc = str(v.get("description") or "")
         ch = str(v.get("channel") or "")
+        if v.get("age_restricted") or is_post_race_youtube_title(title):
+            continue
         if not is_eligible_preview_duration(v.get("duration_seconds"), title=title, channel=ch):
             continue
         if not is_video_date_compatible(v, target_date_str):
@@ -785,9 +797,12 @@ class YouTubeFeedDiscovery:
                 sn = item.get("snippet") or {}
                 dur_s = parse_iso8601_duration_seconds(cd.get("duration"))
                 live_status = (sn.get("liveBroadcastContent") or "none").lower()
+                rating = cd.get("contentRating") or {}
+                age_restricted = (rating.get("ytRating") == "ytAgeRestricted")
                 out[vid] = {
                     "duration_seconds": dur_s,
                     "live_broadcast": live_status,
+                    "age_restricted": age_restricted,
                     "description": clean_media_description(sn.get("description") or ""),
                     "title": (sn.get("title") or "").strip(),
                     "published_at": sn.get("publishedAt") or "",
@@ -881,26 +896,35 @@ class YouTubeFeedDiscovery:
         if not raw_candidates:
             return []
 
-        # Batched videos.list (1 unit per 50 IDs) to filter out >cap videos (65m flagship / 30m standard) and active livestreams
+        # Batched videos.list (1 unit per 50 IDs) to filter out >cap videos (65m flagship / 30m standard), livestreams, and 18+ age-restricted URLs
         meta_by_id = self._fetch_videos_metadata_batched([v["video_id"] for v in raw_candidates])
         filtered: List[Dict[str, Any]] = []
         skipped_long = 0
+        skipped_age = 0
         for v in raw_candidates:
             meta = meta_by_id.get(v["video_id"])
             if meta:
                 if meta.get("live_broadcast") in ("live", "upcoming"):
+                    continue
+                if meta.get("age_restricted"):
+                    skipped_age += 1
                     continue
                 dur_s = meta.get("duration_seconds")
                 if not is_eligible_preview_duration(dur_s, title=str(v.get("title") or ""), channel=str(v.get("channel") or "")):
                     skipped_long += 1
                     continue
                 v["duration_seconds"] = dur_s
+                v["age_restricted"] = False
                 if meta.get("description"):
                     v["description"] = meta["description"]
             filtered.append(v)
 
-        if skipped_long:
-            logger.info("YouTube Data API v3: filtered out %d video(s) exceeding duration cap (30m standard / 65m flagship).", skipped_long)
+        if skipped_long or skipped_age:
+            logger.info(
+                "YouTube Data API v3: filtered out %d over-duration video(s) and %d age-restricted (18+) video(s).",
+                skipped_long,
+                skipped_age,
+            )
         return filtered
 
     def fetch_recent_channel_videos(

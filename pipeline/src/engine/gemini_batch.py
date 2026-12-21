@@ -14,7 +14,7 @@ from pipeline.src.sources.youtube_feed import is_eligible_preview_duration
 logger = logging.getLogger(__name__)
 
 PRIMARY_MODEL = "gemini-3.1-flash-lite"
-FALLBACK_MODEL = "gemini-3.1-flash-lite-preview"
+FALLBACK_MODEL = "gemini-2.5-flash-lite"
 MIN_GEMINI_SPACING_SECONDS = 10.0
 
 
@@ -292,12 +292,12 @@ class GeminiBatchAnalyzer:
             parsed = self._call_gemini_with_retry(client, types, parts)
             if self._daily_quota_exhausted:
                 break
-            if dur_s > 1800:
+            if dur_s > 1800 and parsed is not None:
                 # Extra TPM breathing room after long flagship videos on free tier
                 time.sleep(10.0)
-            newly_extracted_ids.append(vid)
             if not parsed or not isinstance(parsed, dict):
                 continue
+            newly_extracted_ids.append(vid)
 
             raw_runners = parsed.get("runners") if isinstance(parsed.get("runners"), dict) else parsed
             matched_here = 0
@@ -371,6 +371,12 @@ class GeminiBatchAnalyzer:
                             return data
                 except Exception as exc:
                     err_str = str(exc)
+                    if "403" in err_str or "PERMISSION_DENIED" in err_str:
+                        logger.warning(
+                            "Gemini 403 PERMISSION_DENIED on %s (likely 18+ age-restricted or private YouTube URL); skipping without retry.",
+                            model_id,
+                        )
+                        return None
                     if "404" in err_str or "NOT_FOUND" in err_str:
                         logger.warning("Model %s not found; trying fallback model...", model_id)
                         break

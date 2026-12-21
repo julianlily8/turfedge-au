@@ -3519,6 +3519,42 @@ def test_youtube_venue_collision_guards_and_national_saturday_preview():
     assert [v["video_id"] for v in m_nsw_wf] == ["NwfvJHbvPk0"]
 
 
+def test_youtube_throwback_old_year_age_restricted_and_gemini_403_no_retry():
+    """Verify throwback/old-year and 18+ age-restricted YouTube videos are filtered and 403 does not retry."""
+    from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
+    from pipeline.src.sources.youtube_feed import is_post_race_youtube_title, is_video_date_compatible, match_videos_to_meeting
+
+    assert is_post_race_youtube_title("Throwback to the 2022 Northerly Stakes!") is True
+    assert is_video_date_compatible({"title": "2022 Northerly Stakes Preview", "published_at": "2026-12-03T01:00:00+00:00"}, "2026-12-05") is False
+    # Future-year mentions like '2027 highlights' remain allowed
+    assert is_video_date_compatible({"title": "Australia Wide Racing Preview! 2027 highlights + Sandown Quaddie", "published_at": "2026-12-17T01:00:00+00:00"}, "2026-12-19") is True
+
+    vids = [
+        {"video_id": "dHaYLIpQ9hY", "channel": "Racenet", "title": "Throwback to the 2022 Northerly Stakes!", "published_at": "2026-12-03T01:00:00+00:00", "duration_seconds": 61},
+        {"video_id": "ogQ3cxBN3kc", "channel": "Punters", "title": "Rose's Pakenham Cup Day Preview", "published_at": "2026-12-10T01:00:00+00:00", "duration_seconds": 81, "age_restricted": True},
+    ]
+    assert match_videos_to_meeting(vids, "Ascot", target_date_str="2026-12-05", state="WA", tier="Metro") == []
+    assert match_videos_to_meeting(vids, "Pakenham", target_date_str="2026-12-12", state="VIC", tier="Country Feature") == []
+
+    # 403 PERMISSION_DENIED must abort on attempt 1 with 0 retries and 0 fallback calls
+    calls = []
+    class _FakeModels:
+        def generate_content(self, model, contents, config):
+            calls.append(model)
+            raise RuntimeError("403 PERMISSION_DENIED: Request had insufficient authentication scopes.")
+    class _FakeClient:
+        models = _FakeModels()
+    class _FakeTypes:
+        class GenerateContentConfig:
+            def __init__(self, **kwargs): pass
+
+    ga = GeminiBatchAnalyzer(api_key="test-key", min_spacing_seconds=0.0)
+    ga.min_spacing_seconds = 0.0
+    assert ga._call_gemini_with_retry(_FakeClient(), _FakeTypes(), "prompt") is None
+    assert len(calls) == 1
+
+
+
 def test_pre_race_intel_caches_ra_form_across_daily_runs():
     """Verify archive_pre_race_intel / load_archived_ra_form caches Form.aspx parses across morning-ingest runs."""
     from datetime import datetime, timezone
