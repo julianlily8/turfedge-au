@@ -1,0 +1,38 @@
+name: Research v1.2 Audit (Read-Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "Start date (YYYY-MM-DD)"
+        required: false
+        default: "2026-11-25"
+      end_date:
+        description: "End date (YYYY-MM-DD)"
+        required: false
+        default: "2026-12-20"
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pipeline/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r pipeline/requirements.txt
+
+      - name: Run strictly read-only v1.2 research audit (0 Firestore writes, 0 public artifacts)
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          PYTHONPATH=. python -m pipeline.src.jobs.research_v12_audit \
+            --start-date "${{ github.event.inputs.start_date || '2026-11-25' }}" \
+            --end-date "${{ github.event.inputs.end_date || '2026-12-20' }}"
