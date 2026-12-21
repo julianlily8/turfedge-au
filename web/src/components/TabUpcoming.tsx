@@ -61,6 +61,7 @@ export function TabUpcoming({
   const [selectedRaceId, setSelectedRaceId] = useState<string>('');
   const [expandedRunner, setExpandedRunner] = useState<number | null>(null);
   const [showDropzone, setShowDropzone] = useState(false);
+  const [showPassiveExotics, setShowPassiveExotics] = useState(false);
 
   // Reset filters/selection cleanly whenever the user switches dates so all historical meetings show
   useEffect(() => {
@@ -525,158 +526,206 @@ export function TabUpcoming({
               </div>
             )}
 
-            {/* Same Race Multi & Exotics Cards */}
-            <div className="grid gap-3 sm:grid-cols-2 lg:col-span-7">
-              {/* SRM Combos */}
-              <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-                <div className="mb-2.5 flex items-center justify-between">
-                  <h3 className="flex items-center gap-1.5 text-sm font-bold text-white">
-                    <Layers className="h-4 w-4 text-sky-400" /> Same Race Multi (0.75x–0.62x)
-                  </h3>
-                  <span className="text-[10px] text-slate-400">$10 Unit Stake</span>
-                </div>
-                <div className="space-y-2.5">
-                  {(activeRace.srm_combos || []).map((srm) => {
-                    const haircutLbl = `${(srm.haircut_factor ?? 0.75).toFixed(2)}x`;
-                    if (srm.skipped) {
-                      const badge =
-                        srm.skip_badge ||
-                        (srm.skip_reason?.includes('< 5')
-                          ? 'SKIP · MIN FIELD 5'
-                          : srm.skip_reason?.includes('6+ runners')
-                          ? 'SKIP · MIN FIELD 6'
-                          : 'SKIP · LOW ODDS');
-                      return (
-                        <div
-                          key={srm.leg_count}
-                          className="rounded-xl border border-slate-800/80 bg-slate-950/40 p-2.5 opacity-75"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="text-xs font-semibold text-slate-400">
-                              {srm.label} <span className="text-[10px] text-slate-500">({haircutLbl})</span>
-                            </span>
-                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300 ring-1 ring-amber-500/30">
-                              {badge}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-[11px] text-slate-500">
-                            {srm.skip_reason || `Skipped: Est. odds $${srm.estimated_odds.toFixed(2)} below minimum gate`}
-                          </p>
-                          <ul className="mt-1.5 space-y-0.5 text-[11px] text-slate-500">
-                            {srm.legs.map((leg, i) => (
-                              <li key={i} className="flex justify-between">
-                                <span>
-                                  #{leg.runner_number} {leg.name} — {leg.market}
+            {/* Same Race Multi & Exotics Cards (SRMs retired & Exotics passive shadow on v1.2) */}
+            {(() => {
+              const isV12Race =
+                activeRace.model_version === 'v1.2' ||
+                (Boolean(activeRace.date) && activeRace.date >= '2026-12-22');
+              const srmsRetired = isV12Race && (activeRace.srm_combos || []).length === 0;
+              return (
+                <div className="grid gap-3 sm:grid-cols-2 lg:col-span-7">
+                  {/* SRM Combos (or v1.2 Benter Engine Card) */}
+                  {srmsRetired ? (
+                    <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+                      <div className="mb-2 flex items-center justify-between">
+                        <h3 className="flex items-center gap-1.5 text-sm font-bold text-white">
+                          <Layers className="h-4 w-4 text-emerald-400" /> v1.2 Benter Engine
+                        </h3>
+                        <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[10px] font-bold uppercase text-emerald-300 ring-1 ring-emerald-500/30">
+                          SRMs Retired
+                        </span>
+                      </div>
+                      <p className="text-xs leading-relaxed text-slate-400">
+                        <strong className="text-slate-200">v1.2A Surgical</strong> uses Benter log-pool pricing
+                        (<span className="font-mono text-slate-200">a=1.03, b=0.24</span>) anchored to live no-vig odds,
+                        with <strong className="text-slate-200">$1.50–$15.00</strong> Win gates and parallel frozen{' '}
+                        <span className="font-mono text-slate-300">v1.0</span> shadow tracking.
+                      </p>
+                      <div className="mt-3 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2 text-[11px] text-slate-400">
+                        Same Race Multis (2L/3L/4L) are retired on v1.2 due to negative structural EV. Core 5 states:{' '}
+                        <span className="font-semibold text-slate-200">VIC · NSW · QLD · WA · SA</span>.
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+                      <div className="mb-2.5 flex items-center justify-between">
+                        <h3 className="flex items-center gap-1.5 text-sm font-bold text-white">
+                          <Layers className="h-4 w-4 text-sky-400" /> Same Race Multi (0.75x–0.62x)
+                        </h3>
+                        <span className="text-[10px] text-slate-400">$10 Unit Stake</span>
+                      </div>
+                      <div className="space-y-2.5">
+                        {(activeRace.srm_combos || []).map((srm) => {
+                          const haircutLbl = `${(srm.haircut_factor ?? 0.75).toFixed(2)}x`;
+                          if (srm.skipped) {
+                            const badge =
+                              srm.skip_badge ||
+                              (srm.skip_reason?.includes('< 5')
+                                ? 'SKIP · MIN FIELD 5'
+                                : srm.skip_reason?.includes('6+ runners')
+                                ? 'SKIP · MIN FIELD 6'
+                                : 'SKIP · LOW ODDS');
+                            return (
+                              <div
+                                key={srm.leg_count}
+                                className="rounded-xl border border-slate-800/80 bg-slate-950/40 p-2.5 opacity-75"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="text-xs font-semibold text-slate-400">
+                                    {srm.label} <span className="text-[10px] text-slate-500">({haircutLbl})</span>
+                                  </span>
+                                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300 ring-1 ring-amber-500/30">
+                                    {badge}
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-[11px] text-slate-500">
+                                  {srm.skip_reason || `Skipped: Est. odds $${srm.estimated_odds.toFixed(2)} below minimum gate`}
+                                </p>
+                                <ul className="mt-1.5 space-y-0.5 text-[11px] text-slate-500">
+                                  {srm.legs.map((leg, i) => (
+                                    <li key={i} className="flex justify-between">
+                                      <span>
+                                        #{leg.runner_number} {leg.name} — {leg.market}
+                                      </span>
+                                      <span className="tabular-nums">{(leg.prob * 100).toFixed(0)}%</span>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            );
+                          }
+                          return (
+                            <div key={srm.leg_count} className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
+                              <div className="flex items-center justify-between">
+                                <span className="text-xs font-bold text-sky-300">
+                                  {srm.label} <span className="text-[10px] font-normal text-slate-400">({haircutLbl})</span>
                                 </span>
-                                <span className="tabular-nums">{(leg.prob * 100).toFixed(0)}%</span>
-                              </li>
-                            ))}
-                          </ul>
-                        </div>
-                      );
-                    }
-                    return (
-                      <div key={srm.leg_count} className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
-                        <div className="flex items-center justify-between">
-                          <span className="text-xs font-bold text-sky-300">
-                            {srm.label} <span className="text-[10px] font-normal text-slate-400">({haircutLbl})</span>
-                          </span>
-                          <span className="text-xs font-bold text-emerald-300 tabular-nums">
-                            Est. ${srm.estimated_odds.toFixed(2)}{' '}
-                            <span className="text-[10px] font-normal text-slate-500">
-                              (raw ${srm.raw_harville_odds.toFixed(2)})
-                            </span>
-                          </span>
-                        </div>
-                        <ul className="mt-1.5 space-y-0.5 text-[11px] text-slate-300">
-                          {srm.legs.map((leg, i) => (
-                            <li key={i} className="flex justify-between">
-                              <span>
-                                #{leg.runner_number} {leg.name} — <strong>{leg.market}</strong>
-                              </span>
-                              <span className="tabular-nums text-slate-400">{(leg.prob * 100).toFixed(0)}%</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* Exotics & Quaddie */}
-              <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
-                <div className="mb-2.5 flex items-center justify-between">
-                  <h3 className="text-sm font-bold text-white">Exotics &amp; Quaddie ($10 Flexi)</h3>
-                </div>
-                <div className="space-y-2">
-                  {(['exacta', 'trifecta', 'first4'] as const).map((k) => {
-                    const ex = activeRace.exotics?.[k];
-                    if (!ex) return null;
-                    if (ex.skipped) {
-                      const exBadge =
-                        ex.skip_badge ||
-                        (ex.skip_reason?.includes('Anchor odds')
-                          ? 'SKIP · ODDS-ON ANCHOR'
-                          : ex.skip_reason?.includes('active runners')
-                          ? 'SKIP · MIN FIELD'
-                          : 'SKIP · LOW DIV');
-                      return (
-                        <div
-                          key={k}
-                          className="rounded-xl border border-slate-800/80 bg-slate-950/40 px-3 py-2 opacity-75"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="font-semibold text-slate-400">{ex.type}</span>
-                            <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300 ring-1 ring-amber-500/30">
-                              {exBadge}
-                            </span>
-                          </div>
-                          <p className="mt-1 text-[11px] text-slate-500">
-                            {ex.skip_reason || 'Skipped: Projected return below minimum threshold.'}
-                          </p>
-                        </div>
-                      );
-                    }
-                    return (
-                      <div key={k} className="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2">
-                        <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
-                          <div className="flex items-center gap-1.5">
-                            <span className="font-bold text-amber-300">{ex.type}</span>
-                            {ex.structure && ex.structure.includes('Banker') && (
-                              <span className="rounded bg-sky-500/15 px-1.5 py-0.2 text-[9px] font-bold uppercase text-sky-300">
-                                BANKER
-                              </span>
-                            )}
-                          </div>
-                          <span className="text-[11px] text-slate-400 tabular-nums">
-                            {ex.combinations} combos · {ex.flexi_pct.toFixed(1)}% flexi
-                            {ex.est_anchor_div ? ` · Est $1 div ~$${ex.est_anchor_div.toFixed(2)}` : ''}
-                          </span>
-                        </div>
-                        <div className="mt-0.5 font-mono text-xs font-semibold text-slate-100">{ex.display}</div>
-                      </div>
-                    );
-                  })}
-
-                  {activeMeeting?.quaddie_ticket && (
-                    <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 px-3 py-2.5">
-                      <div className="flex items-center justify-between text-xs">
-                        <span className="font-bold text-emerald-300">
-                          Meeting Quaddie (R{activeMeeting.quaddie_ticket.quaddie_races.join('-R')})
-                        </span>
-                        <span className="text-[11px] text-emerald-200/80 tabular-nums">
-                          {activeMeeting.quaddie_ticket.combinations} combos · {activeMeeting.quaddie_ticket.flexi_pct.toFixed(1)}%
-                        </span>
-                      </div>
-                      <div className="mt-1 font-mono text-xs font-bold text-white">
-                        {activeMeeting.quaddie_ticket.display}
+                                <span className="text-xs font-bold text-emerald-300 tabular-nums">
+                                  Est. ${srm.estimated_odds.toFixed(2)}{' '}
+                                  <span className="text-[10px] font-normal text-slate-500">
+                                    (raw ${srm.raw_harville_odds.toFixed(2)})
+                                  </span>
+                                </span>
+                              </div>
+                              <ul className="mt-1.5 space-y-0.5 text-[11px] text-slate-300">
+                                {srm.legs.map((leg, i) => (
+                                  <li key={i} className="flex justify-between">
+                                    <span>
+                                      #{leg.runner_number} {leg.name} — <strong>{leg.market}</strong>
+                                    </span>
+                                    <span className="tabular-nums text-slate-400">{(leg.prob * 100).toFixed(0)}%</span>
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          );
+                        })}
                       </div>
                     </div>
                   )}
+
+                  {/* Exotics & Quaddie (Passive Shadow collapsible on v1.2) */}
+                  <div className="rounded-2xl border border-slate-800 bg-slate-900/70 p-4">
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                      <h3 className="text-sm font-bold text-white">
+                        {isV12Race ? 'Passive Shadow Exotics & Quaddie' : 'Exotics & Quaddie ($10 Flexi)'}
+                      </h3>
+                      {isV12Race && (
+                        <button
+                          type="button"
+                          onClick={() => setShowPassiveExotics((v) => !v)}
+                          className="rounded-lg border border-slate-700 bg-slate-950 px-2 py-0.5 text-[10px] font-semibold text-slate-300 hover:border-slate-600 hover:text-white"
+                        >
+                          {showPassiveExotics ? 'Hide' : 'Show Shadow'}
+                        </button>
+                      )}
+                    </div>
+                    {isV12Race && !showPassiveExotics ? (
+                      <p className="text-xs text-slate-500">
+                        Exacta, Trifecta, First 4, and Quaddie are demoted to passive shadow tracking on v1.2 (still settled quietly in Firestore for future v1.3 study, hidden from active bet cards).
+                      </p>
+                    ) : (
+                      <div className="space-y-2">
+                        {(['exacta', 'trifecta', 'first4'] as const).map((k) => {
+                          const ex = activeRace.exotics?.[k];
+                          if (!ex) return null;
+                          if (ex.skipped) {
+                            const exBadge =
+                              ex.skip_badge ||
+                              (ex.skip_reason?.includes('Anchor odds')
+                                ? 'SKIP · ODDS-ON ANCHOR'
+                                : ex.skip_reason?.includes('active runners')
+                                ? 'SKIP · MIN FIELD'
+                                : 'SKIP · LOW DIV');
+                            return (
+                              <div
+                                key={k}
+                                className="rounded-xl border border-slate-800/80 bg-slate-950/40 px-3 py-2 opacity-75"
+                              >
+                                <div className="flex items-center justify-between gap-2 text-xs">
+                                  <span className="font-semibold text-slate-400">{ex.type}</span>
+                                  <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-amber-300 ring-1 ring-amber-500/30">
+                                    {exBadge}
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-[11px] text-slate-500">
+                                  {ex.skip_reason || 'Skipped: Projected return below minimum threshold.'}
+                                </p>
+                              </div>
+                            );
+                          }
+                          return (
+                            <div key={k} className="rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2">
+                              <div className="flex flex-wrap items-center justify-between gap-1 text-xs">
+                                <div className="flex items-center gap-1.5">
+                                  <span className="font-bold text-amber-300">{ex.type}</span>
+                                  {ex.structure && ex.structure.includes('Banker') && (
+                                    <span className="rounded bg-sky-500/15 px-1.5 py-0.2 text-[9px] font-bold uppercase text-sky-300">
+                                      BANKER
+                                    </span>
+                                  )}
+                                </div>
+                                <span className="text-[11px] text-slate-400 tabular-nums">
+                                  {ex.combinations} combos · {ex.flexi_pct.toFixed(1)}% flexi
+                                  {ex.est_anchor_div ? ` · Est $1 div ~$${ex.est_anchor_div.toFixed(2)}` : ''}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 font-mono text-xs font-semibold text-slate-100">{ex.display}</div>
+                            </div>
+                          );
+                        })}
+
+                        {activeMeeting?.quaddie_ticket && (
+                          <div className="rounded-xl border border-emerald-500/30 bg-emerald-950/20 px-3 py-2.5">
+                            <div className="flex items-center justify-between text-xs">
+                              <span className="font-bold text-emerald-300">
+                                Meeting Quaddie (R{activeMeeting.quaddie_ticket.quaddie_races.join('-R')})
+                              </span>
+                              <span className="text-[11px] text-emerald-200/80 tabular-nums">
+                                {activeMeeting.quaddie_ticket.combinations} combos · {activeMeeting.quaddie_ticket.flexi_pct.toFixed(1)}%
+                              </span>
+                            </div>
+                            <div className="mt-1 font-mono text-xs font-bold text-white">
+                              {activeMeeting.quaddie_ticket.display}
+                            </div>
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 </div>
-              </div>
-            </div>
+              );
+            })()}
           </div>
 
           {/* Ranked Top 10 & Full Field with Expandable 25-Point Audit */}

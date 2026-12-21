@@ -14,6 +14,7 @@ from pipeline.src.sources.weather import has_valid_weather_wind
 WEIGHTS_PATH = Path(__file__).resolve().parents[2] / "config" / "factor_weights.json"
 WEIGHTS_V1_PATH = Path(__file__).resolve().parents[2] / "config" / "factor_weights_v1.json"
 V1_1_START_DATE = "2026-12-06"
+V1_2_START_DATE = "2026-12-22"
 NEUTRAL_SCORE = 5.0
 NO_DATA_LABEL = "No data available"
 
@@ -71,14 +72,16 @@ def load_factor_weights_v1() -> Dict[str, Any]:
 
 def get_active_model_version() -> str:
     cfg = load_factor_weights()
-    return str(cfg.get("model_version") or "v1.1")
+    return str(cfg.get("model_version") or "v1.2")
 
 
 def resolve_model_version_for_date(date_str: Optional[str]) -> str:
-    """Return 'v1.1' for races on/after 2026-12-06 and 'v1.0' for historical uncalibrated dates."""
+    """Return 'v1.2' for >=2026-12-22, retired 'v1.1' for 2026-12-06..2026-12-21, and 'v1.0' for <2026-12-06."""
     d = (date_str or "").strip()[:10]
     if d and d < V1_1_START_DATE:
         return "v1.0"
+    if d and d < V1_2_START_DATE:
+        return "v1.1"
     return get_active_model_version()
 
 

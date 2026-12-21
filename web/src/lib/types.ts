@@ -84,6 +84,7 @@ export interface WinSelection {
   skipped?: boolean;
   skip_badge?: string | null;
   skip_reason?: string | null;
+  passive_shadow?: boolean;
 }
 
 export interface Top10Entry {
@@ -136,6 +137,7 @@ export interface ExoticTicket {
   skipped?: boolean;
   skip_badge?: string | null;
   skip_reason?: string | null;
+  passive_shadow?: boolean;
 }
 
 export interface WeatherInfo {

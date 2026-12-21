@@ -183,8 +183,8 @@ describe('computeProfitability', () => {
     const result = computeProfitability(
       [r1, r2],
       {},
-      [...CORE_PROFITABLE_CATEGORIES, 'first4'],
-      CORE_PROFITABLE_CATEGORIES
+      [...CORE_PROFITABLE_CATEGORIES, 'exacta', 'trifecta', 'first4'],
+      ['win_all', 'win_overlay', 'exacta', 'trifecta']
     );
 
     expect(result.dedupedOverlay).toBe(true);
@@ -223,15 +223,21 @@ describe('computeProfitability', () => {
     expect(result.overall.potPct).toBeCloseTo((31.67 / 43.33) * 100, 1);
   });
 
-  it('filters settlements cleanly to Core Only states (VIC, NSW, SA)', () => {
+  it('filters settlements cleanly to Core 5 states (VIC, NSW, QLD, WA, SA) and excludes TAS/ACT/NT', () => {
     const vic = makeRaceSettlement({ settlement_id: 's-vic', meeting_slug: 'sandown', meeting_name: 'Sandown' });
     const qld = makeRaceSettlement({ settlement_id: 's-qld', meeting_slug: 'doomben', meeting_name: 'Doomben' });
+    const wa = makeRaceSettlement({ settlement_id: 's-wa', meeting_slug: 'ascot', meeting_name: 'Ascot' });
+    const tas = makeRaceSettlement({ settlement_id: 's-tas', meeting_slug: 'hobart', meeting_name: 'Hobart' });
+    const nt = makeRaceSettlement({ settlement_id: 's-nt', meeting_slug: 'darwin', meeting_name: 'Darwin' });
     const lookup = new Map<string, string>([
       ['sandown', 'VIC'],
       ['doomben', 'QLD'],
+      ['ascot', 'WA'],
+      ['hobart', 'TAS'],
+      ['darwin', 'NT'],
     ]);
     const filtered = filterSettlements(
-      [vic, qld],
+      [vic, qld, wa, tas, nt],
       {
         states: CORE_PROFITABLE_STATES,
         trackCondition: 'All',
@@ -241,7 +247,9 @@ describe('computeProfitability', () => {
       },
       lookup
     );
-    expect(filtered.map((s) => s.settlement_id)).toEqual(['s-vic']);
+    expect(filtered.map((s) => s.settlement_id)).toEqual(['s-vic', 's-qld', 's-wa']);
+    expect(CORE_PROFITABLE_STATES).toEqual(['VIC', 'NSW', 'QLD', 'WA', 'SA']);
+    expect(CORE_PROFITABLE_CATEGORIES).toEqual(['win_all', 'win_overlay']);
   });
 });
 
@@ -295,6 +303,57 @@ describe('applyModelVersionView', () => {
     expect(projected.model_version).toBe('v1.0');
     expect(projected.win_all?.runner_number).toBe(7);
     expect(projected.win_all?.profit).toBe(-10);
+  });
+
+  it('separates v1.2 Benter, retired v1.1, v1.0 control (projecting both v1.1 & v1.2 shadow), and runs v1.2 H2H', () => {
+    const v10 = makeRaceSettlement({ settlement_id: 's10', date: '2026-12-01', model_version: 'v1.0' });
+    const v11 = makeRaceSettlement({
+      settlement_id: 's11',
+      date: '2026-12-12',
+      model_version: 'v1.1',
+      shadow_v1_0: {
+        model_version: 'v1.0',
+        top_runner_number: 1,
+        rank_changed: false,
+        fluc_direction: 'Steady',
+        win_all: makeWinBet({ won: true, profit: 25 }),
+        win_overlay: null,
+        srm: [],
+        exacta: null,
+        trifecta: null,
+        first4: null,
+      },
+    });
+    const v12 = makeRaceSettlement({
+      settlement_id: 's12',
+      date: '2026-12-22',
+      model_version: 'v1.2',
+      win_all: makeWinBet({ runner_number: 2, won: true, settled_odds: 4.0, return: 40, profit: 30 }),
+      shadow_v1_0: {
+        model_version: 'v1.0',
+        top_runner_number: 5,
+        top_runner_name: 'Legacy Longshot',
+        rank_changed: true,
+        fluc_direction: 'Drifter',
+        win_all: makeWinBet({ runner_number: 5, won: false, settled_odds: 18.0, return: 0, profit: -10 }),
+        win_overlay: null,
+        srm: [],
+        exacta: null,
+        trifecta: null,
+        first4: null,
+      },
+    });
+
+    expect(applyModelVersionView([v10, v11, v12], 'v1.2').map((s) => s.settlement_id)).toEqual(['s12']);
+    expect(applyModelVersionView([v10, v11, v12], 'v1.1').map((s) => s.settlement_id)).toEqual(['s11']);
+    expect(applyModelVersionView([v10, v11, v12], 'v1.0')).toHaveLength(3);
+
+    const h2h = computeHeadToHeadComparison([v10, v11, v12], {}, 'v1.2');
+    expect(h2h.activeVersion).toBe('v1.2');
+    expect(h2h.racesCount).toBe(1);
+    expect(h2h.rankChangedCount).toBe(1);
+    expect(h2h.v11WinNet).toBe(30);
+    expect(h2h.v10WinNet).toBe(-10);
   });
 });
 

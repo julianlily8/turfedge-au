@@ -22,6 +22,11 @@ MIN_SRM_FIELD_SIZE = 5
 MIN_SRM_TOP4_FIELD_SIZE = 6
 MIN_SRM_ODDS = SRM_MIN_ODDS_BY_LEGS[2]
 MIN_WIN_ODDS = 1.50
+MAX_WIN_ODDS_V1_2 = 15.00
+DEFAULT_BENTER_A = 1.03
+DEFAULT_BENTER_B = 0.24
+DEFAULT_BENTER_COMPOSITE_CENTER = 50.0
+DEFAULT_BENTER_COMPOSITE_SCALE = 10.0
 MIN_EXOTIC_ANCHOR_ODDS = 1.40
 UNIT_STAKE = 10.0
 SHORT_FAV_ODDS_THRESHOLD = 2.30
@@ -79,6 +84,44 @@ def _softmax_probabilities(scores: List[float], temperature: float = 0.95) -> Li
     std_s = math.sqrt(sum((s - mean_s) ** 2 for s in scores) / max(len(scores), 1))
     scale = max(std_s, 4.0) * max(temperature, 0.25)
     exps = [math.exp((s - mean_s) / scale) for s in scores]
+    total = sum(exps) or 1.0
+    return [e / total for e in exps]
+
+
+def compute_benter_log_pool_probs(
+    runners: List[Dict[str, Any]],
+    *,
+    benter_a: float = DEFAULT_BENTER_A,
+    benter_b: float = DEFAULT_BENTER_B,
+    composite_center: float = DEFAULT_BENTER_COMPOSITE_CENTER,
+    composite_scale: float = DEFAULT_BENTER_COMPOSITE_SCALE,
+) -> Optional[List[float]]:
+    """
+    Compute Benter conditional-logit log-pool win probabilities strictly from pre-jump
+    no-vig `live_win` implied probabilities and scaled composite score:
+        eta_i = a * ln(max(p_mkt_i, 1e-12)) + b * ((composite_i - 50.0) / 10.0)
+        p_i   = softmax(eta)_i
+    Returns None if insufficient valid `live_win` prices exist in the field.
+    """
+    if not runners:
+        return []
+    raw_mkt = [1.0 / float(r["live_win"]) if float(r.get("live_win") or 0) > 1.0 else 0.0 for r in runners]
+    mkt_sum = sum(raw_mkt)
+    if mkt_sum <= 0.5:
+        return None
+    pos_mkt = [p / mkt_sum for p in raw_mkt if p > 0.0]
+    fallback_p = max(1e-6, min(pos_mkt) * 0.5) if pos_mkt else 1e-4
+    scale = composite_scale if abs(composite_scale) > 1e-9 else 10.0
+
+    etas: List[float] = []
+    for r, rm in zip(runners, raw_mkt):
+        p_mkt = (rm / mkt_sum) if rm > 0.0 else fallback_p
+        comp = float(r.get("composite_score") or composite_center)
+        eta = benter_a * math.log(max(p_mkt, 1e-12)) + benter_b * ((comp - composite_center) / scale)
+        etas.append(eta)
+
+    max_eta = max(etas)
+    exps = [math.exp(max(-500.0, min(500.0, e - max_eta))) for e in etas]
     total = sum(exps) or 1.0
     return [e / total for e in exps]
 
@@ -157,7 +200,12 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
     """
     weights_cfg = weights_cfg or load_factor_weights()
     temp = float(weights_cfg.get("softmax_temperature", 0.95))
-    haircut = float(weights_cfg.get("srm_correlation_haircut", SRM_CORRELATION_HAIRCUT))
+    pricing_mode = str(weights_cfg.get("pricing_mode") or "legacy_72_28").strip().lower()
+    min_win_odds = float(weights_cfg.get("min_win_odds", MIN_WIN_ODDS))
+    max_win_odds_raw = weights_cfg.get("max_win_odds")
+    max_win_odds = float(max_win_odds_raw) if max_win_odds_raw is not None else None
+    retire_srms = bool(weights_cfg.get("retire_srms", False))
+    passive_exotics = bool(weights_cfg.get("passive_exotics", False))
 
     runners = race.get("scored_runners") or []
     if not runners:
@@ -168,8 +216,6 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
             "exotics": {"exacta": None, "trifecta": None, "first4": None},
         }
 
-    # Blend 70% 23-point model softmax with 30% normalized market implied probability (when odds exist)
-    # so rated prices stay calibrated to Australian market liquidity while still exposing genuine overlays.
     composites = [float(r["composite_score"]) for r in runners]
     field_median_composite = statistics.median(composites)
     tier2_comp_threshold = max(OUTSIDER_MIN_COMPOSITE_FLOOR, field_median_composite + OUTSIDER_FIELD_MEDIAN_OFFSET)
@@ -178,7 +224,17 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
     raw_mkt = [1.0 / float(r["live_win"]) if float(r.get("live_win") or 0) > 1.0 else 0.0 for r in runners]
     mkt_sum = sum(raw_mkt)
 
-    if mkt_sum > 0.5:
+    use_benter = pricing_mode == "benter_log_pool" and mkt_sum > 0.5
+    if use_benter:
+        benter_probs = compute_benter_log_pool_probs(
+            runners,
+            benter_a=float(weights_cfg.get("benter_a", DEFAULT_BENTER_A)),
+            benter_b=float(weights_cfg.get("benter_b", DEFAULT_BENTER_B)),
+            composite_center=float(weights_cfg.get("benter_composite_center", DEFAULT_BENTER_COMPOSITE_CENTER)),
+            composite_scale=float(weights_cfg.get("benter_composite_scale", DEFAULT_BENTER_COMPOSITE_SCALE)),
+        )
+        win_probs = benter_probs if benter_probs is not None else [p / (sum(model_probs) or 1.0) for p in model_probs]
+    elif mkt_sum > 0.5:
         mkt_probs = [p / mkt_sum for p in raw_mkt]
         blended = [0.72 * mp + 0.28 * kp for mp, kp in zip(model_probs, mkt_probs)]
 
@@ -230,17 +286,19 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
 
     harville = _harville_top_k_probs(win_probs)
 
-    for idx, (r, h) in enumerate(zip(runners, harville)):
-        rated_price = round(min(151.0, max(1.05, 1.0 / max(h["win"], 1e-4))), 2)
-        lv_check = float(r.get("live_win") or 0.0)
-        fluc_check = float((r.get("market_fluc") or {}).get("fluc_pct") or 0.0)
-        comp_check = float(r.get("composite_score") or 0.0)
-        if (
-            lv_check >= OUTSIDER_ODDS_THRESHOLD
-            and fluc_check >= OUTSIDER_TIER2_MIN_FLUC_PCT
-            and comp_check >= tier2_comp_threshold
-        ):
-            rated_price = max(OUTSIDER_TIER2_MIN_RATED_PRICE, rated_price)
+    for idx, (r, h, pi_raw) in enumerate(zip(runners, harville, win_probs)):
+        p_for_price = pi_raw if use_benter else h["win"]
+        rated_price = round(min(151.0, max(1.05, 1.0 / max(p_for_price, 1e-4))), 2)
+        if not use_benter:
+            lv_check = float(r.get("live_win") or 0.0)
+            fluc_check = float((r.get("market_fluc") or {}).get("fluc_pct") or 0.0)
+            comp_check = float(r.get("composite_score") or 0.0)
+            if (
+                lv_check >= OUTSIDER_ODDS_THRESHOLD
+                and fluc_check >= OUTSIDER_TIER2_MIN_FLUC_PCT
+                and comp_check >= tier2_comp_threshold
+            ):
+                rated_price = max(OUTSIDER_TIER2_MIN_RATED_PRICE, rated_price)
         live_win = round(float(r.get("live_win") or 0.0), 2)
         opening_win = round(float(r.get("opening_win") or 0.0), 2)
         # Strict Value Overlay condition: triggered ONLY when Live Price > Model Rated Price
@@ -262,7 +320,19 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
 
     top1 = runners[0]
     top1_live = float(top1.get("live_win") or 0.0)
-    win_skipped = bool(1.0 < top1_live < MIN_WIN_ODDS)
+    win_skipped = False
+    win_skip_badge: Optional[str] = None
+    win_skip_reason: Optional[str] = None
+    if 1.0 < top1_live < min_win_odds:
+        win_skipped = True
+        win_skip_badge = f"SKIP · ODDS-ON < ${min_win_odds:.2f}"
+        win_skip_reason = f"Skipped: Live odds ${top1_live:.2f} < ${min_win_odds:.2f} min (heavy odds-on)"
+    elif max_win_odds is not None and top1_live > max_win_odds:
+        win_skipped = True
+        cap_lbl = f"${int(max_win_odds)}" if max_win_odds == int(max_win_odds) else f"${max_win_odds:.2f}"
+        win_skip_badge = f"SKIP · MAX ODDS > {cap_lbl}"
+        win_skip_reason = f"Skipped: Live odds ${top1_live:.2f} > ${max_win_odds:.2f} max cap (longshot excluded)"
+
     win_selection = {
         "runner_number": top1["runner_number"],
         "name": top1["name"],
@@ -282,12 +352,8 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
         "ai_note": top1.get("ai_note") or "",
         "unit_stake": 0.0 if win_skipped else UNIT_STAKE,
         "skipped": win_skipped,
-        "skip_badge": "SKIP · ODDS-ON < $1.50" if win_skipped else None,
-        "skip_reason": (
-            f"Skipped: Live odds ${top1_live:.2f} < ${MIN_WIN_ODDS:.2f} min (heavy odds-on)"
-            if win_skipped
-            else None
-        ),
+        "skip_badge": win_skip_badge,
+        "skip_reason": win_skip_reason,
     }
 
     top_10 = [
@@ -308,11 +374,15 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
         for r in runners[:10]
     ]
 
-    # Suggested Same Race Multi combinations (2-leg 0.75x, 3-leg 0.68x, 4-leg 0.62x)
-    srm_combos = _build_srm_combos(runners, weights_cfg=weights_cfg)
+    # Suggested Same Race Multi combinations (retired on v1.2; preserved on legacy v1.0/v1.1)
+    srm_combos = [] if retire_srms else _build_srm_combos(runners, weights_cfg=weights_cfg)
 
-    # Suggested Exacta, Trifecta, First 4 combinations sized to $10 unit flexi stake
+    # Suggested Exacta, Trifecta, First 4 combinations sized to $10 unit flexi stake (passive shadow on v1.2)
     exotics = _build_exotics(runners)
+    if passive_exotics and isinstance(exotics, dict):
+        for ek in ("exacta", "trifecta", "first4"):
+            if isinstance(exotics.get(ek), dict):
+                exotics[ek]["passive_shadow"] = True
 
     return {
         "win_selection": win_selection,

@@ -34,7 +34,10 @@ import {
   CORE_PROFITABLE_STATES,
   CORE_UNIQUE_ROLLUP_CATEGORIES,
   MIN_SAMPLE_WINS_FOR_TUNING,
+  PASSIVE_SHADOW_CATEGORIES,
+  RETIRED_SRM_CATEGORIES,
   V1_1_START_DATE,
+  V1_2_START_DATE,
   applyModelVersionView,
   applyRollingWindow,
   buildStateLookup,
@@ -78,18 +81,21 @@ const LEDGER_BET_FILTERS: { key: string; label: string }[] = [
 ];
 
 const MODEL_VERSION_OPTIONS: { key: ModelVersionView; label: string; subLabel: string }[] = [
-  { key: 'v1.1', label: 'v1.1 Boosted', subLabel: '2026-12-06+ (+20% #23 YouTube · defaults Core Only ON)' },
-  { key: 'v1.0', label: 'v1.0 Uncalibrated', subLabel: '2026-11-25→12-05 + v1.0 shadow' },
-  { key: 'all', label: 'All-Time (v1.0 + v1.1)', subLabel: 'Full combined ledger' },
+  { key: 'v1.2', label: 'v1.2 Benter', subLabel: '2026-12-22+ (v1.2A Surgical · Benter log-pool · $15 cap · Core 5 ON)' },
+  { key: 'v1.0', label: 'v1.0 Uncalibrated', subLabel: '2026-11-25→present (legacy 72/28 control + shadow)' },
+  { key: 'v1.1', label: 'v1.1 Retired', subLabel: '2026-12-06→12-21 (archived +20% #23 test)' },
+  { key: 'all', label: 'All-Time', subLabel: 'Full combined ledger (v1.0 + v1.1 + v1.2)' },
 ];
 
 const BREAKDOWN_SECTIONS: { title: string; coreTitle?: string; keys: string[] }[] = [
   { title: 'Straight Win & Overlays', keys: ['win_all', 'win_overlay'] },
   { title: 'Same Race Multis', keys: ['srm_2leg', 'srm_3leg', 'srm_4leg'] },
-  { title: 'Exotics & Quaddies', coreTitle: 'Core Exotics', keys: ['exacta', 'trifecta', 'first4', 'quaddie'] },
+  { title: 'Exotics & Quaddies', coreTitle: 'Passive Shadow Exotics & Quaddies', keys: ['exacta', 'trifecta', 'first4', 'quaddie'] },
 ];
 
 const CORE_BET_KEY_SET = new Set<string>(CORE_PROFITABLE_CATEGORIES);
+const RETIRED_SRM_KEY_SET = new Set<string>(RETIRED_SRM_CATEGORIES);
+const V12_WITH_PASSIVE_CATEGORIES = [...CORE_PROFITABLE_CATEGORIES, ...PASSIVE_SHADOW_CATEGORIES];
 
 type StateBetView = 'straight' | 'srm' | 'exotics';
 
@@ -186,6 +192,7 @@ export function TabProfitability({
 }: Props) {
   const [modelView, setModelView] = useState<ModelVersionView>('all');
   const [coreOnly, setCoreOnly] = useState<boolean>(false);
+  const [showPassiveExotics, setShowPassiveExotics] = useState<boolean>(false);
   const [filters, setFilters] = useState<ProfitabilityFilters>({
     states: [],
     trackCondition: 'All',
@@ -205,9 +212,10 @@ export function TabProfitability({
   const applyCoreOnlyScope = (enable: boolean) => {
     setCoreOnly(enable);
     if (enable) {
+      setShowPassiveExotics(false);
       setFilters((prev) => ({ ...prev, states: [...CORE_PROFITABLE_STATES] }));
-      // Default combined KPI rollup to the 3 unique core vehicles (Win All + Exacta + Trifecta)
-      // so Win (Overlays) is never double-counted while remaining visible in its KPI card & table row.
+      // Default combined KPI rollup to Win (All) so Win (Overlays) is never double-counted
+      // while remaining visible in its own KPI card & breakdown row.
       setSelectedCombinedKeys([...CORE_UNIQUE_ROLLUP_CATEGORIES]);
       setLedgerBetFilter((prev) => (prev === 'all' || CORE_BET_KEY_SET.has(prev) ? prev : 'all'));
       setStateBetView('straight');
@@ -219,10 +227,11 @@ export function TabProfitability({
 
   const handleSelectModelView = (nextView: ModelVersionView) => {
     setModelView(nextView);
-    if (nextView === 'v1.1') {
+    if (nextView === 'v1.2') {
       applyCoreOnlyScope(true);
     } else {
       applyCoreOnlyScope(false);
+      setShowPassiveExotics(false);
     }
   };
 
@@ -241,17 +250,22 @@ export function TabProfitability({
   const versionCounts = useMemo(() => {
     let v10 = 0;
     let v11 = 0;
+    let v12 = 0;
     let v10Shadow = 0;
     settlements.forEach((s) => {
       if (s.kind !== 'race') return;
-      if (getSettlementModelVersion(s) === 'v1.1') {
+      const ver = getSettlementModelVersion(s);
+      if (ver === 'v1.2') {
+        v12 += 1;
+        if (s.shadow_v1_0) v10Shadow += 1;
+      } else if (ver === 'v1.1') {
         v11 += 1;
         if (s.shadow_v1_0) v10Shadow += 1;
       } else {
         v10 += 1;
       }
     });
-    return { v10, v11, v10Shadow };
+    return { v10, v11, v12, v10Shadow };
   }, [settlements]);
 
   const versionScoped = useMemo(
@@ -292,14 +306,26 @@ export function TabProfitability({
 
   const filteredBase = useMemo(() => {
     const base = filterSettlements(versionScoped, effectiveFilters, stateLookup);
-    return coreOnly ? base.filter((s) => s.kind === 'race') : base;
-  }, [versionScoped, effectiveFilters, stateLookup, coreOnly]);
+    return coreOnly && !showPassiveExotics ? base.filter((s) => s.kind === 'race') : base;
+  }, [versionScoped, effectiveFilters, stateLookup, coreOnly, showPassiveExotics]);
 
   const filtered = useMemo(
     () => applyRollingWindow(filteredBase, rollingWindow),
     [filteredBase, rollingWindow]
   );
-  const allowedCategoryKeys = coreOnly ? CORE_PROFITABLE_CATEGORIES : undefined;
+  const allowedCategoryKeys = useMemo(() => {
+    if (coreOnly) {
+      return showPassiveExotics ? V12_WITH_PASSIVE_CATEGORIES : CORE_PROFITABLE_CATEGORIES;
+    }
+    if (modelView === 'v1.2') {
+      return V12_WITH_PASSIVE_CATEGORIES;
+    }
+    return undefined;
+  }, [coreOnly, showPassiveExotics, modelView]);
+  const allowedCategorySet = useMemo(
+    () => (allowedCategoryKeys ? new Set<string>(allowedCategoryKeys) : null),
+    [allowedCategoryKeys]
+  );
   const stats = useMemo(
     () => computeProfitability(filtered, overrides, selectedCombinedKeys, allowedCategoryKeys, auditRaces),
     [filtered, overrides, selectedCombinedKeys, allowedCategoryKeys, auditRaces]
@@ -316,9 +342,11 @@ export function TabProfitability({
     const base = filterSettlements(settlements, effectiveFilters, stateLookup);
     return applyRollingWindow(base, rollingWindow);
   }, [settlements, effectiveFilters, stateLookup, rollingWindow]);
+  const h2hTarget: 'v1.1' | 'v1.2' | undefined =
+    modelView === 'v1.2' ? 'v1.2' : modelView === 'v1.1' ? 'v1.1' : undefined;
   const headToHead = useMemo(
-    () => computeHeadToHeadComparison(headToHeadScoped, overrides),
-    [headToHeadScoped, overrides]
+    () => computeHeadToHeadComparison(headToHeadScoped, overrides, h2hTarget),
+    [headToHeadScoped, overrides, h2hTarget]
   );
   const avgStakePerRace =
     stats.settledRaceCount > 0 ? stats.overall.totalStaked / stats.settledRaceCount : 0;
@@ -326,24 +354,28 @@ export function TabProfitability({
   const visibleStateOptions: readonly string[] = coreOnly ? CORE_PROFITABLE_STATES : ALL_AU_STATES;
   const visibleCategoryOptions = useMemo(
     () =>
-      coreOnly
-        ? COMBINED_CATEGORY_OPTIONS.filter((opt) => CORE_BET_KEY_SET.has(opt.key))
+      allowedCategorySet
+        ? COMBINED_CATEGORY_OPTIONS.filter((opt) => allowedCategorySet.has(opt.key))
         : COMBINED_CATEGORY_OPTIONS,
-    [coreOnly]
+    [allowedCategorySet]
   );
   const visibleLedgerFilters = useMemo(
     () =>
-      coreOnly
-        ? LEDGER_BET_FILTERS.filter((bf) => bf.key === 'all' || CORE_BET_KEY_SET.has(bf.key))
+      allowedCategorySet
+        ? LEDGER_BET_FILTERS.filter((bf) => bf.key === 'all' || allowedCategorySet.has(bf.key))
         : LEDGER_BET_FILTERS,
-    [coreOnly]
+    [allowedCategorySet]
   );
 
   const ledgerRows = useMemo(() => {
     return filtered
       .map((s) => {
         const rawBets = getLedgerBetDetails(s, overrides);
-        const allBets = coreOnly ? rawBets.filter((b) => CORE_BET_KEY_SET.has(b.betKey)) : rawBets;
+        const allBets = allowedCategorySet
+          ? rawBets.filter((b) => allowedCategorySet.has(b.betKey))
+          : modelView === 'v1.2'
+          ? rawBets.filter((b) => !RETIRED_SRM_KEY_SET.has(b.betKey))
+          : rawBets;
         const matchingBets =
           ledgerBetFilter === 'all' ? allBets : allBets.filter((b) => b.betKey === ledgerBetFilter);
         return { settlement: s, allBets, matchingBets };
@@ -353,7 +385,7 @@ export function TabProfitability({
         if (wonOnly) return matchingBets.some((b) => b.status === 'W');
         return true;
       });
-  }, [filtered, overrides, ledgerBetFilter, wonOnly, coreOnly]);
+  }, [filtered, overrides, ledgerBetFilter, wonOnly, allowedCategorySet, modelView]);
 
   const updateOverrideByKey = (oKey: string, val: string) => {
     const next = { ...overrides };
@@ -409,9 +441,11 @@ export function TabProfitability({
                 const active = modelView === opt.key;
                 const countBadge =
                   opt.key === 'all'
-                    ? versionCounts.v10 + versionCounts.v11
+                    ? versionCounts.v10 + versionCounts.v11 + versionCounts.v12
                     : opt.key === 'v1.0'
                     ? versionCounts.v10 + versionCounts.v10Shadow
+                    : opt.key === 'v1.2'
+                    ? versionCounts.v12
                     : versionCounts.v11;
                 return (
                   <button
@@ -439,40 +473,55 @@ export function TabProfitability({
             </div>
           </div>
 
-          <button
-            type="button"
-            role="switch"
-            aria-checked={coreOnly}
-            onClick={() => applyCoreOnlyScope(!coreOnly)}
-            title="Restrict dashboard to Core Profitable scope: VIC, NSW, SA and Win (All), Win (Overlays), Exacta, Trifecta (all 8 states and 9 bet types remain settled in Firestore)"
-            className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
-              coreOnly
-                ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200 shadow-sm shadow-emerald-500/15'
-                : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600 hover:text-white'
-            }`}
-          >
-            <Sparkles className={`h-3.5 w-3.5 ${coreOnly ? 'text-emerald-300' : 'text-slate-400'}`} />
-            <span>Core Only (VIC/NSW/SA · Win/Exacta/Trifecta)</span>
-            <span
-              className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 transition ${
-                coreOnly ? 'bg-emerald-400 justify-end' : 'bg-slate-700 justify-start'
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={coreOnly}
+              onClick={() => applyCoreOnlyScope(!coreOnly)}
+              title="Restrict dashboard to Core 5 scope: VIC, NSW, QLD, WA, SA and Win (All) + Win (Overlays) (TAS/ACT/NT and passive Exotics/Quaddie remain settled in Firestore)"
+              className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-bold transition ${
+                coreOnly
+                  ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-200 shadow-sm shadow-emerald-500/15'
+                  : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-600 hover:text-white'
               }`}
             >
-              <span className="h-3 w-3 rounded-full bg-slate-950 shadow" />
-            </span>
-          </button>
+              <Sparkles className={`h-3.5 w-3.5 ${coreOnly ? 'text-emerald-300' : 'text-slate-400'}`} />
+              <span>Core 5 (VIC/NSW/QLD/WA/SA · Win &amp; Overlays)</span>
+              <span
+                className={`inline-flex h-4 w-7 items-center rounded-full p-0.5 transition ${
+                  coreOnly ? 'bg-emerald-400 justify-end' : 'bg-slate-700 justify-start'
+                }`}
+              >
+                <span className="h-3 w-3 rounded-full bg-slate-950 shadow" />
+              </span>
+            </button>
+            {coreOnly && (
+              <button
+                type="button"
+                onClick={() => setShowPassiveExotics((v) => !v)}
+                className={`rounded-xl border px-2.5 py-1.5 text-[11px] font-semibold transition ${
+                  showPassiveExotics
+                    ? 'border-sky-400/60 bg-sky-500/15 text-sky-200'
+                    : 'border-slate-800 bg-slate-950 text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                }`}
+              >
+                {showPassiveExotics ? 'Hide Passive Exotics' : '+ Passive Exotics/Quaddie'}
+              </button>
+            )}
+          </div>
         </div>
 
         <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2.5 text-[11px] text-slate-400">
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded bg-slate-950 px-2 py-0.5 text-slate-300 ring-1 ring-slate-800">
-              v1.1 Active from <strong className="text-emerald-300">{V1_1_START_DATE}</strong> (+20% rel. #23 YouTube Transcripts · 24 Keep re-normalized)
+              v1.2 Active from <strong className="text-emerald-300">{V1_2_START_DATE}</strong> (v1.2A Surgical · Benter log-pool a=1.03, b=0.24 · $1.50–$15.00 · SRMs retired · v1.1 retired {V1_1_START_DATE}→12-21)
             </span>
             {headToHead.racesCount > 0 ? (
               <span className="rounded bg-emerald-500/10 px-2 py-0.5 text-emerald-200 ring-1 ring-emerald-500/30 tabular-nums">
-                Head-to-Head{coreOnly ? ' · Core' : ''} ({headToHead.racesCount} races · {headToHead.rankChangedCount} #1 rank change{headToHead.rankChangedCount === 1 ? '' : 's'}): Win POT%{' '}
+                Head-to-Head{coreOnly ? ' · Core 5' : ''} ({headToHead.racesCount} races · {headToHead.rankChangedCount} #1 rank change{headToHead.rankChangedCount === 1 ? '' : 's'}): Win POT%{' '}
                 <strong>
-                  v1.1 {headToHead.v11WinPotPct >= 0 ? '+' : ''}
+                  {headToHead.activeVersion} {headToHead.v11WinPotPct >= 0 ? '+' : ''}
                   {headToHead.v11WinPotPct.toFixed(1)}%
                 </strong>{' '}
                 vs{' '}
@@ -483,13 +532,13 @@ export function TabProfitability({
               </span>
             ) : (
               <span className="text-slate-500">
-                Parallel v1.0 shadow tracking runs automatically at $0 API cost on every race from {V1_1_START_DATE} onward.
+                Parallel frozen v1.0 (legacy 72/28) shadow tracking runs automatically at $0 API cost on every race from {V1_2_START_DATE} onward.
               </span>
             )}
           </div>
           {coreOnly && (
             <span className="font-semibold text-emerald-300">
-              Core Scope Active · Non-core states &amp; SRMs/First 4/Quaddie hidden (still tracked in Firestore)
+              Core 5 Scope Active · TAS/ACT/NT &amp; retired SRMs hidden{showPassiveExotics ? ' · Passive Exotics shown' : ' · Passive Exotics/Quaddie hidden'}
             </span>
           )}
         </div>
@@ -880,7 +929,7 @@ export function TabProfitability({
 
         {topFlucBenchmark.bets === 0 ? (
           <div className="mt-2.5 text-xs text-slate-500">
-            No settled Win (Value Overlay) bets in the current {modelView === 'v1.1' ? 'v1.1 Boosted' : 'filtered'} view yet.
+            No settled Win (Value Overlay) bets in the current {modelView === 'v1.2' ? 'v1.2 Benter' : modelView === 'v1.1' ? 'v1.1 Retired' : 'filtered'} view yet.
           </div>
         ) : (
           <div className="mt-3 grid gap-2.5 sm:grid-cols-3 tabular-nums">
@@ -1542,8 +1591,10 @@ export function TabProfitability({
                             </span>
                             <span
                               className={`rounded px-1 py-0.2 text-[9px] font-bold uppercase ${
-                                getSettlementModelVersion(s) === 'v1.1'
-                                  ? 'bg-emerald-500/15 text-emerald-300 ring-1 ring-emerald-500/30'
+                                getSettlementModelVersion(s) === 'v1.2'
+                                  ? 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-500/40'
+                                  : getSettlementModelVersion(s) === 'v1.1'
+                                  ? 'bg-sky-500/15 text-sky-300 ring-1 ring-sky-500/30'
                                   : 'bg-slate-800 text-slate-400'
                               }`}
                             >

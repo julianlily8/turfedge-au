@@ -2,6 +2,11 @@
   "model_version": "v1.0",
   "version": "3.0.0",
   "description": "Archived v1.0 uncalibrated weights for the 25-Point Australian Horse Racing Selection Engine (2026-11-25 to 2026-12-05). Weights sum to 100.0.",
+  "pricing_mode": "legacy_72_28",
+  "min_win_odds": 1.5,
+  "max_win_odds": null,
+  "retire_srms": false,
+  "passive_exotics": false,
   "srm_correlation_haircut": 0.75,
   "srm_haircuts": {
     "2": 0.75,

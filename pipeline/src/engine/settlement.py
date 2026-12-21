@@ -5,6 +5,7 @@ import math
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pipeline.src.engine.pricing import (
+    MAX_WIN_ODDS_V1_2,
     MIN_SRM_FIELD_SIZE,
     MIN_SRM_TOP4_FIELD_SIZE,
     MIN_WIN_ODDS,
@@ -619,16 +620,25 @@ def settle_race(
             top_runner_won = finish_pos == 1
 
         live_price_pre = float(win_sel.get("live_price") or 0.0)
+        exceeds_v12_max = bool(model_version == "v1.2" and live_price_pre > MAX_WIN_ODDS_V1_2)
         win_is_skipped = bool(
             win_sel.get("skipped")
             or float(win_sel.get("unit_stake", UNIT_STAKE)) <= 0.0
             or (1.0 < live_price_pre < MIN_WIN_ODDS)
+            or exceeds_v12_max
         )
 
         if win_is_skipped:
-            win_skipped_reason = win_sel.get("skip_reason") or (
-                f"Skipped: Live odds ${live_price_pre:.2f} < ${MIN_WIN_ODDS:.2f} min (heavy odds-on)"
-            )
+            if win_sel.get("skip_reason"):
+                win_skipped_reason = win_sel.get("skip_reason")
+            elif exceeds_v12_max:
+                win_skipped_reason = (
+                    f"Skipped: Live odds ${live_price_pre:.2f} > ${MAX_WIN_ODDS_V1_2:.2f} max cap (longshot excluded)"
+                )
+            else:
+                win_skipped_reason = (
+                    f"Skipped: Live odds ${live_price_pre:.2f} < ${MIN_WIN_ODDS:.2f} min (heavy odds-on)"
+                )
         else:
             tote_div = float(best_tote_win.get(str(rn)) or 0.0)
             sp_div = tote_div if tote_div > 1.0 else float(win_sel.get("live_price") or win_sel.get("opening_price") or 0.0)
@@ -834,11 +844,17 @@ def settle_race(
         "bsp_reconciled": bool(win_bet and win_bet.get("betfair_bsp") is not None),
     }
 
-    # Shadow v1.0 parallel tracking for every v1.1 race ($0 extra API cost using immutable pre-jump locked audit)
+    # Shadow v1.0 parallel tracking for every v1.1 / v1.2 race ($0 extra API cost using immutable pre-jump locked audit)
     if compute_shadow_v1 and model_version != "v1.0":
         scored_list = _extract_locked_scored_runners(race.get("scored_runners") or [])
         if scored_list and any(isinstance(r, dict) and r.get("audit_23pt") for r in scored_list):
-            v1_cfg = load_factor_weights_v1()
+            v1_cfg = {
+                **load_factor_weights_v1(),
+                "pricing_mode": "legacy_72_28",
+                "max_win_odds": None,
+                "retire_srms": False,
+                "passive_exotics": False,
+            }
             shadow_runners = rescore_runners_with_weights(scored_list, v1_cfg)
             shadow_race = {
                 **race,
@@ -918,15 +934,21 @@ def settle_meeting_quaddie(
         "quaddie": quaddie_settled,
     }
 
-    # Shadow v1.0 parallel Quaddie settlement for v1.1 meetings (2026-12-06+) at $0 extra API cost
+    # Shadow v1.0 parallel Quaddie settlement for v1.1 / v1.2 meetings (2026-12-06+) at $0 extra API cost
     if model_version != "v1.0":
-        v1_cfg = load_factor_weights_v1()
+        v1_cfg = {
+            **load_factor_weights_v1(),
+            "pricing_mode": "legacy_72_28",
+            "max_win_odds": None,
+            "retire_srms": False,
+            "passive_exotics": False,
+        }
         shadow_races: List[Dict[str, Any]] = []
         for r in meeting_races:
             scored_list = _extract_locked_scored_runners(r.get("scored_runners") or [])
             if scored_list and any(isinstance(x, dict) and x.get("audit_23pt") for x in scored_list):
                 s_runners = rescore_runners_with_weights(scored_list, v1_cfg)
-                s_race = {**r, "scored_runners": s_runners}
+                s_race = {**r, "model_version": "v1.0", "scored_runners": s_runners}
                 s_pricing = price_and_generate_bets(s_race, weights_cfg=v1_cfg)
                 s_race.update(s_pricing)
                 shadow_races.append(s_race)

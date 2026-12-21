@@ -4,37 +4,42 @@ export const SRM_CORRELATION_HAIRCUT = 0.75;
 export const SRM_HAIRCUT_BY_LEGS: Record<number, number> = { 2: 0.75, 3: 0.68, 4: 0.62 };
 export const SRM_MIN_ODDS_BY_LEGS: Record<number, number> = { 2: 2.2, 3: 3.2, 4: 5.5 };
 export const MIN_WIN_ODDS = 1.5;
+export const MAX_WIN_ODDS = 15.0;
+export const BENTER_A = 1.03;
+export const BENTER_B = 0.24;
+export const BENTER_COMPOSITE_CENTER = 50.0;
+export const BENTER_COMPOSITE_SCALE = 10.0;
 export const MIN_EXOTIC_ANCHOR_ODDS = 1.4;
 export const MIN_EXOTIC_OFFICIAL_DIV: Record<string, number> = { Exacta: 10.0, Trifecta: 35.0, 'First 4': 80.0 };
 export const NEUTRAL_SCORE = 5.0;
 export const NO_DATA_LABEL = 'No data available';
 
 export const FACTOR_DEFINITIONS: { key: string; label: string; weight: number; category: string }[] = [
-  { key: 'weather_ground', label: 'Weather & Ground Forecast', weight: 4.478, category: 'Track & Conditions' },
-  { key: 'rail_placement', label: 'Rail Placement', weight: 3.483, category: 'Track & Conditions' },
-  { key: 'wind_impact', label: 'Wind Speed & Direction Impact', weight: 2.985, category: 'Track & Conditions' },
-  { key: 'current_meeting_bias', label: 'Current Meeting Track Bias', weight: 4.975, category: 'Track & Conditions' },
-  { key: 'historical_track_bias', label: 'Historical Race & Track Bias', weight: 3.483, category: 'Track & Conditions' },
-  { key: 'barrier_geometry', label: 'Barrier Draw & Track Geometry', weight: 3.98, category: 'Track & Conditions' },
-  { key: 'adjusted_sectionals', label: 'Adjusted Sectionals', weight: 7.463, category: 'Performance & Speed' },
-  { key: 'recent_trials', label: 'Recent Trials & Jumpouts', weight: 3.98, category: 'Performance & Speed' },
-  { key: 'speedmap_pace', label: 'Speedmap & Pace Position', weight: 6.468, category: 'Performance & Speed' },
-  { key: 'days_since_run', label: 'Days Since Last Run / Trial', weight: 3.98, category: 'Profile & Fitness' },
-  { key: 'gear_changes', label: 'Gear Changes', weight: 2.985, category: 'Profile & Fitness' },
-  { key: 'weight_claims', label: 'Weight & Apprentice Claims', weight: 3.483, category: 'Profile & Fitness' },
-  { key: 'jockey_form', label: 'Jockey Recent Form', weight: 4.478, category: 'Connections' },
-  { key: 'jockey_horse_affinity', label: 'Jockey–Horse Affinity', weight: 2.487, category: 'Connections' },
-  { key: 'jockey_course_record', label: 'Jockey Course & Track Record', weight: 2.487, category: 'Connections' },
-  { key: 'trainer_form', label: 'Trainer Recent Form', weight: 4.478, category: 'Connections' },
-  { key: 'pedigree_suitability', label: 'Pedigree & Sire/Dam Suitability', weight: 2.985, category: 'Profile & Fitness' },
-  { key: 'target_race_prep', label: 'Target-Race Preparation Weighting', weight: 3.98, category: 'Profile & Fitness' },
-  { key: 'class_track_distance', label: 'Class, Track & Distance Record', weight: 4.975, category: 'Performance & Speed' },
-  { key: 'injury_history', label: 'Injury & Vet History', weight: 2.487, category: 'Qualitative & Intel' },
-  { key: 'stewards_comments', label: 'Stewards Comments', weight: 3.483, category: 'Qualitative & Intel' },
-  { key: 'trainer_jockey_commentary', label: 'Trainer & Jockey Commentary', weight: 2.985, category: 'Qualitative & Intel' },
-  { key: 'youtube_transcripts', label: 'YouTube Preview Transcripts', weight: 2.985, category: 'Qualitative & Intel' },
-  { key: 'turf_press_intel', label: 'Reputable Turf Press & Trackwork Intel', weight: 2.487, category: 'Qualitative & Intel' },
-  { key: 'market_fluc', label: 'Live Market Firming / Drifting %', weight: 7.96, category: 'Market' },
+  { key: 'weather_ground', label: 'Weather & Ground Forecast', weight: 5.15, category: 'Track & Conditions' },
+  { key: 'rail_placement', label: 'Rail Placement', weight: 4.0, category: 'Track & Conditions' },
+  { key: 'wind_impact', label: 'Wind Speed & Direction Impact', weight: 3.43, category: 'Track & Conditions' },
+  { key: 'current_meeting_bias', label: 'Current Meeting Track Bias', weight: 5.72, category: 'Track & Conditions' },
+  { key: 'historical_track_bias', label: 'Historical Race & Track Bias', weight: 4.0, category: 'Track & Conditions' },
+  { key: 'barrier_geometry', label: 'Barrier Draw & Track Geometry', weight: 4.57, category: 'Track & Conditions' },
+  { key: 'adjusted_sectionals', label: 'Adjusted Sectionals', weight: 8.58, category: 'Performance & Speed' },
+  { key: 'recent_trials', label: 'Recent Trials & Jumpouts', weight: 4.57, category: 'Performance & Speed' },
+  { key: 'speedmap_pace', label: 'Speedmap & Pace Position', weight: 7.43, category: 'Performance & Speed' },
+  { key: 'days_since_run', label: 'Days Since Last Run / Trial', weight: 4.57, category: 'Profile & Fitness' },
+  { key: 'gear_changes', label: 'Gear Changes', weight: 0.0, category: 'Profile & Fitness' },
+  { key: 'weight_claims', label: 'Weight & Apprentice Claims', weight: 0.0, category: 'Profile & Fitness' },
+  { key: 'jockey_form', label: 'Jockey Recent Form', weight: 2.0, category: 'Connections' },
+  { key: 'jockey_horse_affinity', label: 'Jockey–Horse Affinity', weight: 2.86, category: 'Connections' },
+  { key: 'jockey_course_record', label: 'Jockey Course & Track Record', weight: 2.5, category: 'Connections' },
+  { key: 'trainer_form', label: 'Trainer Recent Form', weight: 5.15, category: 'Connections' },
+  { key: 'pedigree_suitability', label: 'Pedigree & Sire/Dam Suitability', weight: 3.43, category: 'Profile & Fitness' },
+  { key: 'target_race_prep', label: 'Target-Race Preparation Weighting', weight: 4.57, category: 'Profile & Fitness' },
+  { key: 'class_track_distance', label: 'Class, Track & Distance Record', weight: 5.72, category: 'Performance & Speed' },
+  { key: 'injury_history', label: 'Injury & Vet History', weight: 2.86, category: 'Qualitative & Intel' },
+  { key: 'stewards_comments', label: 'Stewards Comments', weight: 4.0, category: 'Qualitative & Intel' },
+  { key: 'trainer_jockey_commentary', label: 'Trainer & Jockey Commentary', weight: 0.0, category: 'Qualitative & Intel' },
+  { key: 'youtube_transcripts', label: 'YouTube Preview Transcripts', weight: 2.86, category: 'Qualitative & Intel' },
+  { key: 'turf_press_intel', label: 'Reputable Turf Press & Trackwork Intel', weight: 2.86, category: 'Qualitative & Intel' },
+  { key: 'market_fluc', label: 'Live Market Firming / Drifting %', weight: 9.17, category: 'Market' },
 ];
 
 export interface ManualRunnerInput {
@@ -253,21 +258,31 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
     };
   });
 
-  // Softmax + market blend
-  const mean = scored.reduce((a, r) => a + r.composite_score, 0) / fieldSize;
-  const std = Math.max(4.0, Math.sqrt(scored.reduce((a, r) => a + (r.composite_score - mean) ** 2, 0) / fieldSize));
-  const exps = scored.map((r) => Math.exp((r.composite_score - mean) / (std * 0.95)));
-  const expSum = exps.reduce((a, b) => a + b, 0) || 1;
+  // v1.2 Benter log-pool pricing (exact parity with pipeline/src/engine/pricing.py)
   const rawMkt = scored.map((r) => (r.live_win > 1 ? 1 / r.live_win : 0));
   const mktSum = rawMkt.reduce((a, b) => a + b, 0);
-
-  const blended = scored.map((_, i) => {
-    const mp = exps[i] / expSum;
-    const kp = mktSum > 0.5 ? rawMkt[i] / mktSum : mp;
-    return 0.72 * mp + 0.28 * kp;
-  });
-  const bSum = blended.reduce((a, b) => a + b, 0) || 1;
-  const winProbs = blended.map((p) => p / bSum);
+  let winProbs: number[];
+  if (mktSum > 0.5) {
+    const posMkt = rawMkt.filter((v) => v > 0).map((v) => v / mktSum);
+    const fallbackP = posMkt.length > 0 ? Math.max(1e-6, Math.min(...posMkt) * 0.5) : 1e-4;
+    const etas = scored.map((r, i) => {
+      const pMkt = rawMkt[i] > 0 ? rawMkt[i] / mktSum : fallbackP;
+      return (
+        BENTER_A * Math.log(Math.max(pMkt, 1e-12)) +
+        BENTER_B * ((r.composite_score - BENTER_COMPOSITE_CENTER) / BENTER_COMPOSITE_SCALE)
+      );
+    });
+    const maxEta = Math.max(...etas);
+    const exps = etas.map((e) => Math.exp(Math.max(-500, Math.min(500, e - maxEta))));
+    const expSum = exps.reduce((a, b) => a + b, 0) || 1;
+    winProbs = exps.map((e) => e / expSum);
+  } else {
+    const mean = scored.reduce((a, r) => a + r.composite_score, 0) / fieldSize;
+    const std = Math.max(4.0, Math.sqrt(scored.reduce((a, r) => a + (r.composite_score - mean) ** 2, 0) / fieldSize));
+    const exps = scored.map((r) => Math.exp((r.composite_score - mean) / (std * 0.95)));
+    const expSum = exps.reduce((a, b) => a + b, 0) || 1;
+    winProbs = exps.map((e) => e / expSum);
+  }
 
   // Harville Top 2 / 3 / 4 / 10
   scored.forEach((r, i) => {
@@ -565,10 +580,27 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
     ? [nums.slice(0, 1), nums.slice(1, 3), nums.slice(1, 4), nums.slice(1, 5)]
     : [nums.slice(0, 2), nums.slice(0, 4), nums.slice(0, 4), nums.slice(0, 5)];
 
-  const top1WinSkipped = Boolean(top1 && top1.live_win > 1 && top1.live_win < MIN_WIN_ODDS);
+  const top1LowOdds = Boolean(top1 && top1.live_win > 1 && top1.live_win < MIN_WIN_ODDS);
+  const top1HighOdds = Boolean(top1 && top1.live_win > MAX_WIN_ODDS);
+  const top1WinSkipped = top1LowOdds || top1HighOdds;
+  const top1SkipBadge = top1LowOdds
+    ? 'SKIP · ODDS-ON < $1.50'
+    : top1HighOdds
+    ? 'SKIP · MAX ODDS > $15'
+    : null;
+  const top1SkipReason = top1LowOdds && top1
+    ? `Skipped: Live odds $${top1.live_win.toFixed(2)} < $${MIN_WIN_ODDS.toFixed(2)} min (heavy odds-on)`
+    : top1HighOdds && top1
+    ? `Skipped: Live odds $${top1.live_win.toFixed(2)} > $${MAX_WIN_ODDS.toFixed(2)} max cap (longshot excluded)`
+    : null;
+
+  const localExacta = nActive >= 2 ? buildLocalExotic('Exacta', 6, exLegs, isShortFav ? 2 : 4, nums.slice(0, 2)) : null;
+  const localTrifecta = nActive >= 3 ? buildLocalExotic('Trifecta', 7, triLegs, isShortFav ? 6 : 18, nums.slice(0, 3)) : null;
+  const localFirst4 = nActive >= 4 ? buildLocalExotic('First 4', 8, f4Legs, isShortFav ? 8 : 24, nums.slice(0, 4)) : null;
 
   return {
     race_id: `manual-${slug}-r${input.race_number}-${Date.now()}`,
+    model_version: 'v1.2',
     date: todayStr,
     meeting_slug: slug,
     meeting_name: input.meeting_name,
@@ -622,18 +654,16 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
           market_fluc: top1.market_fluc,
           unit_stake: top1WinSkipped ? 0 : 10,
           skipped: top1WinSkipped,
-          skip_badge: top1WinSkipped ? 'SKIP · ODDS-ON < $1.50' : null,
-          skip_reason: top1WinSkipped
-            ? `Skipped: Live odds $${top1.live_win.toFixed(2)} < $${MIN_WIN_ODDS.toFixed(2)} min (heavy odds-on)`
-            : null,
+          skip_badge: top1SkipBadge,
+          skip_reason: top1SkipReason,
         }
       : null,
     top_10,
-    srm_combos,
+    srm_combos: [],
     exotics: {
-      exacta: nActive >= 2 ? buildLocalExotic('Exacta', 6, exLegs, isShortFav ? 2 : 4, nums.slice(0, 2)) : null,
-      trifecta: nActive >= 3 ? buildLocalExotic('Trifecta', 7, triLegs, isShortFav ? 6 : 18, nums.slice(0, 3)) : null,
-      first4: nActive >= 4 ? buildLocalExotic('First 4', 8, f4Legs, isShortFav ? 8 : 24, nums.slice(0, 4)) : null,
+      exacta: localExacta ? { ...localExacta, passive_shadow: true } : null,
+      trifecta: localTrifecta ? { ...localTrifecta, passive_shadow: true } : null,
+      first4: localFirst4 ? { ...localFirst4, passive_shadow: true } : null,
     },
     pre_jump_analyzed: true,
     is_manual_upload: true,

@@ -128,13 +128,16 @@ export function computeCoverageAudit(
 }
 
 export type RollingWindow = 'all' | '50' | '25';
-export type ModelVersionView = 'all' | 'v1.0' | 'v1.1';
+export type ModelVersionView = 'all' | 'v1.0' | 'v1.1' | 'v1.2';
 
 export const V1_1_START_DATE = '2026-12-06';
+export const V1_2_START_DATE = '2026-12-22';
 export const ALL_AU_STATES = ['NSW', 'VIC', 'QLD', 'SA', 'WA', 'TAS', 'ACT', 'NT'] as const;
-export const CORE_PROFITABLE_STATES: string[] = ['VIC', 'NSW', 'SA'];
-export const CORE_PROFITABLE_CATEGORIES: string[] = ['win_all', 'win_overlay', 'exacta', 'trifecta'];
-export const CORE_UNIQUE_ROLLUP_CATEGORIES: string[] = ['win_all', 'exacta', 'trifecta'];
+export const CORE_PROFITABLE_STATES: string[] = ['VIC', 'NSW', 'QLD', 'WA', 'SA'];
+export const CORE_PROFITABLE_CATEGORIES: string[] = ['win_all', 'win_overlay'];
+export const CORE_UNIQUE_ROLLUP_CATEGORIES: string[] = ['win_all'];
+export const RETIRED_SRM_CATEGORIES: string[] = ['srm_2leg', 'srm_3leg', 'srm_4leg'];
+export const PASSIVE_SHADOW_CATEGORIES: string[] = ['exacta', 'trifecta', 'first4', 'quaddie'];
 
 export interface ProfitabilityFilters {
   states: string[];       // [] = All States; non-empty = subset of ALL_AU_STATES
@@ -144,9 +147,11 @@ export interface ProfitabilityFilters {
   tier: string;           // 'All' | 'Metro' | 'Provincial' | 'Country Feature'
 }
 
-export function getSettlementModelVersion(s: SettlementDoc): 'v1.0' | 'v1.1' {
+export function getSettlementModelVersion(s: SettlementDoc): 'v1.0' | 'v1.1' | 'v1.2' {
+  if (s.model_version === 'v1.2') return 'v1.2';
   if (s.model_version === 'v1.1') return 'v1.1';
   if (s.model_version === 'v1.0') return 'v1.0';
+  if (s.date && s.date >= V1_2_START_DATE) return 'v1.2';
   return s.date && s.date >= V1_1_START_DATE ? 'v1.1' : 'v1.0';
 }
 
@@ -155,10 +160,13 @@ export function applyModelVersionView(
   view: ModelVersionView
 ): SettlementDoc[] {
   if (view === 'all') return settlements;
+  if (view === 'v1.2') {
+    return settlements.filter((s) => getSettlementModelVersion(s) === 'v1.2');
+  }
   if (view === 'v1.1') {
     return settlements.filter((s) => getSettlementModelVersion(s) === 'v1.1');
   }
-  // 'v1.0' Uncalibrated: keep historical 2026-11-25 -> 2026-12-05 records + project 2026-12-06+ via shadow_v1_0
+  // 'v1.0' Uncalibrated control: keep historical <2026-12-06 records + project 2026-12-06+ (v1.1 & v1.2) via shadow_v1_0
   const out: SettlementDoc[] = [];
   for (const s of settlements) {
     if (getSettlementModelVersion(s) === 'v1.0') {
@@ -1482,6 +1490,7 @@ export function computeTopFlucOverlayBenchmark(
 }
 
 export interface HeadToHeadComparison {
+  activeVersion: 'v1.1' | 'v1.2';
   racesCount: number;
   rankChangedCount: number;
   v11WinPotPct: number;
@@ -1494,13 +1503,19 @@ export interface HeadToHeadComparison {
 
 export function computeHeadToHeadComparison(
   settlements: SettlementDoc[],
-  overrides: OddsOverrideMap = {}
+  overrides: OddsOverrideMap = {},
+  targetVersion?: 'v1.1' | 'v1.2'
 ): HeadToHeadComparison {
+  const hasV12 = settlements.some(
+    (s) => s.kind === 'race' && getSettlementModelVersion(s) === 'v1.2' && Boolean(s.shadow_v1_0)
+  );
+  const resolvedTarget: 'v1.1' | 'v1.2' = targetVersion || (hasV12 ? 'v1.2' : 'v1.1');
   const paired = settlements.filter(
-    (s) => s.kind === 'race' && getSettlementModelVersion(s) === 'v1.1' && Boolean(s.shadow_v1_0)
+    (s) => s.kind === 'race' && getSettlementModelVersion(s) === resolvedTarget && Boolean(s.shadow_v1_0)
   );
   if (paired.length === 0) {
     return {
+      activeVersion: resolvedTarget,
       racesCount: 0,
       rankChangedCount: 0,
       v11WinPotPct: 0,
@@ -1511,23 +1526,24 @@ export function computeHeadToHeadComparison(
       v10ExactaPotPct: 0,
     };
   }
-  const v11Stats = computeProfitability(paired, overrides, ['win_all']);
+  const activeStats = computeProfitability(paired, overrides, ['win_all']);
   const v10Projected = applyModelVersionView(paired, 'v1.0');
   const v10Stats = computeProfitability(v10Projected, overrides, ['win_all']);
 
-  const v11Win = v11Stats.categories.find((c) => c.key === 'win_all');
+  const activeWin = activeStats.categories.find((c) => c.key === 'win_all');
   const v10Win = v10Stats.categories.find((c) => c.key === 'win_all');
-  const v11Ex = v11Stats.categories.find((c) => c.key === 'exacta');
+  const activeEx = activeStats.categories.find((c) => c.key === 'exacta');
   const v10Ex = v10Stats.categories.find((c) => c.key === 'exacta');
 
   return {
+    activeVersion: resolvedTarget,
     racesCount: paired.length,
     rankChangedCount: paired.filter((s) => Boolean(s.shadow_v1_0?.rank_changed)).length,
-    v11WinPotPct: v11Win?.potPct ?? 0,
+    v11WinPotPct: activeWin?.potPct ?? 0,
     v10WinPotPct: v10Win?.potPct ?? 0,
-    v11WinNet: v11Win?.netProfit ?? 0,
+    v11WinNet: activeWin?.netProfit ?? 0,
     v10WinNet: v10Win?.netProfit ?? 0,
-    v11ExactaPotPct: v11Ex?.potPct ?? 0,
+    v11ExactaPotPct: activeEx?.potPct ?? 0,
     v10ExactaPotPct: v10Ex?.potPct ?? 0,
   };
 }

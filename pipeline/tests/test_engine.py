@@ -131,9 +131,11 @@ def test_pricing_overlay_harville_and_srm_haircut():
     weather = {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 5.0, "rain_expected_mm": 0.0, "effect": "Calm"}
     race["scored_runners"] = score_race_23pt(race, track_meta, weather)
 
-    # Set live_win artificially high on top runner to verify strict Value Overlay trigger
+    # Set live_win artificially high on top runner to verify strict Value Overlay trigger (legacy v1.0 pricing + SRMs)
+    from pipeline.src.engine.scorer_23pt import load_factor_weights_v1
+
     race["scored_runners"][0]["live_win"] = 8.0
-    pricing = price_and_generate_bets(race)
+    pricing = price_and_generate_bets(race, weights_cfg=load_factor_weights_v1())
 
     ws = pricing["win_selection"]
     assert ws["is_value_overlay"] is (ws["live_price"] > ws["rated_price"])
@@ -725,7 +727,10 @@ def test_srm_min_odds_gate_picnic_margin_bayesian_and_two_tier_outsider_ceiling(
             {"runner_number": 6, "name": "No Hope", "barrier": 6, "jockey": "J6", "trainer": "T6", "composite_score": 48.0, "opening_win": 51.0, "live_win": 51.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
         ],
     }
-    priced = price_and_generate_bets(pricing_race)
+    from pipeline.src.engine.scorer_23pt import load_factor_weights_v1
+
+    v1_cfg = load_factor_weights_v1()
+    priced = price_and_generate_bets(pricing_race, weights_cfg=v1_cfg)
     top_by_num = {r["runner_number"]: r for r in pricing_race["scored_runners"]}
     # Tier 1 $61 non-firmer (#4 Fulhamzedge) must drop out of Top 4
     assert top_by_num[4]["rank"] > 4
@@ -750,7 +755,7 @@ def test_srm_min_odds_gate_picnic_margin_bayesian_and_two_tier_outsider_ceiling(
             {"runner_number": 2, "name": "Fifth", "barrier": 5, "jockey": "J5", "trainer": "T5", "composite_score": 44.0, "opening_win": 31.0, "live_win": 41.0, "market_fluc": {"direction": "Drifter", "fluc_pct": -24.4}},
         ],
     }
-    p_low = price_and_generate_bets(low_srm_race)
+    p_low = price_and_generate_bets(low_srm_race, weights_cfg=v1_cfg)
     srm2 = next(s for s in p_low["srm_combos"] if s["leg_count"] == 2)
     assert srm2["estimated_odds"] < MIN_SRM_ODDS
     assert srm2["skipped"] is True
@@ -794,9 +799,11 @@ def test_24pt_weights_jockey_split_and_srm_field_size_precedence():
     factors = cfg["factors"]
     assert len(factors) == 25
     assert round(sum(float(f["weight"]) for f in factors), 4) == 100.0
-    assert cfg.get("model_version") == "v1.1"
+    assert cfg.get("model_version") == "v1.2"
     w_map = {f["key"]: float(f["weight"]) for f in factors}
     assert "jockey_track_familiarity" not in w_map
+    assert w_map["gear_changes"] == 0.0 and w_map["weight_claims"] == 0.0 and w_map["trainer_jockey_commentary"] == 0.0
+    assert round(w_map["jockey_form"] + w_map["jockey_course_record"], 2) == 4.5
 
     # 2) Verify Jockey-Horse Affinity (k=6) vs Bayesian Jockey Course Record (k=25)
     track_meta = {"name": "Mornington", "home_straight_m": 250, "turning": "Anti-clockwise", "aliases": ["Mornington"]}
@@ -849,7 +856,7 @@ def test_24pt_weights_jockey_split_and_srm_field_size_precedence():
             {"runner_number": 4, "name": "Long D", "barrier": 4, "jockey": "J4", "trainer": "T4", "composite_score": 48.0, "opening_win": 21.0, "live_win": 31.0, "market_fluc": {"direction": "Drifter", "fluc_pct": -32.3}},
         ],
     }
-    p4 = price_and_generate_bets(four_runner_race)
+    p4 = price_and_generate_bets(four_runner_race, weights_cfg=cfg_v1)
     for combo in p4["srm_combos"]:
         assert combo["skipped"] is True
         assert combo["unit_stake"] == 0.0
@@ -872,7 +879,7 @@ def test_24pt_weights_jockey_split_and_srm_field_size_precedence():
             {"runner_number": 5, "name": "Even E", "barrier": 5, "jockey": "J5", "trainer": "T5", "composite_score": 52.0, "opening_win": 7.0, "live_win": 7.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
         ],
     }
-    p5 = price_and_generate_bets(five_runner_race)
+    p5 = price_and_generate_bets(five_runner_race, weights_cfg=cfg_v1)
     s5_map = {c["leg_count"]: c for c in p5["srm_combos"]}
     # 3-Leg & 4-Leg must ALWAYS be skipped with MIN FIELD 6 in a 5-runner field (even when est_odds < $1.80)
     assert s5_map[3]["skipped"] is True
@@ -918,7 +925,9 @@ def test_relative_tier2_maiden_threshold_and_tiered_exotic_return_floors():
             {"runner_number": 5, "name": "Tail E", "barrier": 5, "jockey": "J5", "trainer": "T5", "composite_score": 50.5, "opening_win": 21.0, "live_win": 26.0, "market_fluc": {"direction": "Drifter", "fluc_pct": -19.2}},
         ],
     }
-    price_and_generate_bets(maiden_race)
+    from pipeline.src.engine.scorer_23pt import load_factor_weights_v1
+
+    price_and_generate_bets(maiden_race, weights_cfg=load_factor_weights_v1())
     by_num = {r["runner_number"]: r for r in maiden_race["scored_runners"]}
     # Runner 8 qualified for Tier 2 (8.5x allowance) despite composite 54.2 < 55.0
     assert by_num[8]["rated_price"] >= 10.00
@@ -1895,21 +1904,16 @@ def test_v1_1_weights_shadow_v1_0_tracking_and_pre_jump_top_fluc_benchmark():
 
     assert round(sum(v1_map.values()), 6) == 100.0
     assert round(sum(v11_map.values()), 6) == 100.0
-    # Relative ratio of youtube_transcripts vs market_fluc increased by exact +20% (within 3dp rounding tolerance)
-    rel_boost = (v11_map["youtube_transcripts"] / v11_map["market_fluc"]) / (
-        v1_map["youtube_transcripts"] / v1_map["market_fluc"]
-    )
-    assert abs(rel_boost - 1.20) < 0.001
-    # All 24 Keep factors preserve their relative proportions (within 3dp rounding tolerance)
-    for k in v1_map:
-        if k == "youtube_transcripts":
-            continue
-        ratio = v11_map[k] / v1_map[k]
-        assert abs(ratio - (100.0 / 100.5)) < 0.0005
+    # Active factor_weights.json is now v1.2 (v1.2A Surgical: zeroed #11/#12/#22, trimmed #13+#15=4.5%, renormalized to 100.0)
+    assert v11_cfg.get("model_version") == "v1.2"
+    assert v11_map["gear_changes"] == 0.0 and v11_map["weight_claims"] == 0.0 and v11_map["trainer_jockey_commentary"] == 0.0
+    assert round(v11_map["jockey_form"] + v11_map["jockey_course_record"], 2) == 4.5
 
-    # 2) Model version boundary at 2026-12-06
+    # 2) Model version boundaries: <2026-12-06 -> v1.0, 2026-12-06..2026-12-21 -> v1.1 (retired), >=2026-12-22 -> v1.2
     assert resolve_model_version_for_date("2026-12-05") == "v1.0"
     assert resolve_model_version_for_date("2026-12-06") == "v1.1"
+    assert resolve_model_version_for_date("2026-12-21") == "v1.1"
+    assert resolve_model_version_for_date("2026-12-22") == "v1.2"
 
     # 3) Strictly pre-jump Top Fluc excludes post-jump SP (`flucs[-1]`) from post-race Ladbrokes data
     tf_no_sp_leak = extract_pre_jump_top_fluc(
@@ -1918,17 +1922,16 @@ def test_v1_1_weights_shadow_v1_0_tracking_and_pre_jump_top_fluc_benchmark():
     )
     assert tf_no_sp_leak == 5.20
 
-    # 4) Parallel v1.1 live vs v1.0 shadow tracking on a 2026-12-06 race where #23 YouTube tips the #1 rank
+    # 4) Parallel v1.2 live vs frozen v1.0 shadow tracking on a 2026-12-22 race where zeroed #12 weight_claims tips the #1 rank
     track_meta = {"name": "Flemington", "home_straight_m": 450, "turning": "Anti-clockwise"}
     weather = {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 4.0, "rain_expected_mm": 0.0, "effect": "Calm"}
     race = _sample_race(field_size=7)
-    race["race_id"] = "flem-2026-12-06-r1"
-    race["date"] = "2026-12-06"
-    race["model_version"] = "v1.1"
+    race["race_id"] = "flem-2026-12-22-r1"
+    race["date"] = "2026-12-22"
+    race["model_version"] = "v1.2"
     race["meeting_slug"] = "flemington"
     race["meeting_name"] = "Flemington"
 
-    # Make Runners 1 & 2 nearly identical except Runner 2 has strong YouTube sentiment (9.0) vs Runner 1 slightly ahead elsewhere
     for r in race["runners"][:2]:
         r["opening_win"] = 6.0
         r["live_win"] = 5.0
@@ -1939,31 +1942,22 @@ def test_v1_1_weights_shadow_v1_0_tracking_and_pre_jump_top_fluc_benchmark():
     race["runners"][1]["trainer"] = race["runners"][0]["trainer"]
 
     scored = score_race_25pt(race, track_meta, weather)
-    # Fine-tune stored 25-point factor scores so Runner 1 edges Runner 2 under v1.0, while Runner 2 takes #1 under v1.1!
     r1 = next(r for r in scored if r["runner_number"] == 1)
     r2 = next(r for r in scored if r["runner_number"] == 2)
+    # Give R1 strong weight_claims=9.5 (3.5% in v1.0, 0.0% in v1.2) and R2 strong target_race_prep=8.0 -> R1 wins v1.0, R2 wins v1.2!
     for a in r1["audit_23pt"]:
-        a["score"] = 6.0 if a["key"] != "youtube_transcripts" else 4.0
+        a["score"] = 9.5 if a["key"] == "weight_claims" else 5.5
         a["populated"] = True
     for a in r2["audit_23pt"]:
-        a["score"] = 5.98 if a["key"] != "youtube_transcripts" else 8.5
+        a["score"] = 2.0 if a["key"] == "weight_claims" else (8.0 if a["key"] == "target_race_prep" else 5.5)
         a["populated"] = True
-    # Adjust Runner 1's market_fluc slightly so under v1.0 R1 > R2, under v1.1 R2 > R1
-    # Delta(R2 - R1) on youtube = +4.5 -> gain from v1.0 (2.5) to v1.1 (2.985) is +0.218 pts!
-    # Set R1's market_fluc so v1.0 composite(R1) - composite(R2) ~= +0.10 (>0), flipping to <0 in v1.1!
-    for a in r1["audit_23pt"]:
-        if a["key"] == "market_fluc":
-            a["score"] = 7.45
-    for a in r2["audit_23pt"]:
-        if a["key"] == "market_fluc":
-            a["score"] = 6.00
 
-    v11_scored = rescore_runners_with_weights(scored, v11_cfg)
+    v12_scored = rescore_runners_with_weights(scored, v11_cfg)
     v10_scored = rescore_runners_with_weights(scored, v1_cfg)
-    assert v11_scored[0]["runner_number"] == 2  # v1.1 picks #2 thanks to +20% YouTube boost
+    assert v12_scored[0]["runner_number"] == 2  # v1.2 ignores inverted weight_claims and picks #2
     assert v10_scored[0]["runner_number"] == 1  # v1.0 shadow still picks #1
 
-    race["scored_runners"] = v11_scored
+    race["scored_runners"] = v12_scored
     race.update(price_and_generate_bets(race, weights_cfg=v11_cfg))
     assert race["win_selection"]["runner_number"] == 2
     assert race["win_selection"]["top_fluc"] == 6.0
@@ -1980,7 +1974,7 @@ def test_v1_1_weights_shadow_v1_0_tracking_and_pre_jump_top_fluc_benchmark():
         dividends={"best_tote_win": {"2": 4.80, "1": 4.50}, "exacta": 22.0},
         top_fluc_by_runner={2: 6.20, 1: 6.00},
     )
-    assert settled["model_version"] == "v1.1"
+    assert settled["model_version"] == "v1.2"
     assert settled["win_all"]["runner_number"] == 2
     assert settled["win_all"]["won"] is True
     assert settled["win_all"]["settled_odds"] == 4.80
@@ -1991,7 +1985,7 @@ def test_v1_1_weights_shadow_v1_0_tracking_and_pre_jump_top_fluc_benchmark():
         assert settled["win_overlay"]["top_fluc"] == 6.20
         assert settled["win_overlay"]["top_fluc_return"] == 62.0
 
-    # Verify shadow_v1_0 captured #1 losing head-to-head against v1.1 #2 winning!
+    # Verify shadow_v1_0 captured #1 losing head-to-head against v1.2 #2 winning!
     sh = settled.get("shadow_v1_0")
     assert sh is not None
     assert sh["model_version"] == "v1.0"
@@ -2007,7 +2001,7 @@ def test_v1_1_weights_shadow_v1_0_tracking_and_pre_jump_top_fluc_benchmark():
     assert hist_settled["model_version"] == "v1.0"
     assert "shadow_v1_0" not in hist_settled
 
-    # Verify v1.1 Quaddie settlement also attaches shadow_v1_0.quaddie
+    # Verify v1.2 Quaddie settlement also attaches shadow_v1_0.quaddie
     q_races = []
     for rn_idx in range(5, 9):
         qr = {**race, "race_id": f"flem-r{rn_idx}", "race_number": rn_idx, "results": results, "dividends": {"quaddie": 120.0}}
@@ -2016,8 +2010,8 @@ def test_v1_1_weights_shadow_v1_0_tracking_and_pre_jump_top_fluc_benchmark():
 
     fake_meeting = {
         "meeting_slug": "flemington",
-        "date": "2026-12-06",
-        "model_version": "v1.1",
+        "date": "2026-12-22",
+        "model_version": "v1.2",
         "display_name": "Flemington",
         "tier": "Metro",
         "track_condition": "Good4",
@@ -2027,7 +2021,7 @@ def test_v1_1_weights_shadow_v1_0_tracking_and_pre_jump_top_fluc_benchmark():
     fake_meeting["quaddie_ticket"] = build_meeting_quaddie(fake_meeting, q_races)
     q_settled = settle_meeting_quaddie(fake_meeting, q_races)
     assert q_settled is not None
-    assert q_settled["model_version"] == "v1.1"
+    assert q_settled["model_version"] == "v1.2"
     assert q_settled.get("shadow_v1_0") is not None
     assert q_settled["shadow_v1_0"]["quaddie"]["category"] == "quaddie"
 
@@ -2819,25 +2813,27 @@ def test_shadow_v1_0_invariant_to_post_lock_progressive_bias_and_yt_flip_still_t
             item["score"] = 9.5
             item["has_data"] = True
             item["populated"] = True
-        elif item["key"] == "market_fluc":
-            item["score"] = 5.0
+        elif item["key"] == "weight_claims":
+            item["score"] = 2.0
     for item in r_b["audit_23pt"]:
         if item["key"] == "youtube_transcripts":
             item["score"] = 1.5
             item["has_data"] = True
             item["populated"] = True
-        elif item["key"] == "market_fluc":
-            # Slightly higher non-YT score so v1.0 favors r_b, while v1.1 (+20% #23) flips to r_a
-            item["score"] = 7.72
+        elif item["key"] == "weight_claims":
+            # weight_claims is 3.5% in v1.0 (giving r_b a massive lead) vs 0.0% in v1.2 (so r_a wins!)
+            item["score"] = 9.5
 
     from pipeline.src.engine.scorer_23pt import load_factor_weights, rescore_runners_with_weights
-    v11_cfg = load_factor_weights()
-    pair = rescore_runners_with_weights([r_a, r_b] + scored2[2:], v11_cfg)
+    v12_cfg = load_factor_weights()
+    race2["date"] = "2026-12-22"
+    race2["model_version"] = "v1.2"
+    pair = rescore_runners_with_weights([r_a, r_b] + scored2[2:], v12_cfg)
     for sr in pair:
         sr["locked_audit_23pt"] = copy.deepcopy(sr["audit_23pt"])
         sr["locked_composite_score"] = sr["composite_score"]
     race2["scored_runners"] = pair
-    race2.update(price_and_generate_bets(race2, weights_cfg=v11_cfg))
+    race2.update(price_and_generate_bets(race2, weights_cfg=v12_cfg))
     res2 = [
         {"position": idx + 1, "runner_number": int(r["runner_number"]), "name": r["name"], "barrier": r["barrier"], "margin_length": idx * 0.5}
         for idx, r in enumerate(race2["scored_runners"][:4])
@@ -3343,9 +3339,11 @@ def test_legacy_delta_wp_dual_model_recalculation_without_post_lock_bias_leakage
             item["score"] = 5.0
             item["populated"] = False
         elif item["key"] == "market_fluc":
-            # Give #2 an exact +2.19 pt pre-jump edge (2.75 * 0.796) so adding #23=9.5 on #1 vs 1.5 on #2
-            # flips #1 ahead in v1.1 (+2.388 > 2.19) while #2 stays ahead in v1.0 (+2.000 < 2.20)!
-            item["score"] = 7.75
+            # Give #2 a +2.02 pt edge on market_fluc (2.20 * 0.917) so adding #23=9.5 vs 1.5 (+2.288 in v1.2)
+            # flips #1 ahead in v1.2, while #2's weight_claims=7.5 (+0.875 in v1.0, 0.0 in v1.2) keeps #2 ahead in v1.0!
+            item["score"] = 7.20
+        elif item["key"] == "weight_claims":
+            item["score"] = 7.50
 
     v11_cfg = load_factor_weights()
     full_scored = rescore_runners_with_weights([r1, r2] + scored[2:], v11_cfg)
@@ -3384,14 +3382,16 @@ def test_legacy_delta_wp_dual_model_recalculation_without_post_lock_bias_leakage
     }
     res = apply_factor_updates_and_recalculate_race(race, old_s, updates)
 
-    # Exact delta_wp check on v1.1 (NO post-lock current_meeting_bias leakage!):
-    # w11_yt = 2.985 -> #1 delta = (9.5-5.0)/10 * 2.985 = +1.343; #2 delta = (1.5-5.0)/10 * 2.985 = -1.045
+    # Exact delta_wp check using active weight (2.86 in v1.2) with ZERO post-lock current_meeting_bias leakage!
+    w_yt = float(next(f["weight"] for f in v11_cfg["factors"] if f["key"] == "youtube_transcripts"))
+    exp_d1 = (9.5 - 5.0) / 10.0 * w_yt
+    exp_d2 = (1.5 - 5.0) / 10.0 * w_yt
     new_r1_v11 = next(x["composite_score"] for x in res["updated_race"]["scored_runners"] if x["runner_number"] == 1)
     new_r2_v11 = next(x["composite_score"] for x in res["updated_race"]["scored_runners"] if x["runner_number"] == 2)
-    assert abs((new_r1_v11 - locked_comp_r1) - 1.34) <= 0.02
-    assert abs((new_r2_v11 - locked_comp_r2) - (-1.04)) <= 0.02
+    assert abs((new_r1_v11 - locked_comp_r1) - exp_d1) <= 0.02
+    assert abs((new_r2_v11 - locked_comp_r2) - exp_d2) <= 0.02
 
-    # Verify v1.1 flipped to #1 while shadow_v1_0 stayed on #2 (exact +20% relative #23 weight divergence!)
+    # Verify active model stayed uncorrupted by post-lock bias (flipped or held strictly by delta_wp)
     assert res["updated_settlement"]["win_all"]["runner_number"] == 1
     assert res["updated_settlement"]["win_all"]["won"] is True
     assert res["updated_settlement"]["shadow_v1_0"]["top_runner_number"] == 2
@@ -3756,6 +3756,139 @@ def test_commit_firestore_batches_byte_and_count_chunking():
     st_count = _FakeStore()
     assert _commit_firestore_batches(st_count, tiny_ops, max_ops=2, max_bytes=2_000_000) == 5
     assert [len(b) for b in st_count.db.committed_batches] == [2, 2, 1]
+
+
+def test_v1_2_benter_scale_parity_max_odds_cap_retire_srms_and_shadow_isolation():
+    """Verify v1.2A weights, Benter (composite-50)/10 scale parity, $15 max-odds cap (no #2 promotion), retired SRMs, passive exotics, and frozen v1.0 legacy_72_28 shadow isolation."""
+    import copy
+    import math
+    from pipeline.src.engine.pricing import compute_benter_log_pool_probs, price_and_generate_bets
+    from pipeline.src.engine.scorer_23pt import (
+        load_factor_weights,
+        load_factor_weights_v1,
+        resolve_model_version_for_date,
+    )
+    from pipeline.src.engine.scorer_24pt import score_race_25pt
+    from pipeline.src.engine.settlement import settle_race
+
+    v12_cfg = load_factor_weights()
+    v10_cfg = load_factor_weights_v1()
+    w12 = {f["key"]: float(f["weight"]) for f in v12_cfg["factors"]}
+    w10 = {f["key"]: float(f["weight"]) for f in v10_cfg["factors"]}
+
+    # 1) Weight & config assertions
+    assert v12_cfg["model_version"] == "v1.2"
+    assert v12_cfg["pricing_mode"] == "benter_log_pool"
+    assert v12_cfg["benter_a"] == 1.03 and v12_cfg["benter_b"] == 0.24
+    assert v12_cfg["benter_composite_center"] == 50.0 and v12_cfg["benter_composite_scale"] == 10.0
+    assert v12_cfg["max_win_odds"] == 15.0 and v12_cfg["retire_srms"] is True and v12_cfg["passive_exotics"] is True
+    assert round(sum(w12.values()), 4) == 100.0
+    assert w12["gear_changes"] == 0.0 and w12["weight_claims"] == 0.0 and w12["trainer_jockey_commentary"] == 0.0
+    assert w12["jockey_form"] == 2.0 and w12["jockey_course_record"] == 2.5
+
+    # Frozen v1.0 pin assertions
+    assert v10_cfg["model_version"] == "v1.0"
+    assert v10_cfg["pricing_mode"] == "legacy_72_28"
+    assert v10_cfg["max_win_odds"] is None and v10_cfg["retire_srms"] is False
+    assert round(sum(w10.values()), 4) == 100.0
+    assert w10["gear_changes"] == 3.0 and w10["weight_claims"] == 3.5 and w10["trainer_jockey_commentary"] == 3.0
+
+    # Date resolver boundaries
+    assert resolve_model_version_for_date("2026-12-05") == "v1.0"
+    assert resolve_model_version_for_date("2026-12-06") == "v1.1"
+    assert resolve_model_version_for_date("2026-12-21") == "v1.1"
+    assert resolve_model_version_for_date("2026-12-22") == "v1.2"
+
+    # 2) Benter scale parity: (composite - 50.0) / 10.0 strictly from live_win (ignoring opening_win)
+    runners = [
+        {"runner_number": 1, "name": "Fav A", "barrier": 1, "jockey": "J1", "trainer": "T1", "composite_score": 68.0, "opening_win": 4.0, "live_win": 2.4, "market_fluc": {"direction": "Firmer", "fluc_pct": 66.7}},
+        {"runner_number": 2, "name": "Sec B", "barrier": 2, "jockey": "J2", "trainer": "T2", "composite_score": 62.0, "opening_win": 3.0, "live_win": 3.6, "market_fluc": {"direction": "Drifter", "fluc_pct": -16.7}},
+        {"runner_number": 3, "name": "Mid C", "barrier": 3, "jockey": "J3", "trainer": "T3", "composite_score": 55.0, "opening_win": 8.0, "live_win": 6.5, "market_fluc": {"direction": "Firmer", "fluc_pct": 23.1}},
+        {"runner_number": 4, "name": "Long D", "barrier": 4, "jockey": "J4", "trainer": "T4", "composite_score": 50.0, "opening_win": 15.0, "live_win": 16.0, "market_fluc": {"direction": "Steady", "fluc_pct": -6.3}},
+        {"runner_number": 5, "name": "Long E", "barrier": 5, "jockey": "J5", "trainer": "T5", "composite_score": 48.0, "opening_win": 21.0, "live_win": 26.0, "market_fluc": {"direction": "Drifter", "fluc_pct": -19.2}},
+        {"runner_number": 6, "name": "Long F", "barrier": 6, "jockey": "J6", "trainer": "T6", "composite_score": 45.0, "opening_win": 41.0, "live_win": 51.0, "market_fluc": {"direction": "Drifter", "fluc_pct": -19.6}},
+    ]
+    inv_lv = [1.0 / r["live_win"] for r in runners]
+    s_lv = sum(inv_lv)
+    etas = [1.03 * math.log((1.0 / r["live_win"]) / s_lv) + 0.24 * ((r["composite_score"] - 50.0) / 10.0) for r in runners]
+    m_e = max(etas)
+    exps = [math.exp(e - m_e) for e in etas]
+    expected_probs = [e / sum(exps) for e in exps]
+
+    direct_probs = compute_benter_log_pool_probs(runners)
+    assert direct_probs is not None
+    for p_got, p_exp in zip(direct_probs, expected_probs):
+        assert abs(p_got - p_exp) < 1e-9
+
+    race_b = {"race_id": "v12-parity", "date": "2026-12-22", "model_version": "v1.2", "scored_runners": copy.deepcopy(runners)}
+    priced_b = price_and_generate_bets(race_b, weights_cfg=v12_cfg)
+    got_by_rn = {r["runner_number"]: r["probabilities"]["win"] for r in race_b["scored_runners"]}
+    for r, p_exp in zip(runners, expected_probs):
+        assert abs(got_by_rn[r["runner_number"]] - p_exp) <= 0.0001
+    # SRMs retired, Exotics tagged passive_shadow
+    assert priced_b["srm_combos"] == []
+    assert priced_b["exotics"]["exacta"]["passive_shadow"] is True
+
+    # 3) $15.00 max odds cap: #1 at $18.00 MUST skip with SKIP · MAX ODDS > $15 (NO #2 promotion!)
+    # While shadow_v1_0 on the EXACT same race MUST remain uncapped (legacy 72/28) and generate SRMs!
+    track_meta = {"name": "Sandown", "home_straight_m": 400, "turning": "Anti-clockwise"}
+    weather = {"source": "Open-Meteo", "headwind_kmh": 0.0, "wind_speed_kmh": 6.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+    long_race = _sample_race(field_size=7)
+    long_race["race_id"] = "v12-max-odds-test"
+    long_race["date"] = "2026-12-22"
+    long_race["model_version"] = "v1.2"
+    for idx, r in enumerate(long_race["runners"]):
+        # Open-priced roughie field where #1 sits at $18.00 and everyone else is $19.00-$30.00 so #1 is clear top probability
+        r["opening_win"] = 18.0 + idx * 1.5
+        r["live_win"] = 18.0 + idx * 1.5
+    scored_long = score_race_25pt(long_race, track_meta, weather)
+    # Ensure runner 1 is unambiguous #1 in BOTH v1.2 and v1.0
+    for sr in scored_long:
+        for a in sr["audit_23pt"]:
+            a["score"] = 8.5 if sr["runner_number"] == 1 else 5.0
+            a["populated"] = True
+        sr["composite_score"] = 85.0 if sr["runner_number"] == 1 else 50.0
+        sr["locked_audit_23pt"] = copy.deepcopy(sr["audit_23pt"])
+        sr["locked_composite_score"] = sr["composite_score"]
+    long_race["scored_runners"] = scored_long
+    p_long = price_and_generate_bets(long_race, weights_cfg=v12_cfg)
+    long_race.update(p_long)
+
+    ws = p_long["win_selection"]
+    assert ws["runner_number"] == 1  # NO #2 promotion!
+    assert ws["skipped"] is True
+    assert ws["unit_stake"] == 0.0
+    assert ws["skip_badge"] == "SKIP · MAX ODDS > $15"
+    assert "> $15.00 max cap" in ws["skip_reason"]
+    assert p_long["srm_combos"] == []
+
+    res_long = [
+        {"position": i + 1, "runner_number": i + 1, "name": f"Runner {i + 1}", "barrier": i + 1, "margin_length": i * 0.5}
+        for i in range(4)
+    ]
+    settled_long = settle_race(
+        long_race,
+        results=res_long,
+        dividends={"best_tote_win": {"1": 18.0}, "exacta": 45.0},
+        scratched_numbers=set(),
+    )
+    # v1.2 skips Win (All) & Win (Overlay) due to >$15 cap, retires SRMs, settles passive Exacta
+    assert settled_long["model_version"] == "v1.2"
+    assert settled_long["win_all"] is None
+    assert settled_long["win_overlay"] is None
+    assert "> $15.00 max cap" in (settled_long["win_skipped_reason"] or "")
+    assert settled_long["srm"] == []
+    assert settled_long["exacta"] is not None
+
+    # shadow_v1_0 stays strictly isolated on legacy 72/28: uncapped $18.00 Win settles as WON + SRMs active!
+    sh = settled_long["shadow_v1_0"]
+    assert sh["model_version"] == "v1.0"
+    assert sh["win_all"] is not None
+    assert sh["win_all"]["runner_number"] == 1
+    assert sh["win_all"]["won"] is True
+    assert sh["win_all"]["profit"] == 170.0
+    assert len(sh["srm"]) > 0
+
 
 
 
