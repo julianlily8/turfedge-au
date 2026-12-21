@@ -585,9 +585,11 @@ def match_videos_to_meeting(
         desc_venue_hit = any(p.search(desc) for p in patterns)
 
         # Venue-collision lock-in: if a non-national title names specific venue(s)/city(ies),
-        # restrict strictly to those named venue(s) (or that state's Metro card if only city named).
+        # restrict strictly to those named venue(s) (and matching state, so NSW 'Warwick Farm' never matches QLD 'Warwick').
         if not is_national_show:
             if title_venues:
+                if title_states and st_up and st_up not in title_states:
+                    continue
                 if not title_venue_hit:
                     continue
                 candidates.append(v)

@@ -304,7 +304,8 @@ def _commit_firestore_batches(
     """Commit Firestore writes in safe batches of <= FIRESTORE_BATCH_LIMIT (400) operations."""
     if store.dry_run or not ops:
         return 0
-    if store._db is None:
+    db = getattr(store, "db", None)
+    if db is None:
         for coll, doc_id, data, merge in ops:
             store.set_doc(coll, doc_id, data, merge=merge)
         return len(ops)
@@ -312,9 +313,9 @@ def _commit_firestore_batches(
     written = 0
     for i in range(0, len(ops), FIRESTORE_BATCH_LIMIT):
         chunk = ops[i : i + FIRESTORE_BATCH_LIMIT]
-        batch = store._db.batch()
+        batch = db.batch()
         for coll, doc_id, data, merge in chunk:
-            ref = store._db.collection(coll).document(doc_id)
+            ref = db.collection(coll).document(doc_id)
             batch.set(ref, data, merge=merge)
         batch.commit()
         written += len(chunk)
@@ -612,13 +613,14 @@ def run_backfill_factors(
     ra_lock = threading.Lock()
     ra_ok = 0
     ra_fail = 0
+    ra_http_calls = 0
     ra_failed_keys: List[str] = []
 
-    def _fetch_one_ra(mk: Tuple[str, str]) -> Tuple[str, Dict[str, Any]]:
+    def _fetch_one_ra(mk: Tuple[str, str]) -> Tuple[str, Dict[str, Any], bool]:
         d, slug = mk
         ckey = f"{d}_{slug}"
         if ckey in ra_forms and ra_forms[ckey].get("http_ok"):
-            return ckey, ra_forms[ckey]
+            return ckey, ra_forms[ckey], False
         m_doc = meetings_by_key.get(mk) or {}
         m_races = races_by_meeting.get(mk) or []
         st = (m_doc.get("state") or (m_races[0].get("state") if m_races else "") or "").upper()
@@ -637,13 +639,15 @@ def run_backfill_factors(
             "by_race_and_name": {f"{k[0]}|{k[1]}": v for k, v in (parsed.get("by_race_and_name") or {}).items()},
             "by_name": parsed.get("by_name") or {},
         }
-        return ckey, ser
+        return ckey, ser, True
 
     with ThreadPoolExecutor(max_workers=max(1, min(max_workers, 6))) as pool:
         futs = {pool.submit(_fetch_one_ra, mk): mk for mk in active_meeting_keys}
         for fut in as_completed(futs):
-            ckey, ser = fut.result()
+            ckey, ser, did_http = fut.result()
             with ra_lock:
+                if did_http:
+                    ra_http_calls += 1
                 ra_forms[ckey] = ser
                 if ser.get("http_ok"):
                     ra_ok += 1
@@ -652,7 +656,10 @@ def run_backfill_factors(
                     ra_failed_keys.append(ckey)
 
     _save_checkpoint(ckpt_file, ckpt)
-    logger.info("PHASE1_RA_COMPLETE | ok=%d/%d (%.1f%%) | failed=%s", ra_ok, len(active_meeting_keys), ra_ok / max(1, len(active_meeting_keys)) * 100.0, ra_failed_keys[:10])
+    logger.info(
+        "PHASE1_RA_COMPLETE | ok=%d/%d (%.1f%%) | http_calls=%d | failed=%s",
+        ra_ok, len(active_meeting_keys), ra_ok / max(1, len(active_meeting_keys)) * 100.0, ra_http_calls, ra_failed_keys[:10],
+    )
 
     # =========================================================================
     # PHASE 2: Recent <= 14d NSW PreStewardsComments.aspx (#21 stewards_comments)
@@ -661,7 +668,8 @@ def run_backfill_factors(
     nsw_src = NswFreeFieldsSource(http_nsw)
     nsw_cutoff_date = (datetime.strptime(end_date[:10], "%Y-%m-%d").date() - timedelta(days=14)).strftime("%Y-%m-%d")
     nsw_stewards_cache: Dict[str, Dict[str, Any]] = ckpt.setdefault("nsw_stewards", {})
-    if nsw_cache_dir and Path(nsw_cache_dir).exists():
+    nsw_cache_supplied = bool(nsw_cache_dir and Path(nsw_cache_dir).exists())
+    if nsw_cache_supplied:
         for jf in sorted(Path(nsw_cache_dir).glob("*.json")):
             try:
                 obj = json.loads(jf.read_text(encoding="utf-8"))
@@ -671,6 +679,7 @@ def run_backfill_factors(
                 pass
     nsw_checked_meetings = 0
     nsw_horses_matched = 0
+    nsw_http_calls = 0
 
     for mk in active_meeting_keys:
         d, slug = mk
@@ -679,19 +688,24 @@ def run_backfill_factors(
             continue
         ckey = f"{d}_{slug}"
         if ckey not in nsw_stewards_cache:
-            if d < nsw_cutoff_date:
+            # Whenever --nsw-cache-dir is supplied, NEVER make live Racing NSW HTTP calls for uncached meetings
+            if nsw_cache_supplied or d < nsw_cutoff_date:
                 continue
             m_doc = meetings_by_key.get(mk) or {}
             m_name = str(m_doc.get("display_name") or m_doc.get("name") or slug)
             aliases = list((m_doc.get("track_meta") or {}).get("aliases") or [])
             checked, parsed = nsw_src.fetch_meeting_pre_stewards(date_str=d, meeting_name=m_name, state="NSW", aliases=aliases)
+            nsw_http_calls += 1
             nsw_stewards_cache[ckey] = {"checked": checked, "horses": parsed}
         if nsw_stewards_cache[ckey].get("checked"):
             nsw_checked_meetings += 1
             nsw_horses_matched += len(nsw_stewards_cache[ckey].get("horses") or {})
 
     _save_checkpoint(ckpt_file, ckpt)
-    logger.info("PHASE2_NSW_STEWARDS_COMPLETE | checked=%d NSW meetings (>=%s) | horses_with_incidents=%d", nsw_checked_meetings, nsw_cutoff_date, nsw_horses_matched)
+    logger.info(
+        "PHASE2_NSW_STEWARDS_COMPLETE | checked=%d NSW meetings | http_calls=%d | horses_with_incidents=%d",
+        nsw_checked_meetings, nsw_http_calls, nsw_horses_matched,
+    )
 
     # =========================================================================
     # PHASE 3: YouTube Multi-Meeting Previews (#23 youtube_transcripts)
@@ -1117,11 +1131,13 @@ def run_backfill_factors(
         "meetings_total": len(active_meeting_keys),
         "ra_http_ok": ra_ok,
         "ra_http_fail": ra_fail,
+        "ra_http_calls": ra_http_calls,
         "ra_failed_meetings": ra_failed_keys,
         "runners_matched": matched_runners_total,
         "runners_debutants": debutants_total,
         "runners_unmatched": unmatched_runners_total,
         "nsw_stewards_meetings_checked": nsw_checked_meetings,
+        "nsw_stewards_http_calls": nsw_http_calls,
         "nsw_stewards_horses_matched": nsw_horses_matched,
         "youtube_api_units_used": yt_api_units,
         "youtube_matched_videos": newly_matched_log,
@@ -1202,6 +1218,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description="Cached historical backfill for #10, #8, NSW #21, and #23 with dual-model conditional recalculation.")
     parser.add_argument("--start-date", default=os.environ.get("START_DATE", "2026-11-25").strip() or "2026-11-25")
     parser.add_argument("--end-date", default=os.environ.get("END_DATE", "2026-12-20").strip() or "2026-12-20")
+    parser.add_argument("--dry-run", action="store_true", help="Explicitly run in dry-run mode (default; 0 Firestore writes).")
     parser.add_argument("--apply", action="store_true", help="Commit batched Firestore writes (default is strictly --dry-run).")
     parser.add_argument("--harvest-ra-cache", action="store_true", help="Run polite single-threaded Racing Australia cache harvester only.")
     parser.add_argument("--ra-cache-dir", default=os.environ.get("RA_CACHE_DIR", "").strip() or None)
@@ -1229,7 +1246,7 @@ def main() -> None:
         return
 
     env_dry = os.environ.get("DRY_RUN", "true").strip().lower() != "false"
-    dry_run = (not args.apply) and env_dry
+    dry_run = True if args.dry_run else ((not args.apply) and env_dry)
     run_backfill_factors(
         start_date=args.start_date,
         end_date=args.end_date,

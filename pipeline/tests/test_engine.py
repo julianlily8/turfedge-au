@@ -3504,6 +3504,20 @@ def test_youtube_venue_collision_guards_and_national_saturday_preview():
     m_wf = match_videos_to_meeting(vids, "Warwick Farm", target_date_str="2026-12-16", state="NSW", tier="Metro")
     assert "j6bGtmPs75A" not in [v["video_id"] for v in m_wf]
 
+    # NSW 'Warwick Farm' preview must NOT bleed onto QLD Warwick (slug warwick-farm, state=QLD)
+    wf_vid = [{
+        "video_id": "NwfvJHbvPk0",
+        "channel": "Racenet",
+        "title": "Trainer discusses his Warwick Farm runners",
+        "description": "Warwick Farm NSW preview.",
+        "published_at": "2026-12-16T01:00:00+00:00",
+        "duration_seconds": 136,
+    }]
+    m_qld_warwick = match_videos_to_meeting(wf_vid, "Warwick Farm", aliases=["Warwick"], target_date_str="2026-12-17", state="QLD", tier="Provincial")
+    assert m_qld_warwick == []
+    m_nsw_wf = match_videos_to_meeting(wf_vid, "Warwick Farm", target_date_str="2026-12-16", state="NSW", tier="Metro")
+    assert [v["video_id"] for v in m_nsw_wf] == ["NwfvJHbvPk0"]
+
 
 def test_pre_race_intel_caches_ra_form_across_daily_runs():
     """Verify archive_pre_race_intel / load_archived_ra_form caches Form.aspx parses across morning-ingest runs."""
