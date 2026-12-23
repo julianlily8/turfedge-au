@@ -1,0 +1,33 @@
+name: Smoke Test v1.2 Live (Read-Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "Target date (YYYY-MM-DD)"
+        required: false
+        default: "2026-12-23"
+
+jobs:
+  smoke_test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pipeline/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r pipeline/requirements.txt
+
+      - name: Run strictly read-only live v1.2 Firestore smoke test (0 writes, 0 artifacts)
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          PYTHONPATH=. python -m pipeline.src.jobs.smoke_test_v12_live \
+            --date "${{ github.event.inputs.date || '2026-12-23' }}"
