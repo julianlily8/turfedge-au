@@ -5,6 +5,7 @@ import {
   getDocs,
   query,
   where,
+  orderBy,
   limit,
   Firestore,
 } from 'firebase/firestore';
@@ -61,7 +62,7 @@ export async function fetchRacesByDate(dateStr: string): Promise<RaceDoc[]> {
 export async function fetchAvailableDates(): Promise<string[]> {
   const db = getDb();
   if (!db) return [];
-  const q = query(collection(db, 'meetings'), limit(120));
+  const q = query(collection(db, 'meetings'), orderBy('date', 'desc'), limit(200));
   const snap = await getDocs(q);
   const dates = new Set<string>();
   snap.docs.forEach((d) => {

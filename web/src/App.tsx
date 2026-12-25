@@ -64,6 +64,8 @@ export default function App() {
   const [settlementError, setSettlementError] = useState<string | null>(null);
   const hasAutoSelectedRef = useRef<boolean>(false);
   const skipNextFetchDateRef = useRef<string | null>(null);
+  const settlementsRequestedRef = useRef<boolean>(false);
+  const auditRacesRequestedRef = useRef<boolean>(false);
 
   // Sync html.dark class + listen to system preference when no explicit override is saved
   useEffect(() => {
@@ -99,6 +101,16 @@ export default function App() {
     });
   };
 
+  const loadAuditRaces = async () => {
+    if (!isFirebaseConfigured) return;
+    try {
+      const allR = await fetchAllRacesForAudit();
+      setAuditRaces(allR);
+    } catch (err) {
+      console.error('Firestore audit races read error:', err);
+    }
+  };
+
   const loadSettlements = async () => {
     setLoadingSettlements(true);
     setSettlementError(null);
@@ -111,14 +123,13 @@ export default function App() {
       return;
     }
     try {
-      const [sList, allM, allR] = await Promise.all([
+      // Load lightweight settlements & meetings first so Results renders quickly
+      const [sList, allM] = await Promise.all([
         fetchSettlements(),
         fetchAllMeetingsForAudit(),
-        fetchAllRacesForAudit(),
       ]);
       setSettlements(sList);
       setAuditMeetings(allM);
-      setAuditRaces(allR);
     } catch (err) {
       console.error('Firestore settlements read error:', err);
       setSettlementError('Could not load results right now. Try refreshing in a moment.');
@@ -136,6 +147,10 @@ export default function App() {
       setMeetings(demo.meetings);
       setRaces(demo.races);
       setLoadingRaces(false);
+      if (!settlementsRequestedRef.current) {
+        settlementsRequestedRef.current = true;
+        void loadSettlements();
+      }
       return;
     }
 
@@ -177,12 +192,25 @@ export default function App() {
       setRaces([]);
     } finally {
       setLoadingRaces(false);
+      if (!settlementsRequestedRef.current) {
+        settlementsRequestedRef.current = true;
+        void loadSettlements();
+      }
     }
   };
 
   useEffect(() => {
-    loadSettlements();
-  }, []);
+    if (activeTab === 'profitability') {
+      if (!settlementsRequestedRef.current) {
+        settlementsRequestedRef.current = true;
+        void loadSettlements();
+      }
+      if (!auditRacesRequestedRef.current) {
+        auditRacesRequestedRef.current = true;
+        void loadAuditRaces();
+      }
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (skipNextFetchDateRef.current === selectedDate) {
@@ -195,8 +223,13 @@ export default function App() {
   }, [selectedDate]);
 
   const handleRefreshAll = () => {
+    settlementsRequestedRef.current = true;
     loadRaceDay(selectedDate, false);
     loadSettlements();
+    if (activeTab === 'profitability' || auditRacesRequestedRef.current) {
+      auditRacesRequestedRef.current = true;
+      void loadAuditRaces();
+    }
   };
 
   const combinedRaces = [...races, ...manualRaces];

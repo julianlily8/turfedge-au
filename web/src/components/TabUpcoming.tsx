@@ -548,9 +548,9 @@ export function TabUpcoming({
                 </button>
               </div>
             </div>
-            <div className="flex items-center gap-1.5 sm:gap-2 sm:pr-5">
-              <span className="w-[58px] text-center sm:w-[66px]">Market</span>
-              <span className="w-[58px] text-center sm:w-[66px]">Rated</span>
+            <div className="flex items-center gap-1 sm:gap-2 sm:pr-5">
+              <span className="w-[54px] text-center sm:w-[66px]">Market</span>
+              <span className="w-[54px] text-center sm:w-[66px]">Rated</span>
             </div>
           </div>
 
@@ -644,21 +644,21 @@ export function TabUpcoming({
                   </div>
 
                   {/* Right: Market Move Tick + Fixed-Width Market & Rated Odds Cells */}
-                  <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
+                  <div className="flex shrink-0 items-center gap-1 sm:gap-2">
                     <MarketMoveTick
                       direction={runner.market_fluc?.direction}
                       pct={runner.market_fluc?.fluc_pct}
                     />
 
                     <div
-                      className="font-display flex h-9 w-[58px] items-center justify-center rounded bg-[var(--market-pill)] text-[15px] font-bold text-[var(--ink)] tabular-nums sm:w-[66px] sm:text-base"
+                      className="font-display flex h-9 w-[54px] items-center justify-center rounded bg-[var(--market-pill)] text-[14px] font-bold text-[var(--ink)] tabular-nums sm:w-[66px] sm:text-base"
                       title="Live Market Odds"
                     >
                       {runner.live_win > 0 ? `$${runner.live_win.toFixed(2)}` : '—'}
                     </div>
 
                     <div
-                      className={`font-display flex h-9 w-[58px] items-center justify-center rounded border-[1.5px] text-[15px] font-bold tabular-nums sm:w-[66px] sm:text-base ${
+                      className={`font-display flex h-9 w-[54px] items-center justify-center rounded border-[1.5px] text-[14px] font-bold tabular-nums sm:w-[66px] sm:text-base ${
                         isValue
                           ? 'border-[#E05A2B] bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
                           : 'border-[var(--rated-border)] bg-[var(--rated-bg)] text-[var(--rated-text)]'
