@@ -1,9 +1,36 @@
 @import "tailwindcss";
 
+:root {
+  --brand-petrol: #0D3B4C;
+  --brand-petrol-hover: #0A2E3B;
+  --brand-coral: #E05A2B;
+  --brand-coral-text: #C2461B;
+  --value-tint: #FFF2EC;
+  --canvas: #F2F5F7;
+  --surface: #FFFFFF;
+  --hairline: #DDE4E9;
+  --market-pill: #EEF2F4;
+  --ink: #112027;
+  --ink-muted: #52646D;
+  --pos: #147D55;
+  --neg: #C0392B;
+}
+
 @layer base {
-  body {
-    font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  html {
+    background-color: var(--canvas);
+    color: var(--ink);
   }
+
+  body {
+    font-family: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background-color: var(--canvas);
+    color: var(--ink);
+  }
+}
+
+.font-display {
+  font-family: "Barlow Condensed", "DM Sans", ui-sans-serif, system-ui, sans-serif;
 }
 
 .tabular-nums {

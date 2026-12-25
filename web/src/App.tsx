@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { Activity, BarChart3, CalendarClock, Cloud, Database, RefreshCw } from 'lucide-react';
+import { CalendarClock, Cloud, HelpCircle, RefreshCw } from 'lucide-react';
 import {
   fetchAllMeetingsForAudit,
   fetchAllRacesForAudit,
@@ -13,6 +13,8 @@ import { buildDemoPreviewData } from './lib/sampleData';
 import type { MeetingDoc, RaceDoc, SettlementDoc } from './lib/types';
 import { TabUpcoming } from './components/TabUpcoming';
 import { TabProfitability } from './components/TabProfitability';
+import { FormlineLogo } from './components/FormlineLogo';
+import { HowRatingsWorkModal } from './components/HowRatingsWorkModal';
 
 function getTodaySydneyIso(): string {
   try {
@@ -30,6 +32,7 @@ function getTodaySydneyIso(): string {
 export default function App() {
   const todayIso = getTodaySydneyIso();
   const [activeTab, setActiveTab] = useState<'upcoming' | 'profitability'>('upcoming');
+  const [showRatingsModal, setShowRatingsModal] = useState<boolean>(false);
   const [dates, setDates] = useState<string[]>([todayIso]);
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [meetings, setMeetings] = useState<MeetingDoc[]>([]);
@@ -44,8 +47,6 @@ export default function App() {
   const [settlementError, setSettlementError] = useState<string | null>(null);
   const hasAutoSelectedRef = useRef<boolean>(false);
 
-  // Tab 2 (Settlements & Coverage Audit) is completely decoupled from Tab 1's date/meetings queries
-  // and NEVER substitutes hardcoded mock data when Firebase is configured.
   const loadSettlements = async () => {
     setLoadingSettlements(true);
     setSettlementError(null);
@@ -68,14 +69,12 @@ export default function App() {
       setAuditRaces(allR);
     } catch (err) {
       console.error('Firestore settlements read error:', err);
-      setSettlementError('Could not load settlements from Firestore. Try refreshing in a moment.');
+      setSettlementError('Could not load results right now. Try refreshing in a moment.');
     } finally {
       setLoadingSettlements(false);
     }
   };
 
-  // Tab 1 (Upcoming & Recent Races) loads independently and lets users browse
-  // recent/yesterday meetings automatically before today's 8:27 AM AEDT ingestion runs.
   const loadRaceDay = async (targetDate: string, allowAutoFallback: boolean) => {
     setLoadingRaces(true);
     setFallbackDateNotice(null);
@@ -100,8 +99,6 @@ export default function App() {
       );
       setDates(mergedDates);
 
-      // Before 8:27 AM AEDT when today's meetings aren't ingested yet, auto-display
-      // the latest available meeting date from Firestore instead of an empty screen or mock data.
       if (allowAutoFallback && mList.length === 0 && rList.length === 0 && availDates.length > 0) {
         const latestAvailable = availDates[0];
         if (latestAvailable && latestAvailable !== targetDate) {
@@ -113,7 +110,7 @@ export default function App() {
           setMeetings(prevM);
           setRaces(prevR);
           setFallbackDateNotice(
-            `Today's (${todayIso}) card ingests at 8:27 AM AEDT — showing latest available Firestore meetings (${latestAvailable}).`
+            `Today’s (${todayIso}) cards publish in the morning — showing the latest available cards (${latestAvailable}).`
           );
           return;
         }
@@ -130,12 +127,10 @@ export default function App() {
     }
   };
 
-  // Load real settlements once on mount (decoupled from selectedDate)
   useEffect(() => {
     loadSettlements();
   }, []);
 
-  // Load meetings/races whenever selectedDate changes
   useEffect(() => {
     const allowAuto = !hasAutoSelectedRef.current && selectedDate === todayIso;
     hasAutoSelectedRef.current = true;
@@ -151,96 +146,97 @@ export default function App() {
   const loading = loadingRaces || loadingSettlements;
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100">
-      {/* Top Navigation Bar */}
-      <header className="sticky top-0 z-30 border-b border-slate-800/80 bg-slate-950/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3">
-          <div className="flex items-center gap-3">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-emerald-400 to-teal-600 font-black text-slate-950 shadow-lg shadow-emerald-500/20">
-              TE
-            </div>
-            <div>
-              <div className="flex items-center gap-2">
-                <h1 className="text-base font-extrabold tracking-tight text-white">TurfEdge AU</h1>
-              </div>
-              <p className="text-[11px] text-slate-400">
-                25-Point Rating Engine · Market Flucs · Sectionals · POT% Tracker
-              </p>
-            </div>
-          </div>
+    <div className="min-h-screen bg-[#F2F5F7] text-[#112027]">
+      {/* Solid Deep Petrol Navigation Header */}
+      <header className="sticky top-0 z-30 border-b border-[#092A37] bg-[#0D3B4C]">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4">
+          <div className="flex items-center gap-6">
+            <button
+              type="button"
+              onClick={() => setActiveTab('upcoming')}
+              className="py-3 text-left focus:outline-none"
+            >
+              <FormlineLogo variant="onPetrol" />
+            </button>
 
-          <div className="flex items-center gap-2">
-            <div className="inline-flex rounded-xl border border-slate-800 bg-slate-900 p-1">
+            <nav className="flex items-stretch gap-1" aria-label="Primary">
               <button
                 type="button"
                 onClick={() => setActiveTab('upcoming')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                className={`relative px-3.5 py-4 text-sm font-semibold transition ${
                   activeTab === 'upcoming'
-                    ? 'bg-emerald-500 text-slate-950 shadow'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'text-white'
+                    : 'text-white/70 hover:text-white'
                 }`}
               >
-                <Activity className="h-3.5 w-3.5" /> Upcoming Races &amp; Bets
+                Racecards
+                {activeTab === 'upcoming' && (
+                  <span className="absolute inset-x-0 bottom-0 h-[3px] bg-[#E05A2B]" />
+                )}
               </button>
               <button
                 type="button"
                 onClick={() => setActiveTab('profitability')}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-semibold transition ${
+                className={`relative inline-flex items-center gap-2 px-3.5 py-4 text-sm font-semibold transition ${
                   activeTab === 'profitability'
-                    ? 'bg-emerald-500 text-slate-950 shadow'
-                    : 'text-slate-400 hover:text-slate-200'
+                    ? 'text-white'
+                    : 'text-white/70 hover:text-white'
                 }`}
               >
-                <BarChart3 className="h-3.5 w-3.5" /> Results &amp; Profitability
-                {isFirebaseConfigured && (
-                  <span
-                    className={`rounded-full px-1.5 py-0.2 text-[10px] font-bold tabular-nums ${
-                      activeTab === 'profitability'
-                        ? 'bg-slate-950/20 text-slate-950'
-                        : 'bg-slate-800 text-slate-300'
-                    }`}
-                  >
-                    {settlements.length}
-                  </span>
+                <span>Results</span>
+                {activeTab === 'profitability' && (
+                  <span className="absolute inset-x-0 bottom-0 h-[3px] bg-[#E05A2B]" />
                 )}
               </button>
-            </div>
+            </nav>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setShowRatingsModal(true)}
+              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-white/80 transition hover:bg-white/10 hover:text-white"
+            >
+              <HelpCircle className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">How Ratings Work</span>
+            </button>
 
             <button
               type="button"
               onClick={handleRefreshAll}
-              title="Refresh from Cloud Firestore"
-              className="rounded-xl border border-slate-800 bg-slate-900 p-2 text-slate-300 hover:border-slate-700 hover:text-white"
+              title="Refresh data"
+              aria-label="Refresh data"
+              className="rounded-md border border-white/15 bg-white/5 p-1.5 text-white/85 transition hover:bg-white/15 hover:text-white"
             >
-              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin text-emerald-400' : ''}`} />
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin text-[#E05A2B]' : ''}`} />
             </button>
           </div>
         </div>
       </header>
 
-      {/* Status Banners (Only offline unconfigured preview OR helpful Tab 1 date notice) */}
+      {/* Subtle Daylight Status Banners */}
       {!isFirebaseConfigured && (
-        <div className="border-b border-amber-500/20 bg-amber-500/10 px-4 py-2 text-center text-xs text-amber-200">
+        <div className="border-b border-[#DDE4E9] bg-[#FFF2EC] px-4 py-2 text-center text-xs text-[#C2461B]">
           <Cloud className="mr-1.5 inline h-3.5 w-3.5" />
-          Local Preview Mode — Firebase web env variables are not configured.
+          Local preview mode — showing sample Australian cards and results.
         </div>
       )}
 
       {isFirebaseConfigured && activeTab === 'upcoming' && fallbackDateNotice && (
-        <div className="border-b border-sky-500/20 bg-sky-500/10 px-4 py-2 text-center text-xs text-sky-200">
-          <CalendarClock className="mr-1.5 inline h-3.5 w-3.5" />
+        <div className="border-b border-[#DDE4E9] bg-white px-4 py-2 text-center text-xs text-[#52646D]">
+          <CalendarClock className="mr-1.5 inline h-3.5 w-3.5 text-[#0D3B4C]" />
           {fallbackDateNotice}
         </div>
       )}
 
       {settlementError && activeTab === 'profitability' && (
-        <div className="border-b border-rose-500/20 bg-rose-500/10 px-4 py-2 text-center text-xs text-rose-200">
+        <div className="border-b border-[#C0392B]/20 bg-[#FEF2F2] px-4 py-2 text-center text-xs text-[#C0392B]">
           {settlementError}
         </div>
       )}
 
-      {/* Main Content — strictly conditional mount so Recharts SVG nodes unmount completely on Tab 1 */}
-      <main className="mx-auto max-w-7xl px-4 py-6">
+      {/* Main Content */}
+      <main className="mx-auto max-w-6xl px-4 py-5">
         {activeTab === 'upcoming' && (
           <div key="tab-upcoming">
             <TabUpcoming
@@ -250,6 +246,7 @@ export default function App() {
               meetings={meetings}
               races={combinedRaces}
               onManualRaceAdded={(r) => setManualRaces((prev) => [r, ...prev])}
+              onOpenRatingsHelp={() => setShowRatingsModal(true)}
             />
           </div>
         )}
@@ -261,15 +258,17 @@ export default function App() {
               auditRaces={auditRaces}
               selectedDate={selectedDate}
               loading={loadingSettlements}
+              onOpenRatingsHelp={() => setShowRatingsModal(true)}
             />
           </div>
         )}
       </main>
 
-      <footer className="border-t border-slate-900 py-5 text-center text-[11px] text-slate-500">
-        <Database className="mr-1 inline h-3 w-3" />
-        TurfEdge AU · Quantitative Thoroughbred Ratings, Market Fluctuations &amp; Standardized Unit Ledger
+      <footer className="mt-8 border-t border-[#DDE4E9] bg-white py-4 text-center text-xs text-[#52646D]">
+        Formline · Australian Racecards, Rated Prices &amp; Results
       </footer>
+
+      <HowRatingsWorkModal open={showRatingsModal} onClose={() => setShowRatingsModal(false)} />
     </div>
   );
 }

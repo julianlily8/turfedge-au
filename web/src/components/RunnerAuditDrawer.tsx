@@ -1,12 +1,45 @@
-import type { AuditFactor, ScoredRunner } from '../lib/types';
+import { useEffect } from 'react';
+import { ArrowRight, X } from 'lucide-react';
+import type { AuditFactor, RaceDoc, ScoredRunner } from '../lib/types';
 import { FACTOR_DEFINITIONS, NEUTRAL_SCORE, NO_DATA_LABEL } from '../lib/localScorer23pt';
+import {
+  FORM_GROUP_ORDER,
+  cleanFactorReason,
+  formatFormString,
+  getFormGroupForFactor,
+  getPlainFactorLabel,
+  type FormGroupName,
+} from '../lib/plainLabels';
+import { JockeySilk } from './JockeySilk';
 
-export function RunnerAuditDrawer({ runner }: { runner: ScoredRunner }) {
-  // Always surface all 25 factors cleanly, never omitting flat/neutral factors
+interface RunnerAuditDrawerProps {
+  runner: ScoredRunner | null;
+  race?: RaceDoc | null;
+  onClose: () => void;
+}
+
+export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerProps) {
+  useEffect(() => {
+    if (!runner) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [runner, onClose]);
+
+  if (!runner) return null;
+
+  const sourceAudit: AuditFactor[] =
+    runner.locked_audit_23pt && runner.locked_audit_23pt.length > 0
+      ? runner.locked_audit_23pt
+      : runner.audit_23pt || [];
+
   const existingMap = new Map<string, AuditFactor>();
-  (runner.audit_23pt || []).forEach((f) => existingMap.set(f.key, f));
+  sourceAudit.forEach((f) => existingMap.set(f.key, f));
 
-  const all25: AuditFactor[] = FACTOR_DEFINITIONS.map((def) => {
+  // Include active factors (weight > 0) cleanly mapped into the 8 plain-English groups
+  const factors: AuditFactor[] = FACTOR_DEFINITIONS.map((def) => {
     const found = existingMap.get(def.key);
     if (found) return found;
     return {
@@ -15,97 +48,205 @@ export function RunnerAuditDrawer({ runner }: { runner: ScoredRunner }) {
       category: def.category,
       weight: def.weight,
       score: NEUTRAL_SCORE,
-      weighted_points: Math.round(((NEUTRAL_SCORE / 10) * def.weight) * 1000) / 1000,
+      weighted_points: Math.round((NEUTRAL_SCORE / 10) * def.weight * 1000) / 1000,
       has_data: false,
       reason: NO_DATA_LABEL,
     };
+  }).filter((f) => f.weight > 0);
+
+  const grouped = new Map<FormGroupName, AuditFactor[]>();
+  FORM_GROUP_ORDER.forEach((g) => grouped.set(g, []));
+  factors.forEach((f) => {
+    const grp = getFormGroupForFactor(f.key);
+    grouped.get(grp)?.push(f);
   });
 
-  const categories = Array.from(new Set(all25.map((f) => f.category)));
-  const liveCount = all25.filter((f) => f.has_data).length;
-  const neutralCount = all25.length - liveCount;
+  const spRaw =
+    race?.final_sp_by_runner?.[String(runner.runner_number)] ??
+    race?.final_sp_by_runner?.[runner.runner_number as unknown as string];
+  const spPrice = typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
+  const openPrice = runner.opening_win > 1 ? runner.opening_win : null;
+  const currentPrice = runner.live_win > 1 ? runner.live_win : null;
+  const formStr = formatFormString(runner.last_twenty_starts);
+
+  const flucDir = runner.market_fluc?.direction || 'Steady';
+  const flucPct = runner.market_fluc?.fluc_pct ?? 0;
 
   return (
-    <div className="border-t border-slate-800 bg-slate-950/90 p-4">
-      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h4 className="text-sm font-semibold text-slate-100">
-            25-Point Audit Breakdown — #{runner.runner_number} {runner.name}
-          </h4>
-          <p className="text-xs text-slate-400">
-            Composite {runner.composite_score.toFixed(1)}/100 · Rated ${runner.rated_price.toFixed(2)} vs Live $
-            {runner.live_win > 0 ? runner.live_win.toFixed(2) : '—'}
-            {runner.ai_note ? ` · ${runner.ai_note}` : ''}
-          </p>
-        </div>
-        <div className="flex items-center gap-2 text-[10px] font-bold">
-          <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2.5 py-0.5 text-emerald-300">
-            {liveCount} LIVE
-          </span>
-          <span className="rounded-full border border-slate-700 bg-slate-800/80 px-2.5 py-0.5 text-slate-400">
-            {neutralCount} NEUTRAL 5.0
-          </span>
-        </div>
-      </div>
-
-      <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-3">
-        {categories.map((cat) => (
-          <div key={cat} className="rounded-xl border border-slate-800/80 bg-slate-900/60 p-3">
-            <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-emerald-400">
-              {cat}
-            </div>
-            <div className="space-y-2.5">
-              {all25
-                .filter((f) => f.category === cat)
-                .map((f) => {
-                  const pct = Math.min(100, Math.max(0, (f.score / 10) * 100));
-                  const barColor = !f.has_data
-                    ? 'bg-slate-600'
-                    : f.score >= 7.0
-                    ? 'bg-emerald-500'
-                    : f.score >= 5.5
-                    ? 'bg-sky-500'
-                    : f.score >= 4.5
-                    ? 'bg-slate-400'
-                    : 'bg-rose-500';
-                  return (
-                    <div key={f.key} className="text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 items-center gap-1.5">
-                          <span className="truncate font-medium text-slate-200">{f.label}</span>
-                          {f.has_data ? (
-                            <span className="shrink-0 rounded bg-emerald-500/15 px-1.5 py-0.2 text-[9px] font-bold uppercase tracking-wide text-emerald-300 ring-1 ring-emerald-500/30">
-                              LIVE
-                            </span>
-                          ) : (
-                            <span className="shrink-0 rounded bg-slate-800 px-1.5 py-0.2 text-[9px] font-bold uppercase tracking-wide text-slate-400 ring-1 ring-slate-700">
-                              NEUTRAL 5.0
-                            </span>
-                          )}
-                        </div>
-                        <span className="shrink-0 tabular-nums text-[11px] text-slate-300">
-                          <strong
-                            className={
-                              !f.has_data ? 'text-slate-400' : f.score >= 7 ? 'text-emerald-400' : 'text-slate-100'
-                            }
-                          >
-                            {f.score.toFixed(1)}
-                          </strong>
-                          /10 <span className="text-slate-500">({f.weight}% · +{f.weighted_points.toFixed(2)})</span>
-                        </span>
-                      </div>
-                      <div className="my-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                        <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
-                      </div>
-                      <p className={`text-[11px] leading-snug ${f.has_data ? 'text-slate-400' : 'italic text-slate-500'}`}>
-                        {f.reason}
-                      </p>
-                    </div>
-                  );
-                })}
+    <div
+      className="fixed inset-0 z-50 flex justify-end bg-[#112027]/40"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Form Breakdown for ${runner.name}`}
+      onClick={onClose}
+    >
+      <div
+        className="flex h-full w-full max-w-md flex-col border-l border-[#DDE4E9] bg-white shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {/* Slide-over Header */}
+        <div className="flex items-start justify-between gap-3 border-b border-[#DDE4E9] bg-[#0D3B4C] px-5 py-4 text-white">
+          <div className="flex min-w-0 items-center gap-3">
+            <JockeySilk
+              runnerName={runner.name}
+              runnerNumber={runner.runner_number}
+              silkUrl={runner.silk_url}
+              size={34}
+            />
+            <div className="min-w-0">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-white/70">
+                Form Breakdown
+                {race ? ` · ${race.meeting_name} R${race.race_number}` : ''}
+              </div>
+              <h3 className="font-display truncate text-xl font-bold tracking-wide text-white">
+                {runner.runner_number}. {runner.name}{' '}
+                <span className="font-sans text-xs font-normal text-white/75">({runner.barrier})</span>
+              </h3>
+              <p className="truncate text-xs text-white/80">
+                {runner.jockey || 'TBC'} · {runner.trainer || 'TBC'} ·{' '}
+                <span className="tabular-nums">
+                  {runner.weight_carried.toFixed(1)}kg
+                  {runner.apprentice_claim_kg > 0 ? ` (-${runner.apprentice_claim_kg}kg)` : ''}
+                </span>
+                {formStr ? ` · ${formStr}` : ''}
+              </p>
             </div>
           </div>
-        ))}
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close form breakdown"
+            className="rounded-md p-1 text-white/75 hover:bg-white/10 hover:text-white"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Open -> Current -> SP Movement Strip + Rated Summary */}
+        <div className="border-b border-[#DDE4E9] bg-[#F2F5F7] px-5 py-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 tabular-nums">
+              <div>
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#52646D]">Open</div>
+                <div className="font-display text-base font-bold text-[#52646D]">
+                  {openPrice ? `$${openPrice.toFixed(2)}` : '—'}
+                </div>
+              </div>
+              <ArrowRight className="h-3.5 w-3.5 text-[#52646D]/60" />
+              <div>
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#52646D]">Current</div>
+                <div className="font-display text-base font-bold text-[#112027]">
+                  {currentPrice ? `$${currentPrice.toFixed(2)}` : '—'}
+                </div>
+              </div>
+              <ArrowRight className="h-3.5 w-3.5 text-[#52646D]/60" />
+              <div>
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#52646D]">SP</div>
+                <div className="font-display text-base font-bold text-[#112027]">
+                  {spPrice ? `$${spPrice.toFixed(2)}` : '—'}
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 tabular-nums">
+              <div className="text-right">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[#52646D]">Rated</div>
+                <div
+                  className={`font-display rounded border px-2 py-0.5 text-base font-bold leading-tight ${
+                    runner.is_value_overlay
+                      ? 'border-[#E05A2B] bg-[#FFF2EC] text-[#C2461B]'
+                      : 'border-[#0D3B4C] bg-white text-[#0D3B4C]'
+                  }`}
+                >
+                  ${runner.rated_price.toFixed(2)}
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[#52646D] tabular-nums">
+            <span>
+              Market move:{' '}
+              <strong
+                className={
+                  flucDir === 'Firmer'
+                    ? 'text-[#147D55]'
+                    : flucDir === 'Drifter'
+                    ? 'text-[#C0392B]'
+                    : 'text-[#112027]'
+                }
+              >
+                {flucDir}
+                {Math.abs(flucPct) >= 1 ? ` (${flucPct > 0 ? '+' : ''}${flucPct.toFixed(0)}%)` : ''}
+              </strong>
+            </span>
+            <span>
+              Rating <strong className="text-[#112027]">{runner.composite_score.toFixed(1)}</strong> / 100 ·{' '}
+              Win <strong className="text-[#112027]">{(runner.probabilities.win * 100).toFixed(0)}%</strong>
+            </span>
+          </div>
+
+          {runner.ai_note && (
+            <p className="mt-2 rounded border border-[#DDE4E9] bg-white px-2.5 py-1.5 text-xs leading-snug text-[#112027]">
+              {runner.ai_note}
+            </p>
+          )}
+        </div>
+
+        {/* Plain-English 8-Group Breakdown List */}
+        <div className="flex-1 overflow-y-auto px-5 py-4">
+          <div className="divide-y divide-[#DDE4E9]">
+            {FORM_GROUP_ORDER.map((groupName) => {
+              const items = grouped.get(groupName) || [];
+              if (items.length === 0) return null;
+              const avgScore = items.reduce((acc, item) => acc + item.score, 0) / items.length;
+              return (
+                <section key={groupName} className="py-3 first:pt-0 last:pb-0">
+                  <div className="mb-2 flex items-center justify-between">
+                    <h4 className="text-xs font-bold uppercase tracking-wider text-[#0D3B4C]">{groupName}</h4>
+                    <span className="text-xs font-semibold text-[#52646D] tabular-nums">
+                      {avgScore.toFixed(1)} / 10
+                    </span>
+                  </div>
+                  <div className="space-y-2.5">
+                    {items.map((f) => {
+                      const hasData = f.populated ?? f.has_data;
+                      const pct = Math.min(100, Math.max(0, (f.score / 10) * 100));
+                      const barColor = !hasData
+                        ? 'bg-[#CBD5DC]'
+                        : f.score >= 6.8
+                        ? 'bg-[#147D55]'
+                        : f.score >= 5.3
+                        ? 'bg-[#0D3B4C]'
+                        : f.score >= 4.5
+                        ? 'bg-[#94A3B8]'
+                        : 'bg-[#C0392B]';
+                      return (
+                        <div key={f.key} className="text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-[#112027]">
+                              {getPlainFactorLabel(f.key, f.label)}
+                            </span>
+                            <span className="shrink-0 tabular-nums font-semibold text-[#112027]">
+                              {f.score.toFixed(1)}
+                              <span className="font-normal text-[#52646D]">/10</span>
+                            </span>
+                          </div>
+                          <div className="my-1 h-1.5 w-full overflow-hidden rounded-full bg-[#EEF2F4]">
+                            <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
+                          </div>
+                          <p className="text-[11px] leading-snug text-[#52646D]">
+                            {cleanFactorReason(f.reason, hasData)}
+                          </p>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </section>
+              );
+            })}
+          </div>
+        </div>
       </div>
     </div>
   );

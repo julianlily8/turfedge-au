@@ -60,6 +60,7 @@ export interface ScoredRunner {
   market_fluc: MarketFluc;
   probabilities: RunnerProbabilities;
   audit_23pt: AuditFactor[];
+  locked_audit_23pt?: AuditFactor[];
   ai_note?: string;
 }
 
@@ -240,6 +241,7 @@ export interface RaceDoc {
     first4: ExoticTicket | null;
   };
   results?: RaceResultEntry[];
+  final_sp_by_runner?: Record<string, number>;
   ai_summary?: string;
   ai_model?: string | null;
   baseline_analyzed?: boolean;
