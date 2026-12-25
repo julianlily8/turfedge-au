@@ -200,6 +200,7 @@ export default function App() {
   };
 
   useEffect(() => {
+    window.scrollTo({ top: 0 });
     if (activeTab === 'profitability') {
       if (!settlementsRequestedRef.current) {
         settlementsRequestedRef.current = true;

@@ -491,6 +491,14 @@ export function TabProfitability({
     );
   };
 
+  if (loading && settlements.length === 0) {
+    return (
+      <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-6 py-12 text-center">
+        <p className="text-sm font-medium text-[var(--ink-muted)]">Loading results…</p>
+      </div>
+    );
+  }
+
   if (!loading && settlements.length === 0) {
     return (
       <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-6 py-12 text-center">
@@ -648,10 +656,12 @@ export function TabProfitability({
             )}
           </div>
           <div className="flex items-center gap-3 tabular-nums">
-            <span>
-              {overallAudit.trackedSettled}/{overallAudit.trackedFinished} settled
-              {totalPending > 0 ? ` · ${totalPending} pending` : ''}
-            </span>
+            {overallAudit.trackedFinished > 0 && (
+              <span>
+                {overallAudit.trackedSettled}/{overallAudit.trackedFinished} settled
+                {totalPending > 0 ? ` · ${totalPending} pending` : ''}
+              </span>
+            )}
             {onOpenRatingsHelp && (
               <button
                 type="button"
