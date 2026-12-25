@@ -453,6 +453,7 @@ export function TabProfitability({
     [stats.categories, allowedCategorySet, modelView]
   );
 
+  const winAll = stats.categories.find((c) => c.key === 'win_all');
   const winOverlay = stats.categories.find((c) => c.key === 'win_overlay');
   const totalPending = overallAudit.missingRaces.length + overallAudit.missingQuaddies.length;
 
@@ -803,7 +804,20 @@ export function TabProfitability({
             {stats.overall.bets}
           </div>
           <div className="mt-1.5 text-xs text-[var(--ink-muted)] tabular-nums">
-            {winOverlay ? `${winOverlay.bets} Value Play${winOverlay.bets === 1 ? '' : 's'}` : 'Top Picks'}
+            {winOverlay ? (
+              <>
+                <span>
+                  {winOverlay.bets} Value Play{winOverlay.bets === 1 ? '' : 's'}
+                </span>
+                {winAll && winAll.bets > 0 && winOverlay.bets === 0 && (
+                  <span className="mt-0.5 block text-[11px] leading-snug text-[var(--ink-muted)]/85">
+                    Strict vs. market margin
+                  </span>
+                )}
+              </>
+            ) : (
+              'Top Picks'
+            )}
           </div>
         </div>
 
@@ -990,12 +1004,16 @@ export function TabProfitability({
                   </td>
                   <td className="px-4 py-2.5 text-right text-[var(--ink-muted)]">{c.bets}</td>
                   <td className="px-4 py-2.5 text-right text-[var(--ink-muted)]">{c.wins}</td>
-                  <td className="px-4 py-2.5 text-right text-[var(--ink-muted)]">{c.strikeRatePct.toFixed(1)}%</td>
+                  <td className="px-4 py-2.5 text-right text-[var(--ink-muted)]">
+                    {c.bets > 0 ? `${c.strikeRatePct.toFixed(1)}%` : '—'}
+                  </td>
                   <td className="px-4 py-2.5 text-right text-[var(--ink-muted)]">${c.totalStaked.toFixed(2)}</td>
                   <td className="px-4 py-2.5 text-right text-[var(--ink)]">${c.totalReturn.toFixed(2)}</td>
                   <td
                     className={`px-4 py-2.5 text-right font-semibold ${
-                      c.netProfit > 0
+                      c.bets <= 0
+                        ? 'text-[var(--ink-muted)]'
+                        : c.netProfit > 0
                         ? 'text-[var(--pos)]'
                         : c.netProfit < 0
                         ? 'text-[var(--neg)]'
@@ -1005,16 +1023,17 @@ export function TabProfitability({
                     {fmtSignedDollar(c.netProfit)}
                   </td>
                   <td
-                    className={`px-4 py-2.5 text-right font-bold ${
-                      c.potPct > 0
-                        ? 'text-[var(--pos)]'
+                    className={`px-4 py-2.5 text-right ${
+                      c.bets <= 0
+                        ? 'font-medium text-[var(--ink-muted)]'
+                        : c.potPct > 0
+                        ? 'font-bold text-[var(--pos)]'
                         : c.potPct < 0
-                        ? 'text-[var(--neg)]'
-                        : 'text-[var(--ink-muted)]'
+                        ? 'font-bold text-[var(--neg)]'
+                        : 'font-bold text-[var(--ink-muted)]'
                     }`}
                   >
-                    {c.potPct > 0 ? '+' : ''}
-                    {c.potPct.toFixed(1)}%
+                    {c.bets > 0 ? `${c.potPct > 0 ? '+' : ''}${c.potPct.toFixed(1)}%` : '—'}
                   </td>
                 </tr>
               ))}
