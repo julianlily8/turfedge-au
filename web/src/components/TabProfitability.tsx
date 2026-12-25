@@ -443,6 +443,16 @@ export function TabProfitability({
     saveOddsOverrides({});
   };
 
+  const visibleCategories = useMemo(
+    () =>
+      stats.categories.filter((c) => {
+        if (modelView === 'v1.2' && RETIRED_SRM_KEY_SET.has(c.key)) return false;
+        if (allowedCategorySet) return allowedCategorySet.has(c.key);
+        return true;
+      }),
+    [stats.categories, allowedCategorySet, modelView]
+  );
+
   const winOverlay = stats.categories.find((c) => c.key === 'win_overlay');
   const totalPending = overallAudit.missingRaces.length + overallAudit.missingQuaddies.length;
 
@@ -833,10 +843,14 @@ export function TabProfitability({
           </div>
           <div className="mt-1.5 text-xs text-[var(--ink-muted)] tabular-nums">
             Value Plays:{' '}
-            <strong className={(winOverlay?.potPct || 0) >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'}>
-              {(winOverlay?.potPct || 0) > 0 ? '+' : ''}
-              {(winOverlay?.potPct || 0).toFixed(1)}%
-            </strong>
+            {winOverlay && winOverlay.bets > 0 ? (
+              <strong className={winOverlay.potPct >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'}>
+                {winOverlay.potPct > 0 ? '+' : ''}
+                {winOverlay.potPct.toFixed(1)}%
+              </strong>
+            ) : (
+              <span className="font-medium text-[var(--ink-muted)]">—</span>
+            )}
           </div>
         </div>
       </div>
@@ -872,8 +886,8 @@ export function TabProfitability({
                   tick={{ fill: chartPalette.axis, fontSize: 11 }}
                   axisLine={false}
                   tickLine={false}
-                  tickFormatter={(v) => `$${v}`}
-                  width={54}
+                  tickFormatter={(v) => (Number(v) < 0 ? `-$${Math.abs(Number(v))}` : `$${v}`)}
+                  width={56}
                 />
                 <ReferenceLine y={0} stroke={chartPalette.zero} strokeWidth={1} />
                 <Tooltip
@@ -959,7 +973,7 @@ export function TabProfitability({
               </tr>
             </thead>
             <tbody className="divide-y divide-[var(--hairline)] tabular-nums">
-              {stats.categories.map((c) => (
+              {visibleCategories.map((c) => (
                 <tr key={c.key} className="hover:bg-[var(--surface-subtle)]">
                   <td className="whitespace-nowrap px-4 py-2.5 font-semibold text-[var(--ink)]">
                     {PLAIN_CATEGORY_LABELS[c.key] || c.label}
@@ -1294,7 +1308,9 @@ export function TabProfitability({
                                       {renderComboWithScratchings(b.comboText, b.scratchedRunners)}
                                     </div>
                                     {b.subText && (
-                                      <div className="mt-0.5 text-[10px] text-[var(--ink-muted)]">{b.subText}</div>
+                                      <div className="mt-0.5 text-[10px] text-[var(--ink-muted)]">
+                                        {b.subText.replace(/\s*\(raw Harville[^)]*\)/gi, '')}
+                                      </div>
                                     )}
                                   </div>
 

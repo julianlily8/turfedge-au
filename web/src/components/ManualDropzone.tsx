@@ -176,38 +176,63 @@ export function ManualDropzone({ onRaceScored }: Props) {
       </div>
 
       <div className="mt-3 grid grid-cols-2 gap-2 sm:grid-cols-5">
-        <input
-          value={meeting}
-          onChange={(e) => setMeeting(e.target.value)}
-          placeholder="Track"
-          className="rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] focus:border-[var(--rated-border)] focus:outline-none"
-        />
-        <input
-          type="number"
-          value={raceNumber}
-          onChange={(e) => setRaceNumber(Number(e.target.value))}
-          placeholder="Race #"
-          className="rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] tabular-nums focus:border-[var(--rated-border)] focus:outline-none"
-        />
-        <input
-          type="number"
-          value={distance}
-          onChange={(e) => setDistance(Number(e.target.value))}
-          placeholder="Distance (m)"
-          className="rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] tabular-nums focus:border-[var(--rated-border)] focus:outline-none"
-        />
-        <input
-          value={condition}
-          onChange={(e) => setCondition(e.target.value)}
-          placeholder="Track (e.g. Soft 5)"
-          className="rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] focus:border-[var(--rated-border)] focus:outline-none"
-        />
-        <input
-          value={rail}
-          onChange={(e) => setRail(e.target.value)}
-          placeholder="Rail (e.g. +4m)"
-          className="rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] focus:border-[var(--rated-border)] focus:outline-none"
-        />
+        <label className="block">
+          <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            Track
+          </span>
+          <input
+            value={meeting}
+            onChange={(e) => setMeeting(e.target.value)}
+            placeholder="Track"
+            className="w-full rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] focus:border-[var(--rated-border)] focus:outline-none"
+          />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            Race #
+          </span>
+          <input
+            type="number"
+            value={raceNumber}
+            onChange={(e) => setRaceNumber(Number(e.target.value))}
+            placeholder="Race #"
+            className="w-full rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] tabular-nums focus:border-[var(--rated-border)] focus:outline-none"
+          />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            Distance (m)
+          </span>
+          <input
+            type="number"
+            value={distance}
+            onChange={(e) => setDistance(Number(e.target.value))}
+            placeholder="Distance (m)"
+            className="w-full rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] tabular-nums focus:border-[var(--rated-border)] focus:outline-none"
+          />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            Surface
+          </span>
+          <input
+            value={condition}
+            onChange={(e) => setCondition(e.target.value)}
+            placeholder="Track (e.g. Soft 5)"
+            className="w-full rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] focus:border-[var(--rated-border)] focus:outline-none"
+          />
+        </label>
+        <label className="block">
+          <span className="mb-1 block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            Rail
+          </span>
+          <input
+            value={rail}
+            onChange={(e) => setRail(e.target.value)}
+            placeholder="Rail (e.g. +4m)"
+            className="w-full rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] focus:border-[var(--rated-border)] focus:outline-none"
+          />
+        </label>
       </div>
 
       <div

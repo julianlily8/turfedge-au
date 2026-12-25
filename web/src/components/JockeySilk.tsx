@@ -117,7 +117,7 @@ export function JockeySilk({
           alt={`${runnerName} silks`}
           width={size - 4}
           height={size - 4}
-          loading="lazy"
+          decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
           className="h-full w-full object-contain"

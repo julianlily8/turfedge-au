@@ -20,6 +20,7 @@ interface Props {
   onDateChange: (d: string) => void;
   meetings: MeetingDoc[];
   races: RaceDoc[];
+  loading?: boolean;
   onManualRaceAdded: (race: RaceDoc) => void;
   onOpenRatingsHelp?: () => void;
 }
@@ -85,6 +86,7 @@ export function TabUpcoming({
   onDateChange,
   meetings,
   races,
+  loading = false,
   onManualRaceAdded,
   onOpenRatingsHelp,
 }: Props) {
@@ -309,7 +311,12 @@ export function TabUpcoming({
         />
       )}
 
-      {!activeRace || !activeMeeting ? (
+      {loading && (!activeRace || !activeMeeting) ? (
+        <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-6 py-12 text-center">
+          <p className="text-sm font-semibold text-[var(--ink)]">Loading racecards…</p>
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">Fetching runners, silks, and rated prices.</p>
+        </div>
+      ) : !activeRace || !activeMeeting ? (
         <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-6 py-12 text-center">
           <p className="text-sm font-semibold text-[var(--ink)]">No racecards available for this date.</p>
           <p className="mt-1 text-xs text-[var(--ink-muted)]">

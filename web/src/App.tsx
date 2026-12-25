@@ -63,6 +63,7 @@ export default function App() {
   const [fallbackDateNotice, setFallbackDateNotice] = useState<string | null>(null);
   const [settlementError, setSettlementError] = useState<string | null>(null);
   const hasAutoSelectedRef = useRef<boolean>(false);
+  const skipNextFetchDateRef = useRef<string | null>(null);
 
   // Sync html.dark class + listen to system preference when no explicit override is saved
   useEffect(() => {
@@ -157,6 +158,7 @@ export default function App() {
             fetchMeetingsByDate(latestAvailable),
             fetchRacesByDate(latestAvailable),
           ]);
+          skipNextFetchDateRef.current = latestAvailable;
           setSelectedDate(latestAvailable);
           setMeetings(prevM);
           setRaces(prevR);
@@ -183,6 +185,10 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    if (skipNextFetchDateRef.current === selectedDate) {
+      skipNextFetchDateRef.current = null;
+      return;
+    }
     const allowAuto = !hasAutoSelectedRef.current && selectedDate === todayIso;
     hasAutoSelectedRef.current = true;
     loadRaceDay(selectedDate, allowAuto);
@@ -198,23 +204,23 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[var(--canvas)] text-[var(--ink)]">
-      {/* Solid Deep Petrol Navigation Header */}
+      {/* Solid Deep Petrol Navigation Header — 2-tier on <640px mobile for zero overlap, single-row on sm+ */}
       <header className="sticky top-0 z-30 border-b border-[#092A37] bg-[#0D3B4C]">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 sm:gap-4 sm:px-4">
-          <div className="flex min-w-0 items-center gap-3 sm:gap-6">
+          <div className="flex min-w-0 items-center gap-6">
             <button
               type="button"
               onClick={() => setActiveTab('upcoming')}
-              className="shrink-0 py-3 text-left focus:outline-none"
+              className="shrink-0 py-2.5 text-left focus:outline-none sm:py-3"
             >
               <FormlineLogo variant="onPetrol" />
             </button>
 
-            <nav className="flex items-stretch gap-0.5 sm:gap-1" aria-label="Primary">
+            <nav className="hidden items-stretch gap-1 sm:flex" aria-label="Primary">
               <button
                 type="button"
                 onClick={() => setActiveTab('upcoming')}
-                className={`relative px-2.5 py-4 text-sm font-semibold transition sm:px-3.5 ${
+                className={`relative px-3.5 py-4 text-sm font-semibold transition ${
                   activeTab === 'upcoming' ? 'text-white' : 'text-white/70 hover:text-white'
                 }`}
               >
@@ -226,7 +232,7 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('profitability')}
-                className={`relative inline-flex items-center gap-2 px-2.5 py-4 text-sm font-semibold transition sm:px-3.5 ${
+                className={`relative inline-flex items-center gap-2 px-3.5 py-4 text-sm font-semibold transition ${
                   activeTab === 'profitability' ? 'text-white' : 'text-white/70 hover:text-white'
                 }`}
               >
@@ -244,7 +250,7 @@ export default function App() {
               onClick={() => setShowRatingsModal(true)}
               aria-label="How Ratings Work"
               title="How Ratings Work"
-              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-white/85 transition hover:bg-white/10 hover:text-white sm:px-2.5"
+              className="inline-flex items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-2 py-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 hover:text-white sm:border-transparent sm:bg-transparent sm:px-2.5"
             >
               <HelpCircle className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
               <span className="hidden md:inline">How Ratings Work</span>
@@ -255,7 +261,7 @@ export default function App() {
               onClick={toggleTheme}
               title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
               aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-              className="rounded-md border border-white/15 bg-white/5 p-1.5 text-white/85 transition hover:bg-white/15 hover:text-white"
+              className="rounded-md border border-white/15 bg-white/5 p-1.5 text-white/90 transition hover:bg-white/15 hover:text-white"
             >
               {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
@@ -265,12 +271,43 @@ export default function App() {
               onClick={handleRefreshAll}
               title="Refresh data"
               aria-label="Refresh data"
-              className="rounded-md border border-white/15 bg-white/5 p-1.5 text-white/85 transition hover:bg-white/15 hover:text-white"
+              className="rounded-md border border-white/15 bg-white/5 p-1.5 text-white/90 transition hover:bg-white/15 hover:text-white"
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin text-[#E05A2B]' : ''}`} />
             </button>
           </div>
         </div>
+
+        {/* Clean Mobile Sub-Nav Row (<640px) */}
+        <nav
+          className="grid grid-cols-2 border-t border-white/10 bg-[#0A2F3D] sm:hidden"
+          aria-label="Primary mobile"
+        >
+          <button
+            type="button"
+            onClick={() => setActiveTab('upcoming')}
+            className={`relative py-2.5 text-center text-xs font-semibold tracking-wide transition ${
+              activeTab === 'upcoming' ? 'text-white' : 'text-white/70'
+            }`}
+          >
+            Racecards
+            {activeTab === 'upcoming' && (
+              <span className="absolute inset-x-0 bottom-0 h-[3px] bg-[#E05A2B]" />
+            )}
+          </button>
+          <button
+            type="button"
+            onClick={() => setActiveTab('profitability')}
+            className={`relative py-2.5 text-center text-xs font-semibold tracking-wide transition ${
+              activeTab === 'profitability' ? 'text-white' : 'text-white/70'
+            }`}
+          >
+            Results
+            {activeTab === 'profitability' && (
+              <span className="absolute inset-x-0 bottom-0 h-[3px] bg-[#E05A2B]" />
+            )}
+          </button>
+        </nav>
       </header>
 
       {/* Subtle Status Banners */}
@@ -304,6 +341,7 @@ export default function App() {
               onDateChange={setSelectedDate}
               meetings={meetings}
               races={combinedRaces}
+              loading={loadingRaces}
               onManualRaceAdded={(r) => setManualRaces((prev) => [r, ...prev])}
               onOpenRatingsHelp={() => setShowRatingsModal(true)}
             />
