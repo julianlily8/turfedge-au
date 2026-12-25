@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { CalendarClock, Cloud, HelpCircle, RefreshCw } from 'lucide-react';
+import { CalendarClock, Cloud, HelpCircle, Moon, RefreshCw, Sun } from 'lucide-react';
 import {
   fetchAllMeetingsForAudit,
   fetchAllRacesForAudit,
@@ -16,6 +16,8 @@ import { TabProfitability } from './components/TabProfitability';
 import { FormlineLogo } from './components/FormlineLogo';
 import { HowRatingsWorkModal } from './components/HowRatingsWorkModal';
 
+const THEME_STORAGE_KEY = 'formline_theme';
+
 function getTodaySydneyIso(): string {
   try {
     return new Intl.DateTimeFormat('en-CA', {
@@ -29,10 +31,25 @@ function getTodaySydneyIso(): string {
   }
 }
 
+function getInitialDarkMode(): boolean {
+  try {
+    const saved = localStorage.getItem(THEME_STORAGE_KEY);
+    if (saved === 'dark') return true;
+    if (saved === 'light') return false;
+  } catch {
+    // ignore storage errors
+  }
+  if (typeof window !== 'undefined' && window.matchMedia) {
+    return window.matchMedia('(prefers-color-scheme: dark)').matches;
+  }
+  return false;
+}
+
 export default function App() {
   const todayIso = getTodaySydneyIso();
   const [activeTab, setActiveTab] = useState<'upcoming' | 'profitability'>('upcoming');
   const [showRatingsModal, setShowRatingsModal] = useState<boolean>(false);
+  const [isDark, setIsDark] = useState<boolean>(getInitialDarkMode);
   const [dates, setDates] = useState<string[]>([todayIso]);
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
   const [meetings, setMeetings] = useState<MeetingDoc[]>([]);
@@ -46,6 +63,40 @@ export default function App() {
   const [fallbackDateNotice, setFallbackDateNotice] = useState<string | null>(null);
   const [settlementError, setSettlementError] = useState<string | null>(null);
   const hasAutoSelectedRef = useRef<boolean>(false);
+
+  // Sync html.dark class + listen to system preference when no explicit override is saved
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDark);
+  }, [isDark]);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => {
+      try {
+        const saved = localStorage.getItem(THEME_STORAGE_KEY);
+        if (saved !== 'light' && saved !== 'dark') {
+          setIsDark(e.matches);
+        }
+      } catch {
+        setIsDark(e.matches);
+      }
+    };
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const toggleTheme = () => {
+    setIsDark((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(THEME_STORAGE_KEY, next ? 'dark' : 'light');
+      } catch {
+        // ignore storage errors
+      }
+      return next;
+    });
+  };
 
   const loadSettlements = async () => {
     setLoadingSettlements(true);
@@ -146,27 +197,25 @@ export default function App() {
   const loading = loadingRaces || loadingSettlements;
 
   return (
-    <div className="min-h-screen bg-[#F2F5F7] text-[#112027]">
+    <div className="min-h-screen bg-[var(--canvas)] text-[var(--ink)]">
       {/* Solid Deep Petrol Navigation Header */}
       <header className="sticky top-0 z-30 border-b border-[#092A37] bg-[#0D3B4C]">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-4 px-4">
-          <div className="flex items-center gap-6">
+        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 sm:gap-4 sm:px-4">
+          <div className="flex min-w-0 items-center gap-3 sm:gap-6">
             <button
               type="button"
               onClick={() => setActiveTab('upcoming')}
-              className="py-3 text-left focus:outline-none"
+              className="shrink-0 py-3 text-left focus:outline-none"
             >
               <FormlineLogo variant="onPetrol" />
             </button>
 
-            <nav className="flex items-stretch gap-1" aria-label="Primary">
+            <nav className="flex items-stretch gap-0.5 sm:gap-1" aria-label="Primary">
               <button
                 type="button"
                 onClick={() => setActiveTab('upcoming')}
-                className={`relative px-3.5 py-4 text-sm font-semibold transition ${
-                  activeTab === 'upcoming'
-                    ? 'text-white'
-                    : 'text-white/70 hover:text-white'
+                className={`relative px-2.5 py-4 text-sm font-semibold transition sm:px-3.5 ${
+                  activeTab === 'upcoming' ? 'text-white' : 'text-white/70 hover:text-white'
                 }`}
               >
                 Racecards
@@ -177,10 +226,8 @@ export default function App() {
               <button
                 type="button"
                 onClick={() => setActiveTab('profitability')}
-                className={`relative inline-flex items-center gap-2 px-3.5 py-4 text-sm font-semibold transition ${
-                  activeTab === 'profitability'
-                    ? 'text-white'
-                    : 'text-white/70 hover:text-white'
+                className={`relative inline-flex items-center gap-2 px-2.5 py-4 text-sm font-semibold transition sm:px-3.5 ${
+                  activeTab === 'profitability' ? 'text-white' : 'text-white/70 hover:text-white'
                 }`}
               >
                 <span>Results</span>
@@ -191,14 +238,26 @@ export default function App() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
             <button
               type="button"
               onClick={() => setShowRatingsModal(true)}
-              className="inline-flex items-center gap-1.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-white/80 transition hover:bg-white/10 hover:text-white"
+              aria-label="How Ratings Work"
+              title="How Ratings Work"
+              className="inline-flex items-center gap-1.5 rounded-md px-2 py-1.5 text-xs font-medium text-white/85 transition hover:bg-white/10 hover:text-white sm:px-2.5"
             >
-              <HelpCircle className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">How Ratings Work</span>
+              <HelpCircle className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
+              <span className="hidden md:inline">How Ratings Work</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={toggleTheme}
+              title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              className="rounded-md border border-white/15 bg-white/5 p-1.5 text-white/85 transition hover:bg-white/15 hover:text-white"
+            >
+              {isDark ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
             </button>
 
             <button
@@ -214,29 +273,29 @@ export default function App() {
         </div>
       </header>
 
-      {/* Subtle Daylight Status Banners */}
+      {/* Subtle Status Banners */}
       {!isFirebaseConfigured && (
-        <div className="border-b border-[#DDE4E9] bg-[#FFF2EC] px-4 py-2 text-center text-xs text-[#C2461B]">
+        <div className="border-b border-[var(--hairline)] bg-[var(--value-tint)] px-4 py-2 text-center text-xs text-[var(--brand-coral-text)]">
           <Cloud className="mr-1.5 inline h-3.5 w-3.5" />
           Local preview mode — showing sample Australian cards and results.
         </div>
       )}
 
       {isFirebaseConfigured && activeTab === 'upcoming' && fallbackDateNotice && (
-        <div className="border-b border-[#DDE4E9] bg-white px-4 py-2 text-center text-xs text-[#52646D]">
-          <CalendarClock className="mr-1.5 inline h-3.5 w-3.5 text-[#0D3B4C]" />
+        <div className="border-b border-[var(--hairline)] bg-[var(--surface)] px-4 py-2 text-center text-xs text-[var(--ink-muted)]">
+          <CalendarClock className="mr-1.5 inline h-3.5 w-3.5 text-[var(--rated-text)]" />
           {fallbackDateNotice}
         </div>
       )}
 
       {settlementError && activeTab === 'profitability' && (
-        <div className="border-b border-[#C0392B]/20 bg-[#FEF2F2] px-4 py-2 text-center text-xs text-[#C0392B]">
+        <div className="border-b border-[var(--neg-border)] bg-[var(--neg-bg)] px-4 py-2 text-center text-xs text-[var(--neg)]">
           {settlementError}
         </div>
       )}
 
       {/* Main Content */}
-      <main className="mx-auto max-w-6xl px-4 py-5">
+      <main className="mx-auto max-w-6xl px-3 py-4 sm:px-4 sm:py-5">
         {activeTab === 'upcoming' && (
           <div key="tab-upcoming">
             <TabUpcoming
@@ -258,13 +317,14 @@ export default function App() {
               auditRaces={auditRaces}
               selectedDate={selectedDate}
               loading={loadingSettlements}
+              isDark={isDark}
               onOpenRatingsHelp={() => setShowRatingsModal(true)}
             />
           </div>
         )}
       </main>
 
-      <footer className="mt-8 border-t border-[#DDE4E9] bg-white py-4 text-center text-xs text-[#52646D]">
+      <footer className="mt-8 border-t border-[var(--hairline)] bg-[var(--surface)] py-4 text-center text-xs text-[var(--ink-muted)]">
         Formline · Australian Racecards, Rated Prices &amp; Results
       </footer>
 

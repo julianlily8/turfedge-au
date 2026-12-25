@@ -27,27 +27,27 @@ interface Props {
 function renderQuietTag(tag: RunnerSingleTag) {
   if (tag.tone === 'value') {
     return (
-      <span className="shrink-0 rounded border border-[#E05A2B] bg-[#FFF2EC] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#C2461B]">
+      <span className="shrink-0 rounded border border-[#E05A2B] bg-[var(--value-tint)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--brand-coral-text)]">
         {tag.label}
       </span>
     );
   }
   if (tag.tone === 'firming') {
     return (
-      <span className="shrink-0 rounded border border-[#147D55]/30 bg-[#ECFDF5] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#147D55]">
+      <span className="shrink-0 rounded border border-[var(--pos-border)] bg-[var(--pos-bg)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--pos)]">
         {tag.label}
       </span>
     );
   }
   if (tag.tone === 'stewards') {
     return (
-      <span className="shrink-0 rounded border border-[#0D3B4C]/25 bg-[#F2F5F7] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#0D3B4C]">
+      <span className="shrink-0 rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--tag-stewards-text)]">
         {tag.label}
       </span>
     );
   }
   return (
-    <span className="shrink-0 rounded border border-[#DDE4E9] bg-[#EEF2F4] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[#52646D]">
+    <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--ink-muted)]">
       {tag.label}
     </span>
   );
@@ -59,7 +59,7 @@ function MarketMoveTick({ direction, pct }: { direction?: string; pct?: number }
       <span
         title={`Firming${pct ? ` (+${pct.toFixed(0)}%)` : ''}`}
         aria-label="Firming"
-        className="inline-block w-3 text-center text-[9px] font-bold text-[#147D55]"
+        className="inline-block w-3 text-center text-[9px] font-bold text-[var(--pos)]"
       >
         ▲
       </span>
@@ -70,7 +70,7 @@ function MarketMoveTick({ direction, pct }: { direction?: string; pct?: number }
       <span
         title={`Drifting${pct ? ` (${pct.toFixed(0)}%)` : ''}`}
         aria-label="Drifting"
-        className="inline-block w-3 text-center text-[9px] font-bold text-[#C0392B]"
+        className="inline-block w-3 text-center text-[9px] font-bold text-[var(--neg)]"
       >
         ▼
       </span>
@@ -203,18 +203,18 @@ export function TabUpcoming({
   return (
     <div className="space-y-4">
       {/* Top Date & Meeting Filter Bar */}
-      <div className="rounded-lg border border-[#DDE4E9] bg-white">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DDE4E9] px-4 py-2.5">
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="flex items-center gap-2">
-              <label htmlFor="racecard-date" className="text-xs font-semibold text-[#52646D]">
+      <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+        <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--hairline)] px-3 py-2.5 sm:px-4">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <div className="flex items-center gap-1.5">
+              <label htmlFor="racecard-date" className="text-xs font-semibold text-[var(--ink-muted)]">
                 Date
               </label>
               <select
                 id="racecard-date"
                 value={selectedDate}
                 onChange={(e) => onDateChange(e.target.value)}
-                className="rounded-md border border-[#DDE4E9] bg-[#F2F5F7] px-2.5 py-1 text-xs font-semibold text-[#112027] tabular-nums focus:border-[#0D3B4C] focus:bg-white focus:outline-none"
+                className="rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2 py-1 text-xs font-semibold text-[var(--ink)] tabular-nums focus:border-[var(--rated-border)] focus:outline-none sm:px-2.5"
               >
                 {dates.map((d) => (
                   <option key={d} value={d}>
@@ -224,7 +224,7 @@ export function TabUpcoming({
               </select>
             </div>
 
-            <div className="inline-flex rounded-md border border-[#DDE4E9] bg-[#F2F5F7] p-0.5 text-xs">
+            <div className="inline-flex flex-wrap rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5 text-xs">
               {(['All', 'Metro', 'Provincial', 'Country Feature'] as const).map((t) => {
                 const active = tierFilter === t;
                 const short = t === 'Country Feature' ? 'Feature' : t;
@@ -233,8 +233,10 @@ export function TabUpcoming({
                     key={t}
                     type="button"
                     onClick={() => setTierFilter(t)}
-                    className={`rounded px-2.5 py-1 font-semibold transition ${
-                      active ? 'bg-[#0D3B4C] text-white' : 'text-[#52646D] hover:text-[#112027]'
+                    className={`rounded px-2 py-1 font-semibold transition sm:px-2.5 ${
+                      active
+                        ? 'bg-[var(--brand-petrol-btn)] text-white'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                     }`}
                   >
                     {short}{' '}
@@ -248,16 +250,16 @@ export function TabUpcoming({
           <button
             type="button"
             onClick={() => setShowDropzone((s) => !s)}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#DDE4E9] bg-white px-2.5 py-1 text-xs font-semibold text-[#52646D] transition hover:border-[#0D3B4C]/40 hover:text-[#112027]"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-muted)] transition hover:border-[var(--rated-border)] hover:text-[var(--ink)]"
           >
-            <Upload className="h-3.5 w-3.5 text-[#0D3B4C]" />
+            <Upload className="h-3.5 w-3.5 text-[var(--rated-text)]" />
             {showDropzone ? 'Close Upload' : 'Upload Card'}
           </button>
         </div>
 
         {/* Clean Meeting Selector Strip */}
         {filteredMeetings.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 px-4 py-2.5">
+          <div className="flex flex-wrap items-center gap-1.5 px-3 py-2.5 sm:px-4">
             {filteredMeetings.map((m) => {
               const isSelected = activeMeeting?.meeting_slug === m.meeting_slug;
               const rCount = Math.max(
@@ -273,10 +275,10 @@ export function TabUpcoming({
                     setSelectedRaceId('');
                     setDrawerRunner(null);
                   }}
-                  className={`inline-flex items-center gap-2 rounded-md border px-3 py-1.5 text-xs transition ${
+                  className={`inline-flex items-center gap-2 rounded-md border px-2.5 py-1.5 text-xs transition sm:px-3 ${
                     isSelected
-                      ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
-                      : 'border-[#DDE4E9] bg-[#F2F5F7]/70 text-[#112027] hover:border-[#0D3B4C]/40 hover:bg-white'
+                      ? 'border-[var(--brand-petrol-btn)] bg-[var(--brand-petrol-btn)] text-white'
+                      : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink)] hover:border-[var(--rated-border)] hover:bg-[var(--surface-subtle)]'
                   }`}
                 >
                   <span className="font-display text-sm font-bold tracking-wide">
@@ -284,7 +286,7 @@ export function TabUpcoming({
                   </span>
                   <span
                     className={`text-[11px] font-medium tabular-nums ${
-                      isSelected ? 'text-white/80' : 'text-[#52646D]'
+                      isSelected ? 'text-white/80' : 'text-[var(--ink-muted)]'
                     }`}
                   >
                     {m.state} · {rCount}R
@@ -308,25 +310,25 @@ export function TabUpcoming({
       )}
 
       {!activeRace || !activeMeeting ? (
-        <div className="rounded-lg border border-[#DDE4E9] bg-white px-6 py-12 text-center">
-          <p className="text-sm font-semibold text-[#112027]">No racecards available for this date.</p>
-          <p className="mt-1 text-xs text-[#52646D]">
+        <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-6 py-12 text-center">
+          <p className="text-sm font-semibold text-[var(--ink)]">No racecards available for this date.</p>
+          <p className="mt-1 text-xs text-[var(--ink-muted)]">
             Australian cards publish each morning, or use Upload Card above to rate a custom race.
           </p>
         </div>
       ) : (
-        /* Unified Flat Racecard Surface (Meeting Strip + R1-R10 Tabs + Dense Runner Rows) */
-        <div className="overflow-hidden rounded-lg border border-[#DDE4E9] bg-white">
-          {/* Meeting Strip: Track, State, Plain-English Track Rating & Rail, Compact Weather */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#DDE4E9] px-4 py-3.5">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <h1 className="font-display text-2xl font-extrabold uppercase tracking-wide text-[#112027]">
+        /* Unified Flat Racecard Surface */
+        <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+          {/* Meeting Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--hairline)] px-3 py-3 sm:px-4 sm:py-3.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="font-display text-2xl font-extrabold uppercase tracking-wide text-[var(--ink)]">
                 {activeMeeting.display_name}
               </h1>
-              <span className="rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-white">
+              <span className="rounded bg-[var(--brand-petrol-btn)] px-1.5 py-0.5 text-[11px] font-bold uppercase tracking-wider text-white">
                 {activeMeeting.state}
               </span>
-              <span className="text-xs font-medium text-[#52646D]">
+              <span className="text-xs font-medium text-[var(--ink-muted)]">
                 {formatTrackCondition(activeRace.track_condition || activeMeeting.track_condition)} ·{' '}
                 {formatRailPosition(activeRace.rail_position || activeMeeting.rail_position)}
               </span>
@@ -336,8 +338,8 @@ export function TabUpcoming({
           </div>
 
           {/* Horizontal R1–R10 Race Tabs with Thin #E05A2B Active Bottom Bar & Quiet Status Dot */}
-          <div className="overflow-x-auto border-b border-[#DDE4E9] bg-[#F2F5F7]/65">
-            <div className="flex min-w-max items-stretch px-2" role="tablist" aria-label="Races">
+          <div className="overflow-x-auto border-b border-[var(--hairline)] bg-[var(--surface-band)]">
+            <div className="flex min-w-max items-stretch px-1.5 sm:px-2" role="tablist" aria-label="Races">
               {meetingRaces.map((r) => {
                 const isSelected = activeRace.race_id === r.race_id;
                 const statusLower = (r.status || '').toLowerCase();
@@ -349,13 +351,13 @@ export function TabUpcoming({
                 let dotColor = '';
                 let dotTitle = '';
                 if (isAbandoned) {
-                  dotColor = 'bg-[#C0392B]';
+                  dotColor = 'bg-[var(--neg)]';
                   dotTitle = 'Abandoned';
                 } else if (isSettled) {
-                  dotColor = 'bg-[#147D55]';
+                  dotColor = 'bg-[var(--pos)]';
                   dotTitle = 'Resulted';
                 } else if (isSkipped) {
-                  dotColor = 'bg-[#94A3B8]';
+                  dotColor = 'bg-[var(--ink-muted)]';
                   dotTitle = formatSkipLabel(r.win_selection?.skip_reason, r.win_selection?.skip_badge);
                 } else if (isValuePlay) {
                   dotColor = 'bg-[#E05A2B]';
@@ -373,16 +375,16 @@ export function TabUpcoming({
                       setSelectedRaceId(r.race_id);
                       setDrawerRunner(null);
                     }}
-                    className={`relative flex items-center gap-1.5 px-3.5 py-2.5 text-sm transition ${
+                    className={`relative flex items-center gap-1.5 px-3 py-2.5 text-sm transition sm:px-3.5 ${
                       isSelected
-                        ? 'bg-white font-bold text-[#112027]'
-                        : 'font-semibold text-[#52646D] hover:bg-white/60 hover:text-[#112027]'
+                        ? 'bg-[var(--surface)] font-bold text-[var(--ink)]'
+                        : 'font-semibold text-[var(--ink-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)]'
                     }`}
                   >
                     <span className="font-display text-base font-bold tracking-wide tabular-nums">
                       R{r.race_number}
                     </span>
-                    <span className="text-[11px] font-normal text-[#52646D] tabular-nums">
+                    <span className="text-[11px] font-normal text-[var(--ink-muted)] tabular-nums">
                       {r.distance}m
                     </span>
                     {dotColor && (
@@ -401,29 +403,29 @@ export function TabUpcoming({
           </div>
 
           {/* Active Race Header Strip */}
-          <div className="border-b border-[#DDE4E9] px-4 py-3">
+          <div className="border-b border-[var(--hairline)] px-3 py-3 sm:px-4">
             <div className="flex flex-wrap items-baseline justify-between gap-2">
               <div className="flex flex-wrap items-baseline gap-2">
-                <span className="font-display text-lg font-extrabold text-[#0D3B4C] tabular-nums">
+                <span className="font-display text-lg font-extrabold text-[var(--rated-text)] tabular-nums">
                   R{activeRace.race_number}
                 </span>
-                <h2 className="text-sm font-bold text-[#112027] sm:text-base">{activeRace.name}</h2>
-                <span className="text-xs font-medium text-[#52646D] tabular-nums">
+                <h2 className="text-sm font-bold text-[var(--ink)] sm:text-base">{activeRace.name}</h2>
+                <span className="text-xs font-medium text-[var(--ink-muted)] tabular-nums">
                   {activeRace.distance}m
                 </span>
               </div>
 
               <div className="flex items-center gap-2 text-xs">
                 {activeRace.settled ? (
-                  <span className="rounded border border-[#147D55]/30 bg-[#ECFDF5] px-2 py-0.5 text-[11px] font-semibold text-[#147D55]">
+                  <span className="rounded border border-[var(--pos-border)] bg-[var(--pos-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--pos)]">
                     Resulted
                   </span>
                 ) : (activeRace.status || '').toLowerCase() === 'abandoned' ? (
-                  <span className="rounded border border-[#C0392B]/30 bg-[#FEF2F2] px-2 py-0.5 text-[11px] font-semibold text-[#C0392B]">
+                  <span className="rounded border border-[var(--neg-border)] bg-[var(--neg-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--neg)]">
                     Abandoned
                   </span>
                 ) : (
-                  <span className="rounded border border-[#DDE4E9] bg-[#F2F5F7] px-2 py-0.5 text-[11px] font-semibold text-[#52646D]">
+                  <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink-muted)]">
                     Open
                   </span>
                 )}
@@ -431,7 +433,7 @@ export function TabUpcoming({
                   <button
                     type="button"
                     onClick={onOpenRatingsHelp}
-                    className="text-[11px] font-medium text-[#52646D] underline-offset-2 hover:text-[#0D3B4C] hover:underline"
+                    className="text-[11px] font-medium text-[var(--ink-muted)] underline-offset-2 hover:text-[var(--rated-text)] hover:underline"
                   >
                     How ratings work
                   </button>
@@ -439,36 +441,42 @@ export function TabUpcoming({
               </div>
             </div>
 
-            {/* Quiet Top Pick Strip (Single Flat Line — Zero Nested Cards) */}
+            {/* Quiet Top Pick Strip */}
             {winSel && (
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[#DDE4E9] bg-[#F2F5F7]/70 px-3 py-2 text-xs">
+              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-3 py-2 text-xs">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-semibold uppercase tracking-wider text-[10px] text-[#0D3B4C]">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--rated-text)]">
                     Top Pick
                   </span>
-                  <span className="font-bold text-[#112027]">
+                  <span className="font-bold text-[var(--ink)]">
                     #{winSel.runner_number} {winSel.name}
                   </span>
                   {winSel.skipped ? (
-                    <span className="rounded border border-[#DDE4E9] bg-[#EEF2F4] px-1.5 py-0.5 text-[10px] font-semibold text-[#52646D]">
+                    <span className="rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]">
                       {formatSkipLabel(winSel.skip_reason, winSel.skip_badge)}
                     </span>
                   ) : winSel.is_value_overlay ? (
-                    <span className="rounded border border-[#E05A2B] bg-[#FFF2EC] px-1.5 py-0.5 text-[10px] font-semibold text-[#C2461B]">
+                    <span className="rounded border border-[#E05A2B] bg-[var(--value-tint)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--brand-coral-text)]">
                       Value Play
                     </span>
                   ) : null}
                 </div>
                 <div className="flex items-center gap-3 text-xs tabular-nums">
-                  <span className="text-[#52646D]">
+                  <span className="text-[var(--ink-muted)]">
                     Market{' '}
-                    <strong className="text-[#112027]">
+                    <strong className="text-[var(--ink)]">
                       {winSel.live_price > 0 ? `$${winSel.live_price.toFixed(2)}` : '—'}
                     </strong>
                   </span>
-                  <span className="text-[#52646D]">
+                  <span className="text-[var(--ink-muted)]">
                     Rated{' '}
-                    <strong className={winSel.is_value_overlay && !winSel.skipped ? 'text-[#C2461B]' : 'text-[#0D3B4C]'}>
+                    <strong
+                      className={
+                        winSel.is_value_overlay && !winSel.skipped
+                          ? 'text-[var(--brand-coral-text)]'
+                          : 'text-[var(--rated-text)]'
+                      }
+                    >
                       ${winSel.rated_price.toFixed(2)}
                     </strong>
                   </span>
@@ -476,16 +484,16 @@ export function TabUpcoming({
               </div>
             )}
 
-            {/* Official Top 4 Strip (when race has finished) */}
+            {/* Official Top 4 Strip */}
             {activeRace.results && activeRace.results.length > 0 && (
-              <div className="mt-2 flex flex-wrap items-center gap-2 text-xs text-[#52646D] tabular-nums">
-                <span className="font-semibold text-[#147D55]">Official:</span>
+              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-[var(--ink-muted)] tabular-nums sm:gap-2">
+                <span className="font-semibold text-[var(--pos)]">Official:</span>
                 {activeRace.results.slice(0, 4).map((res) => (
                   <span
                     key={`${res.position}-${res.runner_number}`}
-                    className="rounded border border-[#DDE4E9] bg-white px-2 py-0.5 text-[#112027]"
+                    className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-2 py-0.5 text-[var(--ink)]"
                   >
-                    <strong className="text-[#0D3B4C]">
+                    <strong className="text-[var(--rated-text)]">
                       {res.position === 1 ? '1st' : res.position === 2 ? '2nd' : res.position === 3 ? '3rd' : '4th'}
                     </strong>{' '}
                     #{res.runner_number} {res.name}
@@ -497,23 +505,25 @@ export function TabUpcoming({
             {/* Subtle Track Pattern Note */}
             {activeRace.meeting_bias?.summary &&
               !activeRace.meeting_bias.summary.toLowerCase().includes('no earlier settled races') && (
-                <p className="mt-2 text-[11px] text-[#52646D]">
-                  <strong className="font-semibold text-[#112027]">Track pattern:</strong>{' '}
+                <p className="mt-2 text-[11px] text-[var(--ink-muted)]">
+                  <strong className="font-semibold text-[var(--ink)]">Track pattern:</strong>{' '}
                   {activeRace.meeting_bias.summary}
                 </p>
               )}
           </div>
 
           {/* Runner Column Header Strip */}
-          <div className="flex items-center justify-between border-b border-[#DDE4E9] bg-[#F2F5F7]/50 px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[#52646D]">
-            <div className="flex items-center gap-3">
+          <div className="flex items-center justify-between border-b border-[var(--hairline)] bg-[var(--surface-band)] px-3 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)] sm:px-4">
+            <div className="flex items-center gap-2.5 sm:gap-3">
               <span>Runner ({displayedRunners.length})</span>
-              <div className="inline-flex rounded border border-[#DDE4E9] bg-white p-0.5 text-[10px] font-semibold normal-case tracking-normal">
+              <div className="inline-flex rounded border border-[var(--hairline)] bg-[var(--surface)] p-0.5 text-[10px] font-semibold normal-case tracking-normal">
                 <button
                   type="button"
                   onClick={() => setRunnerSort('rating')}
                   className={`rounded px-1.5 py-0.5 transition ${
-                    runnerSort === 'rating' ? 'bg-[#0D3B4C] text-white' : 'text-[#52646D] hover:text-[#112027]'
+                    runnerSort === 'rating'
+                      ? 'bg-[var(--brand-petrol-btn)] text-white'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                   }`}
                 >
                   Rated
@@ -522,21 +532,23 @@ export function TabUpcoming({
                   type="button"
                   onClick={() => setRunnerSort('number')}
                   className={`rounded px-1.5 py-0.5 transition ${
-                    runnerSort === 'number' ? 'bg-[#0D3B4C] text-white' : 'text-[#52646D] hover:text-[#112027]'
+                    runnerSort === 'number'
+                      ? 'bg-[var(--brand-petrol-btn)] text-white'
+                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                   }`}
                 >
                   No.
                 </button>
               </div>
             </div>
-            <div className="flex items-center gap-2 pr-5">
-              <span className="w-[66px] text-center">Market</span>
-              <span className="w-[66px] text-center">Rated</span>
+            <div className="flex items-center gap-1.5 sm:gap-2 sm:pr-5">
+              <span className="w-[58px] text-center sm:w-[66px]">Market</span>
+              <span className="w-[58px] text-center sm:w-[66px]">Rated</span>
             </div>
           </div>
 
-          {/* Dense Flat Horizontal Runner Rows Separated by 1px #DDE4E9 Hairlines */}
-          <div className="divide-y divide-[#DDE4E9]">
+          {/* Dense Flat Horizontal Runner Rows Separated by 1px Hairlines */}
+          <div className="divide-y divide-[var(--hairline)]">
             {displayedRunners.map((runner) => {
               const isTopPick = Boolean(winSel && winSel.runner_number === runner.runner_number);
               const isValue = Boolean(
@@ -561,17 +573,19 @@ export function TabUpcoming({
                       setDrawerRunner(runner);
                     }
                   }}
-                  className={`group flex cursor-pointer items-center justify-between gap-3 px-4 py-2.5 transition hover:bg-[#F7FAFC] focus:bg-[#F7FAFC] focus:outline-none ${
-                    isTopPick ? 'border-l-[3px] border-l-[#0D3B4C] pl-[13px]' : ''
+                  className={`group flex cursor-pointer items-center justify-between gap-2 px-3 py-2.5 transition hover:bg-[var(--surface-subtle)] focus:bg-[var(--surface-subtle)] focus:outline-none sm:gap-3 sm:px-4 ${
+                    isTopPick
+                      ? 'border-l-[3px] border-l-[var(--accent-bar)] pl-[9px] sm:pl-[13px]'
+                      : ''
                   }`}
                 >
                   {/* Left: Saddlecloth + JockeySilk + Horse Details */}
-                  <div className="flex min-w-0 items-center gap-2.5 sm:gap-3">
+                  <div className="flex min-w-0 items-center gap-2 sm:gap-3">
                     <span
-                      className={`font-display inline-flex h-7 w-7 shrink-0 items-center justify-center rounded text-sm font-bold tabular-nums ${
+                      className={`font-display inline-flex h-7 w-6 shrink-0 items-center justify-center rounded text-sm font-bold tabular-nums sm:w-7 ${
                         isTopPick
-                          ? 'bg-[#0D3B4C] text-white'
-                          : 'bg-[#EEF2F4] text-[#112027]'
+                          ? 'bg-[var(--brand-petrol-btn)] text-white'
+                          : 'bg-[var(--market-pill)] text-[var(--ink)]'
                       }`}
                     >
                       {runner.runner_number}
@@ -586,16 +600,16 @@ export function TabUpcoming({
 
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-sm font-bold text-[#112027] group-hover:text-[#0D3B4C]">
+                        <span className="truncate text-sm font-bold text-[var(--ink)] group-hover:text-[var(--rated-text)]">
                           {runner.name}
                         </span>
-                        <span className="text-xs text-[#52646D] tabular-nums">({runner.barrier})</span>
+                        <span className="text-xs text-[var(--ink-muted)] tabular-nums">({runner.barrier})</span>
                         {finishPos && finishPos <= 4 && (
                           <span
                             className={`rounded px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums ${
                               finishPos === 1
-                                ? 'bg-[#ECFDF5] text-[#147D55]'
-                                : 'bg-[#EEF2F4] text-[#52646D]'
+                                ? 'bg-[var(--pos-bg)] text-[var(--pos)]'
+                                : 'bg-[var(--market-pill)] text-[var(--ink-muted)]'
                             }`}
                           >
                             {finishPos === 1 ? '1st' : finishPos === 2 ? '2nd' : finishPos === 3 ? '3rd' : '4th'}
@@ -604,9 +618,9 @@ export function TabUpcoming({
                         {tag && renderQuietTag(tag)}
                       </div>
 
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[#52646D]">
+                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-[var(--ink-muted)]">
                         <span className="truncate">
-                          <span className="font-medium text-[#112027]/85">{runner.jockey || 'TBC'}</span>
+                          <span className="font-medium text-[var(--ink)]/90">{runner.jockey || 'TBC'}</span>
                           {runner.trainer ? ` · ${runner.trainer}` : ''}
                         </span>
                         <span className="tabular-nums">
@@ -614,7 +628,7 @@ export function TabUpcoming({
                           {runner.apprentice_claim_kg > 0 ? ` (-${runner.apprentice_claim_kg}kg)` : ''}
                         </span>
                         {formStr && (
-                          <span className="font-mono text-[11px] tracking-tight text-[#52646D]">
+                          <span className="font-mono text-[11px] tracking-tight text-[var(--ink-muted)]">
                             {formStr}
                           </span>
                         )}
@@ -623,31 +637,31 @@ export function TabUpcoming({
                   </div>
 
                   {/* Right: Market Move Tick + Fixed-Width Market & Rated Odds Cells */}
-                  <div className="flex shrink-0 items-center gap-2">
+                  <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
                     <MarketMoveTick
                       direction={runner.market_fluc?.direction}
                       pct={runner.market_fluc?.fluc_pct}
                     />
 
                     <div
-                      className="font-display flex h-9 w-[66px] items-center justify-center rounded bg-[#EEF2F4] text-base font-bold text-[#112027] tabular-nums"
+                      className="font-display flex h-9 w-[58px] items-center justify-center rounded bg-[var(--market-pill)] text-[15px] font-bold text-[var(--ink)] tabular-nums sm:w-[66px] sm:text-base"
                       title="Live Market Odds"
                     >
                       {runner.live_win > 0 ? `$${runner.live_win.toFixed(2)}` : '—'}
                     </div>
 
                     <div
-                      className={`font-display flex h-9 w-[66px] items-center justify-center rounded border-[1.5px] text-base font-bold tabular-nums ${
+                      className={`font-display flex h-9 w-[58px] items-center justify-center rounded border-[1.5px] text-[15px] font-bold tabular-nums sm:w-[66px] sm:text-base ${
                         isValue
-                          ? 'border-[#E05A2B] bg-[#FFF2EC] text-[#C2461B]'
-                          : 'border-[#0D3B4C] bg-white text-[#0D3B4C]'
+                          ? 'border-[#E05A2B] bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
+                          : 'border-[var(--rated-border)] bg-[var(--rated-bg)] text-[var(--rated-text)]'
                       }`}
                       title={isValue ? 'Value Play — Market longer than Rated' : 'Formline Rated Price'}
                     >
                       ${runner.rated_price.toFixed(2)}
                     </div>
 
-                    <ChevronRight className="h-4 w-4 text-[#CBD5DC] transition group-hover:text-[#0D3B4C]" />
+                    <ChevronRight className="hidden h-4 w-4 text-[var(--ink-muted)]/45 transition group-hover:text-[var(--rated-text)] sm:block" />
                   </div>
                 </div>
               );
@@ -656,11 +670,11 @@ export function TabUpcoming({
 
           {/* Quiet Secondary Tracked Exotics Toggle (Hidden by Default) */}
           {hasAnyExoticsOrQuaddie && (
-            <div className="border-t border-[#DDE4E9] bg-[#F2F5F7]/45">
+            <div className="border-t border-[var(--hairline)] bg-[var(--surface-band)]">
               <button
                 type="button"
                 onClick={() => setShowTrackedExotics((v) => !v)}
-                className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-semibold text-[#52646D] transition hover:text-[#112027]"
+                className="flex w-full items-center justify-between px-3 py-2.5 text-left text-xs font-semibold text-[var(--ink-muted)] transition hover:text-[var(--ink)] sm:px-4"
               >
                 <span>Tracked Exotics</span>
                 <span className="inline-flex items-center gap-1 text-[11px] font-medium">
@@ -674,23 +688,23 @@ export function TabUpcoming({
               </button>
 
               {showTrackedExotics && (
-                <div className="divide-y divide-[#DDE4E9] border-t border-[#DDE4E9] bg-white px-4">
+                <div className="divide-y divide-[var(--hairline)] border-t border-[var(--hairline)] bg-[var(--surface)] px-3 sm:px-4">
                   {(['exacta', 'trifecta', 'first4'] as const).map((k) => {
                     const ex = activeRace.exotics?.[k];
                     if (!ex) return null;
                     return (
                       <div key={k} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
                         <div className="flex items-center gap-2">
-                          <span className="w-16 font-semibold text-[#112027]">{ex.type}</span>
+                          <span className="w-16 font-semibold text-[var(--ink)]">{ex.type}</span>
                           {ex.skipped ? (
-                            <span className="rounded border border-[#DDE4E9] bg-[#EEF2F4] px-1.5 py-0.5 text-[10px] font-semibold text-[#52646D]">
+                            <span className="rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]">
                               Skipped
                             </span>
                           ) : (
-                            <span className="font-mono font-semibold text-[#0D3B4C]">{ex.display}</span>
+                            <span className="font-mono font-semibold text-[var(--rated-text)]">{ex.display}</span>
                           )}
                         </div>
-                        <span className="text-[11px] text-[#52646D] tabular-nums">
+                        <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                           {ex.skipped
                             ? ex.skip_reason || 'Below minimum threshold'
                             : `${ex.combinations} combos · ${ex.flexi_pct.toFixed(0)}% flexi`}
@@ -702,12 +716,12 @@ export function TabUpcoming({
                   {activeMeeting.quaddie_ticket && (
                     <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
                       <div className="flex items-center gap-2">
-                        <span className="w-16 font-semibold text-[#112027]">Quaddie</span>
-                        <span className="font-mono font-semibold text-[#0D3B4C]">
+                        <span className="w-16 font-semibold text-[var(--ink)]">Quaddie</span>
+                        <span className="font-mono font-semibold text-[var(--rated-text)]">
                           {activeMeeting.quaddie_ticket.display}
                         </span>
                       </div>
-                      <span className="text-[11px] text-[#52646D] tabular-nums">
+                      <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                         R{activeMeeting.quaddie_ticket.quaddie_races.join('–R')} ·{' '}
                         {activeMeeting.quaddie_ticket.combinations} combos ·{' '}
                         {activeMeeting.quaddie_ticket.flexi_pct.toFixed(0)}% flexi
@@ -715,17 +729,16 @@ export function TabUpcoming({
                     </div>
                   )}
 
-                  {/* Legacy multis only shown when inspecting pre-2026-12-22 archived cards */}
                   {!isV12Race && (activeRace.srm_combos || []).length > 0 && (
-                    <div className="py-2.5 text-xs text-[#52646D]">
-                      <div className="mb-1.5 font-semibold text-[#112027]">Legacy Same Race Multis</div>
+                    <div className="py-2.5 text-xs text-[var(--ink-muted)]">
+                      <div className="mb-1.5 font-semibold text-[var(--ink)]">Legacy Same Race Multis</div>
                       <div className="space-y-1">
                         {(activeRace.srm_combos || []).map((srm) => (
                           <div key={srm.leg_count} className="flex items-center justify-between gap-2">
                             <span>
                               {srm.label}: {srm.legs.map((l) => `#${l.runner_number} ${l.name}`).join(', ')}
                             </span>
-                            <span className="tabular-nums font-semibold text-[#112027]">
+                            <span className="tabular-nums font-semibold text-[var(--ink)]">
                               {srm.skipped ? 'Skipped' : `$${srm.estimated_odds.toFixed(2)}`}
                             </span>
                           </div>

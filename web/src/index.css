@@ -1,30 +1,87 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  color-scheme: light;
   --brand-petrol: #0D3B4C;
+  --brand-petrol-btn: #0D3B4C;
   --brand-petrol-hover: #0A2E3B;
   --brand-coral: #E05A2B;
   --brand-coral-text: #C2461B;
   --value-tint: #FFF2EC;
   --canvas: #F2F5F7;
   --surface: #FFFFFF;
+  --surface-subtle: #F7FAFC;
+  --surface-band: #F5F8FA;
   --hairline: #DDE4E9;
   --market-pill: #EEF2F4;
   --ink: #112027;
   --ink-muted: #52646D;
   --pos: #147D55;
+  --pos-bg: #ECFDF5;
+  --pos-border: rgba(20, 125, 85, 0.3);
   --neg: #C0392B;
+  --neg-bg: #FEF2F2;
+  --neg-border: rgba(192, 57, 43, 0.3);
+  --rated-border: #0D3B4C;
+  --rated-text: #0D3B4C;
+  --rated-bg: #FFFFFF;
+  --silk-bg: #FFFFFF;
+  --silk-border: #CBD5DC;
+  --tag-stewards-bg: #F2F5F7;
+  --tag-stewards-border: rgba(13, 59, 76, 0.25);
+  --tag-stewards-text: #0D3B4C;
+  --accent-bar: #0D3B4C;
+  --input-bg: #FFFFFF;
+}
+
+html.dark {
+  color-scheme: dark;
+  --brand-petrol: #0D3B4C;
+  --brand-petrol-btn: #1A5C75;
+  --brand-petrol-hover: #21708E;
+  --brand-coral: #E05A2B;
+  --brand-coral-text: #FF8E63;
+  --value-tint: #2E1E19;
+  --canvas: #0C1B22;
+  --surface: #132630;
+  --surface-subtle: #18303D;
+  --surface-band: #10212A;
+  --hairline: #1F3946;
+  --market-pill: #1C3340;
+  --ink: #E8F0F4;
+  --ink-muted: #93A8B4;
+  --pos: #38B27A;
+  --pos-bg: #112C24;
+  --pos-border: rgba(56, 178, 122, 0.35);
+  --neg: #F06A5E;
+  --neg-bg: #2D181A;
+  --neg-border: rgba(240, 106, 94, 0.35);
+  --rated-border: #5E98B0;
+  --rated-text: #D7ECF5;
+  --rated-bg: #132630;
+  --silk-bg: #F4F7F9;
+  --silk-border: #5E7D8E;
+  --tag-stewards-bg: #18303D;
+  --tag-stewards-border: #33586B;
+  --tag-stewards-text: #B8D5E3;
+  --accent-bar: #5E98B0;
+  --input-bg: #0F2029;
 }
 
 @layer base {
-  html {
+  html,
+  body {
     background-color: var(--canvas);
     color: var(--ink);
   }
 
   body {
     font-family: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background-color: var(--canvas);
+  }
+
+  select option {
+    background-color: var(--surface);
     color: var(--ink);
   }
 }

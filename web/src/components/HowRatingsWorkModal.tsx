@@ -21,21 +21,21 @@ export function HowRatingsWorkModal({ open, onClose }: HowRatingsWorkModalProps)
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#112027]/45 p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-[#061116]/60 p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby="how-ratings-title"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-lg rounded-lg border border-[#DDE4E9] bg-white shadow-xl"
+        className="flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)] shadow-xl"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between border-b border-[#DDE4E9] px-5 py-4">
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--hairline)] px-5 py-4">
           <div className="flex items-center gap-3">
-            <FormlineLogo variant="onLight" />
-            <span className="h-4 w-px bg-[#DDE4E9]" />
-            <h2 id="how-ratings-title" className="text-sm font-semibold text-[#112027]">
+            <FormlineLogo variant="onSurface" />
+            <span className="h-4 w-px bg-[var(--hairline)]" />
+            <h2 id="how-ratings-title" className="text-sm font-semibold text-[var(--ink)]">
               How Ratings Work
             </h2>
           </div>
@@ -43,62 +43,63 @@ export function HowRatingsWorkModal({ open, onClose }: HowRatingsWorkModalProps)
             type="button"
             onClick={onClose}
             aria-label="Close"
-            className="rounded-md p-1 text-[#52646D] hover:bg-[#F2F5F7] hover:text-[#112027]"
+            className="rounded-md p-1 text-[var(--ink-muted)] hover:bg-[var(--surface-subtle)] hover:text-[var(--ink)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="space-y-4 px-5 py-4 text-sm leading-relaxed text-[#52646D]">
+        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4 text-sm leading-relaxed text-[var(--ink-muted)]">
           <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#0D3B4C]">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--rated-text)]">
               Rated Prices vs. Market Odds
             </h3>
             <p className="mt-1">
-              Every runner on a racecard gets a <strong className="text-[#112027]">Rated</strong> price built from
+              Every runner on a racecard gets a <strong className="text-[var(--ink)]">Rated</strong> price built from
               live betting markets adjusted for sectional speed, recent barrier trials, track and barrier draw
               suitability, jockey and trainer form, stewards reports, pre-race media, and genuine market moves.
             </p>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
-            <div className="rounded-md border border-[#DDE4E9] bg-[#F2F5F7]/60 p-3">
-              <div className="text-xs font-semibold text-[#112027]">Top Picks</div>
-              <p className="mt-1 text-xs text-[#52646D]">
-                The top-rated runner in each race between <span className="tabular-nums font-medium text-[#112027]">$1.50</span> and{' '}
-                <span className="tabular-nums font-medium text-[#112027]">$15.00</span>. Longshots above{' '}
-                <span className="tabular-nums font-medium text-[#112027]">$15.00</span> are labelled{' '}
-                <strong className="text-[#112027]">Over $15 · Watch</strong> and excluded from unit staking.
+            <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-3">
+              <div className="text-xs font-semibold text-[var(--ink)]">Top Picks</div>
+              <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                The top-rated runner in each race between{' '}
+                <span className="tabular-nums font-medium text-[var(--ink)]">$1.50</span> and{' '}
+                <span className="tabular-nums font-medium text-[var(--ink)]">$15.00</span>. Longshots above{' '}
+                <span className="tabular-nums font-medium text-[var(--ink)]">$15.00</span> are labelled{' '}
+                <strong className="text-[var(--ink)]">Over $15 · Watch</strong> and excluded from unit staking.
               </p>
             </div>
-            <div className="rounded-md border border-[#E05A2B]/35 bg-[#FFF2EC] p-3">
-              <div className="text-xs font-semibold text-[#C2461B]">Value Plays</div>
-              <p className="mt-1 text-xs text-[#52646D]">
-                Highlighted whenever the live <strong className="text-[#112027]">Market</strong> price is longer than
-                Formline’s <strong className="text-[#C2461B]">Rated</strong> price — indicating positive value against
-                the market.
+            <div className="rounded-md border border-[#E05A2B]/45 bg-[var(--value-tint)] p-3">
+              <div className="text-xs font-semibold text-[var(--brand-coral-text)]">Value Plays</div>
+              <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                Highlighted whenever the live <strong className="text-[var(--ink)]">Market</strong> price is longer
+                than Formline’s <strong className="text-[var(--brand-coral-text)]">Rated</strong> price — indicating
+                positive value against the market.
               </p>
             </div>
           </div>
 
           <div>
-            <h3 className="text-xs font-semibold uppercase tracking-wider text-[#0D3B4C]">
+            <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--rated-text)]">
               Main Tracks &amp; Results Ledger
             </h3>
             <p className="mt-1">
-              Live Results default to <strong className="text-[#112027]">Main Tracks</strong> (VIC, NSW, QLD, WA, SA)
-              using flat <span className="tabular-nums font-medium text-[#112027]">$10</span> win units locked before
-              jump. Exacta, Trifecta, First 4, and Quaddie outcomes are stored quietly under{' '}
-              <strong className="text-[#112027]">Tracked Exotics</strong> when toggled on.
+              Live Results default to <strong className="text-[var(--ink)]">Main Tracks</strong> (VIC, NSW, QLD, WA,
+              SA) using flat <span className="tabular-nums font-medium text-[var(--ink)]">$10</span> win units locked
+              before jump. Exacta, Trifecta, First 4, and Quaddie outcomes are stored quietly under{' '}
+              <strong className="text-[var(--ink)]">Tracked Exotics</strong> when toggled on.
             </p>
           </div>
         </div>
 
-        <div className="flex justify-end border-t border-[#DDE4E9] px-5 py-3">
+        <div className="flex shrink-0 justify-end border-t border-[var(--hairline)] px-5 py-3">
           <button
             type="button"
             onClick={onClose}
-            className="rounded-md bg-[#0D3B4C] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[#0A2E3B]"
+            className="rounded-md bg-[var(--brand-petrol-btn)] px-4 py-1.5 text-xs font-semibold text-white hover:bg-[var(--brand-petrol-hover)]"
           >
             Got it
           </button>

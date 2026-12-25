@@ -139,11 +139,11 @@ export function ManualDropzone({ onRaceScored }: Props) {
   };
 
   return (
-    <div className="rounded-lg border border-[#DDE4E9] bg-white p-4">
+    <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-sm font-semibold text-[#112027]">Upload Racecard (CSV / JSON)</h3>
-          <p className="text-xs text-[#52646D]">
+          <h3 className="text-sm font-semibold text-[var(--ink)]">Upload Racecard (CSV / JSON)</h3>
+          <p className="text-xs text-[var(--ink-muted)]">
             Drop or paste a race card to rate runners locally in your browser.
           </p>
         </div>
@@ -151,16 +151,16 @@ export function ManualDropzone({ onRaceScored }: Props) {
           <button
             type="button"
             onClick={() => downloadTemplate('sample_race.csv', SAMPLE_CSV_TEMPLATE, 'text/csv')}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#DDE4E9] bg-[#F2F5F7] px-2.5 py-1.5 text-xs font-medium text-[#112027] hover:bg-[#EEF2F4]"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--market-pill)]"
           >
-            <FileSpreadsheet className="h-3.5 w-3.5 text-[#0D3B4C]" /> Sample CSV
+            <FileSpreadsheet className="h-3.5 w-3.5 text-[var(--rated-text)]" /> Sample CSV
           </button>
           <button
             type="button"
             onClick={() => downloadTemplate('sample_race.json', SAMPLE_JSON_TEMPLATE, 'application/json')}
-            className="inline-flex items-center gap-1.5 rounded-md border border-[#DDE4E9] bg-[#F2F5F7] px-2.5 py-1.5 text-xs font-medium text-[#112027] hover:bg-[#EEF2F4]"
+            className="inline-flex items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-2.5 py-1.5 text-xs font-medium text-[var(--ink)] hover:bg-[var(--market-pill)]"
           >
-            <FileJson className="h-3.5 w-3.5 text-[#0D3B4C]" /> Sample JSON
+            <FileJson className="h-3.5 w-3.5 text-[var(--rated-text)]" /> Sample JSON
           </button>
           <button
             type="button"
@@ -168,7 +168,7 @@ export function ManualDropzone({ onRaceScored }: Props) {
               setRawText(SAMPLE_CSV_TEMPLATE);
               processPayload(SAMPLE_CSV_TEMPLATE);
             }}
-            className="inline-flex items-center gap-1.5 rounded-md bg-[#0D3B4C] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[#0A2E3B]"
+            className="inline-flex items-center gap-1.5 rounded-md bg-[var(--brand-petrol-btn)] px-3 py-1.5 text-xs font-semibold text-white hover:bg-[var(--brand-petrol-hover)]"
           >
             Load Sample Card
           </button>
@@ -180,33 +180,33 @@ export function ManualDropzone({ onRaceScored }: Props) {
           value={meeting}
           onChange={(e) => setMeeting(e.target.value)}
           placeholder="Track"
-          className="rounded-md border border-[#DDE4E9] bg-white px-2.5 py-1.5 text-xs text-[#112027] focus:border-[#0D3B4C] focus:outline-none"
+          className="rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] focus:border-[var(--rated-border)] focus:outline-none"
         />
         <input
           type="number"
           value={raceNumber}
           onChange={(e) => setRaceNumber(Number(e.target.value))}
           placeholder="Race #"
-          className="rounded-md border border-[#DDE4E9] bg-white px-2.5 py-1.5 text-xs text-[#112027] tabular-nums focus:border-[#0D3B4C] focus:outline-none"
+          className="rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] tabular-nums focus:border-[var(--rated-border)] focus:outline-none"
         />
         <input
           type="number"
           value={distance}
           onChange={(e) => setDistance(Number(e.target.value))}
           placeholder="Distance (m)"
-          className="rounded-md border border-[#DDE4E9] bg-white px-2.5 py-1.5 text-xs text-[#112027] tabular-nums focus:border-[#0D3B4C] focus:outline-none"
+          className="rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] tabular-nums focus:border-[var(--rated-border)] focus:outline-none"
         />
         <input
           value={condition}
           onChange={(e) => setCondition(e.target.value)}
           placeholder="Track (e.g. Soft 5)"
-          className="rounded-md border border-[#DDE4E9] bg-white px-2.5 py-1.5 text-xs text-[#112027] focus:border-[#0D3B4C] focus:outline-none"
+          className="rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] focus:border-[var(--rated-border)] focus:outline-none"
         />
         <input
           value={rail}
           onChange={(e) => setRail(e.target.value)}
           placeholder="Rail (e.g. +4m)"
-          className="rounded-md border border-[#DDE4E9] bg-white px-2.5 py-1.5 text-xs text-[#112027] focus:border-[#0D3B4C] focus:outline-none"
+          className="rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] px-2.5 py-1.5 text-xs text-[var(--ink)] focus:border-[var(--rated-border)] focus:outline-none"
         />
       </div>
 
@@ -223,14 +223,16 @@ export function ManualDropzone({ onRaceScored }: Props) {
           if (f) handleFile(f);
         }}
         className={`mt-3 rounded-md border border-dashed p-4 text-center transition ${
-          isDragging ? 'border-[#E05A2B] bg-[#FFF2EC]' : 'border-[#CBD5DC] bg-[#F2F5F7]/60'
+          isDragging
+            ? 'border-[#E05A2B] bg-[var(--value-tint)]'
+            : 'border-[var(--hairline)] bg-[var(--surface-band)]'
         }`}
       >
-        <Upload className="mx-auto h-5 w-5 text-[#52646D]" />
-        <p className="mt-1 text-xs text-[#52646D]">
-          Drag &amp; drop a <strong className="text-[#112027]">.csv</strong> or{' '}
-          <strong className="text-[#112027]">.json</strong> file here, or{' '}
-          <label className="cursor-pointer font-semibold text-[#0D3B4C] underline">
+        <Upload className="mx-auto h-5 w-5 text-[var(--ink-muted)]" />
+        <p className="mt-1 text-xs text-[var(--ink-muted)]">
+          Drag &amp; drop a <strong className="text-[var(--ink)]">.csv</strong> or{' '}
+          <strong className="text-[var(--ink)]">.json</strong> file here, or{' '}
+          <label className="cursor-pointer font-semibold text-[var(--rated-text)] underline">
             browse
             <input
               type="file"
@@ -248,17 +250,17 @@ export function ManualDropzone({ onRaceScored }: Props) {
           value={rawText}
           onChange={(e) => setRawText(e.target.value)}
           placeholder="Or paste CSV / JSON race data here..."
-          className="mt-2.5 w-full rounded-md border border-[#DDE4E9] bg-white p-2 font-mono text-[11px] text-[#112027] focus:border-[#0D3B4C] focus:outline-none"
+          className="mt-2.5 w-full rounded-md border border-[var(--hairline)] bg-[var(--input-bg)] p-2 font-mono text-[11px] text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[var(--rated-border)] focus:outline-none"
         />
         <div className="mt-2 flex items-center justify-between gap-2">
           <div className="text-left text-xs">
             {error && (
-              <span className="inline-flex items-center gap-1 text-[#C0392B]">
+              <span className="inline-flex items-center gap-1 text-[var(--neg)]">
                 <AlertCircle className="h-3.5 w-3.5" /> {error}
               </span>
             )}
             {success && (
-              <span className="inline-flex items-center gap-1 text-[#147D55]">
+              <span className="inline-flex items-center gap-1 text-[var(--pos)]">
                 <CheckCircle2 className="h-3.5 w-3.5" /> {success}
               </span>
             )}
@@ -266,7 +268,7 @@ export function ManualDropzone({ onRaceScored }: Props) {
           <button
             type="button"
             onClick={() => processPayload(rawText)}
-            className="rounded-md bg-[#0D3B4C] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[#0A2E3B]"
+            className="rounded-md bg-[var(--brand-petrol-btn)] px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-[var(--brand-petrol-hover)]"
           >
             Rate Race
           </button>

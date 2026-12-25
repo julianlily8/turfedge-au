@@ -32,20 +32,20 @@ const SILK_PATTERNS: SilkPattern[] = [
 ];
 
 const TURF_PALETTES: { body: string; accent: string; sleeves: string; cap: string }[] = [
-  { body: '#133C55', accent: '#F4C430', sleeves: '#133C55', cap: '#F4C430' }, // Navy & Gold
-  { body: '#FFFFFF', accent: '#C62828', sleeves: '#C62828', cap: '#FFFFFF' }, // White & Red
-  { body: '#1B5E20', accent: '#FFFFFF', sleeves: '#1B5E20', cap: '#F4C430' }, // Emerald & White
-  { body: '#1565C0', accent: '#FFFFFF', sleeves: '#F4C430', cap: '#1565C0' }, // Royal Blue & Gold
-  { body: '#1E293B', accent: '#F59E0B', sleeves: '#1E293B', cap: '#F59E0B' }, // Black & Amber
-  { body: '#B91C1C', accent: '#FFFFFF', sleeves: '#112027', cap: '#B91C1C' }, // Crimson & Black
-  { body: '#6D28D9', accent: '#FDE047', sleeves: '#FFFFFF', cap: '#6D28D9' }, // Purple & Yellow
-  { body: '#D81B60', accent: '#FFFFFF', sleeves: '#D81B60', cap: '#112027' }, // Cerise & White
-  { body: '#0284C7', accent: '#0D3B4C', sleeves: '#FFFFFF', cap: '#0284C7' }, // Sky & Navy
-  { body: '#E05A2B', accent: '#FFFFFF', sleeves: '#0D3B4C', cap: '#E05A2B' }, // Tangerine & White
-  { body: '#7F1D1D', accent: '#FBBF24', sleeves: '#7F1D1D', cap: '#FBBF24' }, // Maroon & Gold
-  { body: '#FACC15', accent: '#112027', sleeves: '#112027', cap: '#FACC15' }, // Gold & Black
-  { body: '#FFFFFF', accent: '#0D3B4C', sleeves: '#0D3B4C', cap: '#E05A2B' }, // White & Petrol
-  { body: '#0F766E', accent: '#FFFFFF', sleeves: '#FACC15', cap: '#0F766E' }, // Teal & Gold
+  { body: '#133C55', accent: '#F4C430', sleeves: '#133C55', cap: '#F4C430' },
+  { body: '#FFFFFF', accent: '#C62828', sleeves: '#C62828', cap: '#FFFFFF' },
+  { body: '#1B5E20', accent: '#FFFFFF', sleeves: '#1B5E20', cap: '#F4C430' },
+  { body: '#1565C0', accent: '#FFFFFF', sleeves: '#F4C430', cap: '#1565C0' },
+  { body: '#1E293B', accent: '#F59E0B', sleeves: '#1E293B', cap: '#F59E0B' },
+  { body: '#B91C1C', accent: '#FFFFFF', sleeves: '#112027', cap: '#B91C1C' },
+  { body: '#6D28D9', accent: '#FDE047', sleeves: '#FFFFFF', cap: '#6D28D9' },
+  { body: '#D81B60', accent: '#FFFFFF', sleeves: '#D81B60', cap: '#112027' },
+  { body: '#0284C7', accent: '#0D3B4C', sleeves: '#FFFFFF', cap: '#0284C7' },
+  { body: '#E05A2B', accent: '#FFFFFF', sleeves: '#0D3B4C', cap: '#E05A2B' },
+  { body: '#7F1D1D', accent: '#FBBF24', sleeves: '#7F1D1D', cap: '#FBBF24' },
+  { body: '#FACC15', accent: '#112027', sleeves: '#112027', cap: '#FACC15' },
+  { body: '#FFFFFF', accent: '#0D3B4C', sleeves: '#0D3B4C', cap: '#E05A2B' },
+  { body: '#0F766E', accent: '#FFFFFF', sleeves: '#FACC15', cap: '#0F766E' },
 ];
 
 function hashString(input: string): number {
@@ -66,7 +66,6 @@ export function getDeterministicSilkSpec(
   const h = hashString(seed);
   const palette = TURF_PALETTES[h % TURF_PALETTES.length];
   const pattern = SILK_PATTERNS[(h >>> 5) % SILK_PATTERNS.length];
-  // Rotate cap/sleeve accents slightly on secondary bits so same-palette runners still look distinct
   const flipSleeves = ((h >>> 11) & 1) === 1;
   return {
     body: palette.body,
@@ -109,8 +108,9 @@ export function JockeySilk({
     return (
       <span
         style={{ width: size, height: size }}
-        className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-[#CBD5DC] bg-white p-0.5 ${className}`}
+        className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-[var(--silk-border)] bg-[var(--silk-bg)] p-0.5 ${className}`}
         title={runnerName}
+        data-silk-mode="image"
       >
         <img
           src={trimmedUrl}
@@ -118,6 +118,7 @@ export function JockeySilk({
           width={size - 4}
           height={size - 4}
           loading="lazy"
+          referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
           className="h-full w-full object-contain"
         />
@@ -130,9 +131,10 @@ export function JockeySilk({
   return (
     <span
       style={{ width: size, height: size }}
-      className={`inline-flex shrink-0 items-center justify-center rounded-md border border-[#CBD5DC] bg-white p-0.5 ${className}`}
+      className={`inline-flex shrink-0 items-center justify-center rounded-md border border-[var(--silk-border)] bg-[var(--silk-bg)] p-0.5 ${className}`}
       title={runnerName}
       aria-label={`${runnerName} racing silks`}
+      data-silk-mode="svg"
     >
       <svg
         viewBox="0 0 36 36"
@@ -148,7 +150,6 @@ export function JockeySilk({
           </clipPath>
         </defs>
 
-        {/* Jockey Cap */}
         <path
           d="M12.5 7.5C12.5 4.3 15 2.5 18 2.5C21 2.5 23.5 4.3 23.5 7.5H12.5Z"
           fill={spec.cap}
@@ -163,7 +164,6 @@ export function JockeySilk({
           strokeWidth="0.6"
         />
 
-        {/* Sleeves */}
         <path
           d="M11 11.5L4.5 17L7.4 21.8L10.7 18.6L11 11.5Z"
           fill={spec.sleeves}
@@ -179,13 +179,11 @@ export function JockeySilk({
           strokeLinejoin="round"
         />
 
-        {/* Jersey Body Base */}
         <path
           d="M11 11.5L14.8 10.5L18 12.6L21.2 10.5L25 11.5L26 32.5H10L11 11.5Z"
           fill={spec.body}
         />
 
-        {/* Pattern Layer (clipped cleanly to jersey body) */}
         <g clipPath={`url(#${clipId})`}>
           {spec.pattern === 'sash' && (
             <polygon points="8,12 13.5,10 28,31 22.5,33" fill={spec.accent} />
@@ -231,7 +229,6 @@ export function JockeySilk({
           )}
         </g>
 
-        {/* Crisp Jersey Outline so white silks stay sharp on #FFFFFF rows */}
         <path
           d="M11 11.5L14.8 10.5L18 12.6L21.2 10.5L25 11.5L26 32.5H10L11 11.5Z"
           fill="none"
