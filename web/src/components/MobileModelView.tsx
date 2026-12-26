@@ -3,6 +3,7 @@ import { AlertTriangle, ChevronDown, ChevronUp, Database } from 'lucide-react';
 import type { ModelViewProps } from './DesktopModelView';
 import { buildModelVerdictSentence } from '../lib/modelDiagnostics';
 import { CalibrationChart } from './CalibrationChart';
+import { InfoPopover } from './InfoPopover';
 import { ResultsEquityChart } from './ResultsEquityChart';
 
 type MobileModelTab = 'calibration' | 'shadow' | 'factors' | 'hygiene';
@@ -139,9 +140,15 @@ export function MobileModelView({
       {subTab === 'calibration' && (
         <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
           <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
-              Reliability Diagram
-            </h2>
+            <div className="flex items-center gap-1">
+              <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
+                Calibration &amp; Reliability
+              </h2>
+              <InfoPopover
+                label="About Calibration and Reliability"
+                content="Measures whether our win chances match reality. Dots sitting right on the dashed line mean our odds are accurate over time."
+              />
+            </div>
             <div className="inline-flex rounded border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5">
               <button
                 type="button"
@@ -168,35 +175,60 @@ export function MobileModelView({
           </div>
 
           <div className="mt-2.5 grid grid-cols-3 gap-2 text-center tabular-nums">
-            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-1 py-1.5">
-              <div className="text-[10px] text-[var(--ink-muted)]">ECE</div>
+            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-1.5 py-1.5">
+              <div className="flex items-center justify-center gap-0.5 text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
+                <span>ECE</span>
+                <InfoPopover
+                  label="What is ECE?"
+                  iconClassName="h-3 w-3"
+                  content="Expected Calibration Error: average gap between our predicted win % and actual win rate. 0% is perfect; under 5% is well calibrated."
+                />
+              </div>
               <div className="text-sm font-bold text-[var(--ink)]">
                 {calibration.ecePct !== null ? `${calibration.ecePct.toFixed(1)}%` : '—'}
               </div>
               {calibration.ecePct !== null && (
-                <div className="text-[9px] text-[var(--ink-muted)]">
-                  Off ~{calibration.ecePct.toFixed(1)}%
+                <div className="text-[9.5px] leading-tight text-[var(--ink-muted)]">
+                  Odds off ~{calibration.ecePct.toFixed(1)}%
                 </div>
               )}
             </div>
-            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-1 py-1.5">
-              <div className="text-[10px] text-[var(--ink-muted)]">Log-Loss</div>
+            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-1.5 py-1.5">
+              <div className="flex items-center justify-center gap-0.5 text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
+                <span>Log-Loss</span>
+                <InfoPopover
+                  label="What is Log-Loss?"
+                  iconClassName="h-3 w-3"
+                  content="Measures how sharp and honest our win probabilities are, penalising overconfident misses. A 50/50 coin flip scores 0.693 — lower is better."
+                />
+              </div>
               <div className="text-sm font-bold text-[var(--ink)]">
                 {calibration.logLoss !== null ? calibration.logLoss.toFixed(3) : '—'}
               </div>
-              <div className="text-[9px] text-[var(--ink-muted)]">Lower better</div>
+              <div className="text-[9.5px] leading-tight text-[var(--ink-muted)]">
+                Coin flip 0.693
+              </div>
             </div>
-            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-1 py-1.5">
-              <div className="text-[10px] text-[var(--ink-muted)]">Brier</div>
+            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-1.5 py-1.5">
+              <div className="flex items-center justify-center gap-0.5 text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
+                <span>Brier</span>
+                <InfoPopover
+                  label="What is Brier Score?"
+                  iconClassName="h-3 w-3"
+                  content="Average squared error between predicted win chance and actual outcome. Pure 50/50 guessing scores 0.250 — lower is better."
+                />
+              </div>
               <div className="text-sm font-bold text-[var(--ink)]">
                 {calibration.brier !== null ? calibration.brier.toFixed(3) : '—'}
               </div>
-              <div className="text-[9px] text-[var(--ink-muted)]">Lower better</div>
+              <div className="text-[9.5px] leading-tight text-[var(--ink-muted)]">
+                Guessing 0.250
+              </div>
             </div>
           </div>
 
           <p className="mt-2 text-[11px] leading-snug text-[var(--ink-muted)]">
-            When we say 30%, it should win ~3 in 10. Closer to the dashed line = more honest odds. Hollow dots = fewer than 10 races.
+            When we say 30%, it should win ~3 in 10. Closer to the dashed line = more honest odds. Hollow dots = fewer than 10 races. Grey bars = number of races in each group.
           </p>
 
           <div className="mt-2.5">
@@ -221,14 +253,25 @@ export function MobileModelView({
       {subTab === 'shadow' && (
         <div className="space-y-2.5">
           <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
-            <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
-              v1.2 vs. Legacy Shadow ({shadow.pairedCount} paired)
-            </h2>
+            <div className="flex items-center gap-1.5">
+              <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
+                New vs. Old Version (A/B) ({shadow.pairedCount} paired)
+              </h2>
+              <InfoPopover
+                label="About New vs. Old Version A/B test"
+                content="Side-by-side live test comparing the current v1.2 ratings against the frozen original v1.0 baseline on the exact same settled races."
+              />
+            </div>
 
             <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs tabular-nums">
               <div className="rounded border border-[var(--rated-border)] bg-[var(--rated-bg)]/55 p-2.5">
-                <div className="text-[10px] font-bold uppercase text-[var(--rated-text)]">
-                  Shared ({shadow.agreed.count})
+                <div className="flex items-center gap-1 text-[10px] font-bold uppercase text-[var(--rated-text)]">
+                  <span>Shared Picks ({shadow.agreed.count})</span>
+                  <InfoPopover
+                    label="About Shared Picks accuracy"
+                    iconClassName="h-3 w-3"
+                    content="Races where both versions picked the same horse #1. Negative Log-Loss delta (LL Δ) means the new version priced that horse more accurately."
+                  />
                 </div>
                 <div
                   data-testid="model-shared-ll-delta"
@@ -242,6 +285,13 @@ export function MobileModelView({
                   {shadow.agreed.llDelta !== null
                     ? `${shadow.agreed.llDelta > 0 ? '+' : ''}${shadow.agreed.llDelta.toFixed(3)}`
                     : '—'}
+                </div>
+                <div className="mt-0.5 text-[10px] leading-snug text-[var(--ink-muted)]">
+                  {shadow.agreed.llDelta === null
+                    ? 'Same-horse accuracy'
+                    : shadow.agreed.llDelta <= 0
+                    ? 'New version priced closer'
+                    : 'Old version priced closer'}
                 </div>
               </div>
               <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 p-2.5">
@@ -363,7 +413,7 @@ export function MobileModelView({
             <span className="inline-flex shrink-0 items-center gap-0.5 text-xs font-semibold text-[var(--rated-text)]">
               {factorsExpanded ? (
                 <>
-                  Hide <ChevronUp className="h-3.5 w-3.5" />
+                  Collapse <ChevronUp className="h-3.5 w-3.5" />
                 </>
               ) : (
                 <>

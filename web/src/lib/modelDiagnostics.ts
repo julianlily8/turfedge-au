@@ -472,6 +472,13 @@ export function normalizeFactorLabel(key: string, explicitLabel?: string): strin
     .join(' ');
 }
 
+function fmtWholeSignedDollars(val: number): string {
+  const rounded = Math.round(val);
+  if (rounded > 0) return `+$${rounded}`;
+  if (rounded < 0) return `-$${Math.abs(rounded)}`;
+  return '$0';
+}
+
 /**
  * Generates a concise 1-sentence plain-English Verdict Banner for the Model tab
  * directly from real shadow head-to-head counts.
@@ -481,22 +488,31 @@ export function buildModelVerdictSentence(shadow: ShadowHeadToHeadReport): strin
     return 'No paired live vs. old-version races have settled in this scope yet — check back after the next card finishes.';
   }
 
-  const diff = round2(shadow.allPaired.v12.netProfit - shadow.allPaired.legacy.netProfit);
+  const v12Net = shadow.allPaired.v12.netProfit;
+  const legNet = shadow.allPaired.legacy.netProfit;
+  const diff = round2(v12Net - legNet);
   const absDollars = Math.round(Math.abs(diff));
-  const comparisonClause =
-    Math.abs(diff) < 0.5
-      ? 'the new model is level with the old one'
-      : diff > 0
-      ? `the new model is $${absDollars} ahead of the old one`
-      : `the new model is $${absDollars} behind the old one`;
+  const pairBracket = `(${fmtWholeSignedDollars(v12Net)} vs. ${fmtWholeSignedDollars(legNet)})`;
+
+  let comparisonClause: string;
+  if (Math.abs(diff) < 0.5) {
+    comparisonClause = `the new model is level with the old one ${pairBracket}`;
+  } else if (v12Net < 0 && legNet < 0) {
+    comparisonClause =
+      diff > 0
+        ? `the new model is losing $${absDollars} less than the old one ${pairBracket}`
+        : `the new model is losing $${absDollars} more than the old one ${pairBracket}`;
+  } else if (diff > 0) {
+    comparisonClause = `the new model is $${absDollars} ahead of the old one ${pairBracket}`;
+  } else {
+    comparisonClause = `the new model is $${absDollars} behind the old one ${pairBracket}`;
+  }
 
   const flippedClause =
     shadow.flipped.count > 0
       ? ` — winning ${shadow.flipped.v12.wins} of ${shadow.flipped.count} ${
           shadow.flipped.count === 1 ? 'race' : 'races'
-        } where they picked different horses (vs. ${shadow.flipped.legacy.wins} of ${
-          shadow.flipped.count
-        } for the old model)`
+        } where they disagreed (vs. ${shadow.flipped.legacy.wins} of ${shadow.flipped.count})`
       : ' — with both versions agreeing on every race so far';
 
   const sampleTail =
@@ -504,7 +520,7 @@ export function buildModelVerdictSentence(shadow: ShadowHeadToHeadReport): strin
       ? ' Early days (aim for 200+ races).'
       : ' Sample is now large enough for a solid version check.';
 
-  return `So far across ${shadow.pairedCount} paired ${
+  return `Across ${shadow.pairedCount} paired ${
     shadow.pairedCount === 1 ? 'race' : 'races'
   }, ${comparisonClause}${flippedClause}.${sampleTail}`;
 }

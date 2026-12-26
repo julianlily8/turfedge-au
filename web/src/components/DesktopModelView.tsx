@@ -7,7 +7,6 @@ import {
   ChevronUp,
   Database,
   GitCompare,
-  HelpCircle,
   Layers,
 } from 'lucide-react';
 import {
@@ -18,6 +17,7 @@ import {
   type ShadowHeadToHeadReport,
 } from '../lib/modelDiagnostics';
 import { CalibrationChart } from './CalibrationChart';
+import { InfoPopover } from './InfoPopover';
 import { ResultsEquityChart } from './ResultsEquityChart';
 
 export interface ModelViewProps {
@@ -204,15 +204,13 @@ export function DesktopModelView({
                 <h2 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
                   Calibration &amp; Reliability
                 </h2>
-                <span
-                  title="Measures whether our win chances match reality. Dots sitting right on the dashed line mean our odds are well calibrated."
-                  className="inline-flex cursor-help text-[var(--ink-muted)] hover:text-[var(--ink)]"
-                >
-                  <HelpCircle className="h-3.5 w-3.5" />
-                </span>
+                <InfoPopover
+                  label="About Calibration and Reliability"
+                  content="Measures whether our win chances match reality. Dots sitting right on the dashed line mean our odds are accurate over time."
+                />
               </div>
               <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                When we say 30%, it should win ~3 in 10. Closer to the dashed line = more honest odds. Hollow dots = fewer than 10 races.
+                When we say 30%, it should win ~3 in 10. Closer to the dashed line = more honest odds. Hollow dots = fewer than 10 races. Grey bars = number of races in each group.
               </p>
             </div>
 
@@ -251,48 +249,55 @@ export function DesktopModelView({
 
           {/* ECE / Log-Loss / Brier KPI Strip */}
           <div className="mt-3 grid grid-cols-3 gap-2 tabular-nums">
-            <div
-              title="Expected Calibration Error: average gap between our predicted win % and actual win %"
-              className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-3 py-2"
-            >
+            <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-3 py-2">
               <div className="flex items-center gap-1 text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
                 <span>ECE</span>
-                <HelpCircle className="h-3 w-3 opacity-70" />
+                <InfoPopover
+                  label="What is ECE?"
+                  iconClassName="h-3 w-3"
+                  content="Expected Calibration Error: average gap between our predicted win % and actual win rate. 0% is perfect; under 5% is well calibrated."
+                />
               </div>
               <div className="mt-0.5 text-base font-bold text-[var(--ink)]">
                 {calibration.ecePct !== null ? `${calibration.ecePct.toFixed(1)}%` : '—'}
               </div>
               {calibration.ecePct !== null && (
-                <div className="text-[10px] text-[var(--ink-muted)]">
-                  Off by ~{calibration.ecePct.toFixed(1)}% on average
+                <div className="text-[10px] leading-snug text-[var(--ink-muted)]">
+                  Odds off by ~{calibration.ecePct.toFixed(1)}% on average
                 </div>
               )}
             </div>
-            <div
-              title="Measures probability sharpness and penalises confident misses (lower is better)"
-              className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-3 py-2"
-            >
+            <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-3 py-2">
               <div className="flex items-center gap-1 text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
                 <span>Log-Loss</span>
-                <HelpCircle className="h-3 w-3 opacity-70" />
+                <InfoPopover
+                  label="What is Log-Loss?"
+                  iconClassName="h-3 w-3"
+                  content="Measures how sharp and honest our win probabilities are, penalising overconfident misses. A 50/50 coin flip scores 0.693 — lower is better."
+                />
               </div>
               <div className="mt-0.5 text-base font-bold text-[var(--ink)]">
                 {calibration.logLoss !== null ? calibration.logLoss.toFixed(3) : '—'}
               </div>
-              <div className="text-[10px] text-[var(--ink-muted)]">Lower is sharper</div>
+              <div className="text-[10px] leading-snug text-[var(--ink-muted)]">
+                Coin flip = 0.693 · lower is better
+              </div>
             </div>
-            <div
-              title="Average squared error of predicted win probabilities (lower is better)"
-              className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-3 py-2"
-            >
+            <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-3 py-2">
               <div className="flex items-center gap-1 text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
                 <span>Brier</span>
-                <HelpCircle className="h-3 w-3 opacity-70" />
+                <InfoPopover
+                  label="What is Brier Score?"
+                  iconClassName="h-3 w-3"
+                  content="Average squared error between predicted win chance and actual outcome. Pure 50/50 guessing scores 0.250 — lower is better."
+                />
               </div>
               <div className="mt-0.5 text-base font-bold text-[var(--ink)]">
                 {calibration.brier !== null ? calibration.brier.toFixed(3) : '—'}
               </div>
-              <div className="text-[10px] text-[var(--ink-muted)]">Lower is closer</div>
+              <div className="text-[10px] leading-snug text-[var(--ink-muted)]">
+                Guessing = 0.250 · lower is better
+              </div>
             </div>
           </div>
 
@@ -336,12 +341,10 @@ export function DesktopModelView({
                 <h2 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
                   New vs. Old Version (A/B)
                 </h2>
-                <span
-                  title="Side-by-side live test comparing the current v1.2 ratings against the frozen original v1.0 baseline on the exact same races."
-                  className="inline-flex cursor-help text-[var(--ink-muted)] hover:text-[var(--ink)]"
-                >
-                  <HelpCircle className="h-3.5 w-3.5" />
-                </span>
+                <InfoPopover
+                  label="About New vs. Old Version A/B test"
+                  content="Side-by-side live test comparing the current v1.2 ratings against the frozen original v1.0 baseline on the exact same settled races."
+                />
               </div>
               <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                 Solid line = current version (v1.2) · Dashed line = frozen old version ({shadow.pairedCount} same-race pairs)
@@ -377,8 +380,13 @@ export function DesktopModelView({
             </div>
 
             <div className="rounded-md border border-[var(--rated-border)] bg-[var(--rated-bg)]/55 p-2.5">
-              <div className="text-[10px] font-bold uppercase text-[var(--rated-text)]">
-                Shared Picks ({shadow.agreed.count})
+              <div className="flex items-center gap-1 text-[10px] font-bold uppercase text-[var(--rated-text)]">
+                <span>Shared Picks ({shadow.agreed.count})</span>
+                <InfoPopover
+                  label="About Shared Picks accuracy"
+                  iconClassName="h-3 w-3"
+                  content="Races where both versions picked the same horse #1. Negative Log-Loss delta (LL Δ) means the new version priced that horse more accurately."
+                />
               </div>
               <div className="mt-1 text-xs font-bold">
                 <span className="text-[var(--ink-muted)]">LL Δ </span>
@@ -397,10 +405,12 @@ export function DesktopModelView({
                     : '—'}
                 </span>
               </div>
-              <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                {shadow.agreed.v12Ll !== null && shadow.agreed.legacyLl !== null
-                  ? `${shadow.agreed.v12Ll.toFixed(3)} vs ${shadow.agreed.legacyLl.toFixed(3)}`
-                  : 'Same-horse proper LL'}
+              <div className="mt-0.5 text-[10.5px] leading-snug text-[var(--ink-muted)]">
+                {shadow.agreed.llDelta === null
+                  ? 'Same-horse accuracy check'
+                  : shadow.agreed.llDelta <= 0
+                  ? 'New version priced more accurately'
+                  : 'Old version priced slightly closer'}
               </div>
             </div>
 

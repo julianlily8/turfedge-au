@@ -125,8 +125,8 @@ export function MobileRaceView({
     [activeRace, activeMeeting, topFourRunners, noVigEdges]
   );
   const previewSegments = useMemo(
-    () => splitPreviewBoldSegments(unifiedPreview, activeRace?.scored_runners || []),
-    [unifiedPreview, activeRace?.scored_runners]
+    () => splitPreviewBoldSegments(unifiedPreview, topFourRunners),
+    [unifiedPreview, topFourRunners]
   );
 
   const renderTop4FourUpCard = (expandOverviewByDefault: boolean) => {
@@ -293,6 +293,10 @@ export function MobileRaceView({
           const compositeInt = getDisplayCompositeScore(runner);
           const flucDir = runner.market_fluc?.direction || 'Steady';
           const flucPct = runner.market_fluc?.fluc_pct ?? 0;
+          const inlineFlucStrip = formatRunnerFlucStrip(runner, { maxPoints: 4 });
+          const isUnderMinFloor =
+            (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
+            Boolean(isTopPick && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
 
           return (
             <div
@@ -392,11 +396,22 @@ export function MobileRaceView({
                     <span className="mb-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                       Rated
                     </span>
-                    <div className="font-display flex h-[38px] w-full items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-[14px] font-bold text-[var(--rated-text)]">
+                    <div
+                      title={
+                        noVigEdge
+                          ? `Compares our rated price ($${runner.rated_price.toFixed(2)}) against the margin-removed market price ($${noVigEdge.fairOdds.toFixed(2)}), not raw bookie odds.`
+                          : 'Formline Rated Price'
+                      }
+                      className="font-display flex h-[38px] w-full items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-[14px] font-bold text-[var(--rated-text)]"
+                    >
                       ${runner.rated_price.toFixed(2)}
                     </div>
-                    {noVigEdge?.isModelLean && (
-                      <span className="mt-1 rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1 py-0.5 text-[9px] font-semibold leading-none text-[var(--rated-text)]">
+                    {noVigEdge?.isModelLean && !isUnderMinFloor && (
+                      <span
+                        title={`Compares our rated price to the margin-removed market price (fair $${noVigEdge.fairOdds.toFixed(2)}), not raw bookie odds.`}
+                        aria-label={`Plus ${noVigEdge.edgePct.toFixed(1)} percent versus margin-removed market price`}
+                        className="mt-1 rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1 py-0.5 text-[9px] font-semibold leading-none text-[var(--rated-text)]"
+                      >
                         +{noVigEdge.edgePct.toFixed(1)}%
                       </span>
                     )}
@@ -404,31 +419,45 @@ export function MobileRaceView({
                 </div>
               </div>
 
-              {/* Compact Open → Current Move Strip (shown cleanly whenever odds opened > $1 and moved) */}
-              {runner.opening_win > 1 &&
-                runner.live_win > 1 &&
-                Math.abs(runner.opening_win - runner.live_win) >= 0.05 && (
-                  <div className="flex items-center justify-between border-t border-[var(--hairline)]/70 bg-[var(--surface-band)] px-3 py-1.5 text-[11px] tabular-nums">
+              {/* Compact Flucs / Open → Current Move Strip (full card width so 360px never clips!) */}
+              {(inlineFlucStrip ||
+                (runner.opening_win > 1 &&
+                  runner.live_win > 1 &&
+                  Math.abs(runner.opening_win - runner.live_win) >= 0.05)) && (
+                <div className="flex items-center justify-between gap-2 border-t border-[var(--hairline)]/70 bg-[var(--surface-band)] px-3 py-1.5 text-[11px] tabular-nums">
+                  {inlineFlucStrip ? (
+                    <span
+                      data-testid="row-fluc-strip"
+                      className="min-w-0 truncate text-[10.5px] text-[var(--ink-muted)]"
+                    >
+                      {inlineFlucStrip}
+                    </span>
+                  ) : (
                     <span className="text-[var(--ink-muted)]">
                       Open:{' '}
                       <strong className="text-[var(--ink)]">
                         ${runner.opening_win.toFixed(2)} → ${runner.live_win.toFixed(2)}
                       </strong>
                     </span>
-                    <span
-                      className={`font-semibold ${
-                        flucDir === 'Firmer'
-                          ? 'text-[var(--pos)]'
-                          : flucDir === 'Drifter'
-                          ? 'text-[var(--neg)]'
-                          : 'text-[var(--ink-muted)]'
-                      }`}
-                    >
-                      {flucDir}
-                      {Math.abs(flucPct) >= 1 ? ` (${flucPct > 0 ? '+' : ''}${flucPct.toFixed(0)}%)` : ''}
-                    </span>
-                  </div>
-                )}
+                  )}
+                  {runner.opening_win > 1 &&
+                    runner.live_win > 1 &&
+                    Math.abs(runner.opening_win - runner.live_win) >= 0.05 && (
+                      <span
+                        className={`shrink-0 font-semibold ${
+                          flucDir === 'Firmer'
+                            ? 'text-[var(--pos)]'
+                            : flucDir === 'Drifter'
+                            ? 'text-[var(--neg)]'
+                            : 'text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        {flucDir}
+                        {Math.abs(flucPct) >= 1 ? ` (${flucPct > 0 ? '+' : ''}${flucPct.toFixed(0)}%)` : ''}
+                      </span>
+                    )}
+                </div>
+              )}
 
               {/* Optional Fast Form Strip */}
               {fastForm && (

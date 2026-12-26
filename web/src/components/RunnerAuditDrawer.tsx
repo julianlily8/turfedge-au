@@ -462,7 +462,7 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
                         : f.score >= 4.5
                         ? 'bg-[var(--ink-muted)]'
                         : 'bg-[var(--neg)]';
-                      const plainReason = cleanFactorReason(f.reason, hasData, f.key);
+                      const plainReason = cleanFactorReason(f.reason, hasData, f.key, f.score);
                       const showPreJumpTag = f.key === 'current_meeting_bias' && isLockedOrResulted;
                       const rawTooltip =
                         f.reason && f.reason.trim() !== plainReason ? f.reason.trim() : undefined;

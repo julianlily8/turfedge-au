@@ -136,10 +136,35 @@ describe('modelDiagnostics', () => {
 
     // Dynamic plain-English Verdict Banner reflects real counts
     const verdict = buildModelVerdictSentence(h2h);
-    expect(verdict).toContain('across 2 paired races');
-    expect(verdict).toContain('$60 ahead of the old one');
+    expect(verdict).toContain('Across 2 paired races');
+    expect(verdict).toContain('$60 ahead of the old one (+$65 vs. +$5)');
     expect(verdict).toContain('winning 1 of 1 race');
     expect(verdict).toContain('Early days (aim for 200+ races)');
+
+    // Honest negative-P/L wording when BOTH models are negative (never "ahead")
+    const negDocs: SettlementDoc[] = [
+      makeSettlement({
+        settlement_id: 'neg-1',
+        race_number: 1,
+        win_all: makeWin({ runner_number: 1, won: false, return: 0, profit: -10 }),
+        shadow_v1_0: {
+          model_version: 'v1.0',
+          win_all: makeWin({ runner_number: 2, won: false, return: 0, profit: -10 }),
+        },
+      }),
+      makeSettlement({
+        settlement_id: 'neg-2',
+        race_number: 2,
+        win_all: makeWin({ runner_number: 3, won: true, return: 12, profit: 2 }),
+        shadow_v1_0: {
+          model_version: 'v1.0',
+          win_all: makeWin({ runner_number: 4, won: false, return: 0, profit: -10 }),
+        },
+      }),
+    ];
+    const negVerdict = buildModelVerdictSentence(computeShadowHeadToHead(negDocs));
+    expect(negVerdict).toContain('losing $12 less than the old one (-$8 vs. -$20)');
+    expect(negVerdict).not.toContain('ahead');
   });
 
   it('normalizes all factor keys including injury_history and turf_press_intel into clean Title Case', () => {

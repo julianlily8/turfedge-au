@@ -473,43 +473,64 @@ export function DesktopTodayView({
                 )}
               </section>
 
-              {/* 2. STANDOUT PRICES + MARKET MOVERS — Side by Side */}
-              <div className="grid grid-cols-1 items-start gap-3.5 lg:grid-cols-2">
+              {/* 2. STANDOUT PRICES + MARKET MOVERS — Pixel-Aligned Side by Side */}
+              <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2 lg:items-stretch">
                 {/* Standout Prices */}
-                <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
-                      <div className="flex items-center gap-1.5">
-                        <Sparkles className="h-4 w-4 text-[var(--rated-text)]" />
+                <section
+                  data-testid="standout-prices-card"
+                  className="card-lift flex flex-col rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2 lg:min-h-[92px] xl:min-h-[50px]">
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Sparkles className="h-4 w-4 shrink-0 text-[var(--rated-text)]" />
                         <h2
                           data-testid="standout-prices-heading"
                           className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]"
                         >
                           Standout Prices ({standoutCountLabel})
                         </h2>
+                        {totalStandout > 10 && (
+                          <button
+                            type="button"
+                            data-testid="standout-expand-btn"
+                            onClick={() => setShowAllStandout((v) => !v)}
+                            className="inline-flex items-center gap-0.5 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--rated-text)] transition hover:border-[#0D3B4C]"
+                          >
+                            {showAllStandout ? (
+                              <>
+                                Show top 10 <ChevronUp className="h-3 w-3" />
+                              </>
+                            ) : (
+                              <>
+                                Show all {totalStandout} <ChevronDown className="h-3 w-3" />
+                              </>
+                            )}
+                          </button>
+                        )}
                       </div>
-                      <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                      <p className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
                         Horses our ratings price shorter than current odds ($1.50+)
                       </p>
-                      {allMeetingsAreMain && (
-                        <p className="mt-0.5 text-[10.5px] italic text-[var(--ink-muted)]">
-                          All meetings today are Main Tracks
-                        </p>
-                      )}
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-1.5">
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       <button
                         type="button"
                         onClick={onToggleMainTracksOnly}
                         aria-pressed={mainTracksOnly}
+                        title={
+                          allMeetingsAreMain
+                            ? 'All meetings today are Main Tracks'
+                            : 'Filter to Core 5 Main Tracks (VIC, NSW, QLD, SA, WA)'
+                        }
                         className={`min-h-[36px] rounded-md border px-2 text-[11px] font-semibold transition xl:min-h-[30px] ${
                           mainTracksOnly
                             ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
                             : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
                         }`}
                       >
-                        Main Tracks
+                        Main Tracks{allMeetingsAreMain ? ' · All' : ''}
                       </button>
                       <button
                         type="button"
@@ -527,7 +548,7 @@ export function DesktopTodayView({
                     </div>
                   </div>
 
-                  <div className="mt-3 space-y-1.5" data-testid="best-leans-list">
+                  <div className="mt-3 flex-1 space-y-1.5" data-testid="best-leans-list">
                     {visibleStandout.length === 0 ? (
                       <div className="rounded-md border border-dashed border-[var(--hairline)] py-8 text-center text-xs text-[var(--ink-muted)]">
                         No upcoming runners are priced shorter than current odds under these filters.
@@ -540,7 +561,7 @@ export function DesktopTodayView({
                           onClick={() =>
                             onJumpToRace(item.meetingSlug, item.raceId, item.runnerNumber)
                           }
-                          className="flex min-h-[54px] w-full items-center justify-between gap-2.5 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-2 text-left transition hover:border-[#0D3B4C] hover:bg-[var(--surface-band)]/60"
+                          className="flex h-[56px] w-full items-center justify-between gap-2.5 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-1.5 text-left transition hover:border-[#0D3B4C] hover:bg-[var(--surface-band)]/60"
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
                             <JockeySilk
@@ -550,22 +571,22 @@ export function DesktopTodayView({
                               size={30}
                             />
                             <div className="min-w-0">
-                              <div className="flex items-center gap-1.5">
+                              <div className="flex items-center gap-1.5 leading-tight">
                                 <span className="truncate text-xs font-bold text-[var(--ink)]">
                                   #{item.runnerNumber} {item.runnerName}
                                 </span>
                                 {item.isTopPick && (
-                                  <span className="shrink-0 rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[9px] font-bold uppercase text-white">
+                                  <span className="shrink-0 rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-white">
                                     Top Pick
                                   </span>
                                 )}
                                 {item.isLongshot && (
-                                  <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1 py-0.5 text-[9px] font-semibold text-[var(--ink-muted)]">
+                                  <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1 py-0.5 text-[9px] font-semibold leading-none text-[var(--ink-muted)]">
                                     $21+
                                   </span>
                                 )}
                               </div>
-                              <div className="text-[11px] text-[var(--ink-muted)]">
+                              <div className="mt-0.5 truncate text-[11px] leading-tight text-[var(--ink-muted)]">
                                 {item.meetingName} R{item.raceNumber}
                                 {item.state ? ` · ${item.state}` : ''} · {item.jumpTimeLabel} · B{item.barrier}
                               </div>
@@ -574,10 +595,10 @@ export function DesktopTodayView({
 
                           <div className="flex shrink-0 items-center gap-2.5 tabular-nums">
                             <div className="text-right">
-                              <div className="text-xs font-bold text-[var(--ink)]">
+                              <div className="text-xs font-bold leading-tight text-[var(--ink)]">
                                 ${item.liveWin.toFixed(2)}
                               </div>
-                              <div className="text-[10px] text-[var(--ink-muted)]">
+                              <div className="mt-0.5 text-[10px] leading-tight text-[var(--ink-muted)]">
                                 Rated ${item.ratedPrice.toFixed(2)}
                               </div>
                             </div>
@@ -592,44 +613,28 @@ export function DesktopTodayView({
                       ))
                     )}
                   </div>
-
-                  {totalStandout > 10 && (
-                    <button
-                      type="button"
-                      data-testid="standout-expand-btn"
-                      onClick={() => setShowAllStandout((v) => !v)}
-                      className="mt-2.5 flex min-h-[36px] w-full items-center justify-center gap-1 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] text-xs font-semibold text-[var(--ink)] transition hover:border-[#0D3B4C]"
-                    >
-                      {showAllStandout ? (
-                        <>
-                          Show top 10 <ChevronUp className="h-3.5 w-3.5" />
-                        </>
-                      ) : (
-                        <>
-                          Show all {totalStandout} <ChevronDown className="h-3.5 w-3.5" />
-                        </>
-                      )}
-                    </button>
-                  )}
                 </section>
 
                 {/* Market Movers (Firmers / Drifters) */}
-                <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4">
-                  <div className="flex flex-wrap items-start justify-between gap-2">
-                    <div>
+                <section
+                  data-testid="market-movers-card"
+                  className="card-lift flex flex-col rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-2 lg:min-h-[92px] xl:min-h-[50px]">
+                    <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
-                        <TrendingUp className="h-4 w-4 text-[var(--pos)]" />
+                        <TrendingUp className="h-4 w-4 shrink-0 text-[var(--pos)]" />
                         <h2 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
                           Market Movers
                         </h2>
                       </div>
-                      <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                      <p className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
                         Biggest early odds moves (open → now) vs. our rated price
                       </p>
                     </div>
 
                     <div
-                      className="inline-flex rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5"
+                      className="inline-flex shrink-0 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5"
                       role="tablist"
                       aria-label="Market mover direction"
                     >
@@ -662,7 +667,7 @@ export function DesktopTodayView({
                     </div>
                   </div>
 
-                  <div className="mt-3 space-y-1.5" data-testid="market-movers-list">
+                  <div className="mt-3 flex-1 space-y-1.5" data-testid="market-movers-list">
                     {activeMovers.length === 0 ? (
                       <div className="rounded-md border border-dashed border-[var(--hairline)] py-8 text-center text-xs text-[var(--ink-muted)]">
                         No big {moverMode} across upcoming races yet.
@@ -683,7 +688,7 @@ export function DesktopTodayView({
                             key={`${m.raceId}-${m.runnerNumber}`}
                             type="button"
                             onClick={() => onJumpToRace(m.meetingSlug, m.raceId, m.runnerNumber)}
-                            className="flex min-h-[54px] w-full items-center justify-between gap-2.5 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-2 text-left transition hover:border-[#0D3B4C] hover:bg-[var(--surface-band)]/60"
+                            className="flex h-[56px] w-full items-center justify-between gap-2.5 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-1.5 text-left transition hover:border-[#0D3B4C] hover:bg-[var(--surface-band)]/60"
                           >
                             <div className="flex min-w-0 items-center gap-2.5">
                               <JockeySilk
@@ -693,10 +698,10 @@ export function DesktopTodayView({
                                 size={30}
                               />
                               <div className="min-w-0">
-                                <div className="truncate text-xs font-bold text-[var(--ink)]">
+                                <div className="truncate text-xs font-bold leading-tight text-[var(--ink)]">
                                   #{m.runnerNumber} {m.runnerName}
                                 </div>
-                                <div className="truncate text-[11px] text-[var(--ink-muted)]">
+                                <div className="mt-0.5 truncate text-[11px] leading-tight text-[var(--ink-muted)]">
                                   {m.meetingName} R{m.raceNumber}
                                   {m.state ? ` · ${m.state}` : ''} ·{' '}
                                   <span className="whitespace-nowrap">
@@ -741,7 +746,7 @@ export function DesktopTodayView({
             </>
           )}
 
-          {/* 3. TRACKS & BIAS — Compact Non-Stretched Cards */}
+          {/* 3. TRACKS & BIAS — Crisp Horizontal Table on Desktop/Laptop (>=1024px), Compact Cards on Tablet */}
           {meetingSnapshots.length > 0 && (
             <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4">
               <div className="flex items-center justify-between gap-2">
@@ -756,9 +761,136 @@ export function DesktopTodayView({
                 </span>
               </div>
 
+              {/* Desktop / Laptop Compact Horizontal List (zero orphan grid boxes!) */}
+              <div
+                data-testid="tracks-bias-table"
+                className="mt-3 hidden overflow-hidden rounded-md border border-[var(--hairline)] lg:block"
+              >
+                <div className="grid grid-cols-[minmax(150px,1.15fr)_minmax(150px,1.05fr)_minmax(150px,1.05fr)_minmax(240px,2.2fr)_72px_104px] items-center gap-3 border-b border-[var(--hairline)] bg-[var(--surface-band)] px-3.5 py-2 text-[10.5px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                  <span>Meeting</span>
+                  <span>Track &amp; Rail</span>
+                  <span>Wind &amp; Temp</span>
+                  <span>Track Pattern</span>
+                  <span className="text-right">Status</span>
+                  <span className="text-right">Preview</span>
+                </div>
+
+                <div className="divide-y divide-[var(--hairline)]">
+                  {meetingSnapshots.map((m) => {
+                    const notesOpen = Boolean(expandedIntelSlugs[m.meetingSlug]);
+                    return (
+                      <div key={m.meetingSlug} className="bg-[var(--surface)]">
+                        <div
+                          role="button"
+                          tabIndex={0}
+                          onClick={() =>
+                            onJumpToRace(
+                              m.meetingSlug,
+                              m.firstUpcomingRaceId || m.firstRaceId || ''
+                            )
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' || e.key === ' ') {
+                              e.preventDefault();
+                              onJumpToRace(
+                                m.meetingSlug,
+                                m.firstUpcomingRaceId || m.firstRaceId || ''
+                              );
+                            }
+                          }}
+                          className="grid cursor-pointer grid-cols-[minmax(150px,1.15fr)_minmax(150px,1.05fr)_minmax(150px,1.05fr)_minmax(240px,2.2fr)_72px_104px] items-center gap-3 px-3.5 py-2.5 text-xs transition hover:bg-[var(--surface-band)]/65"
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <span className="font-display truncate text-sm font-bold text-[var(--ink)]">
+                              {m.displayName}
+                            </span>
+                            {m.state && (
+                              <span className="shrink-0 rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[9.5px] font-bold text-white">
+                                {m.state}
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="min-w-0 text-[11.5px] text-[var(--ink)]">
+                            <span className="font-semibold">{m.trackCondition}</span>
+                            <span className="text-[var(--ink-muted)]"> · {m.railPosition}</span>
+                          </div>
+
+                          <div className="min-w-0 text-[11px] text-[var(--ink-muted)]">
+                            <div>{m.weatherLine}</div>
+                            {m.windEffect && (
+                              <div className="truncate text-[10.5px]">{m.windEffect}</div>
+                            )}
+                          </div>
+
+                          <div className="min-w-0 text-[11.5px] leading-snug text-[var(--ink)]">
+                            {m.biasSummary ? (
+                              m.biasSummary
+                            ) : (
+                              <span className="text-[var(--ink-muted)]">No pattern yet</span>
+                            )}
+                          </div>
+
+                          <div className="text-right tabular-nums">
+                            <span className="inline-block rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--ink-muted)]">
+                              {m.resultedCount}/{m.totalCount}
+                            </span>
+                          </div>
+
+                          <div className="flex justify-end">
+                            {m.podcastMentions.length > 0 ? (
+                              <button
+                                type="button"
+                                aria-expanded={notesOpen}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleMeetingIntel(m.meetingSlug);
+                                }}
+                                className="inline-flex min-h-[28px] items-center gap-1 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink)] transition hover:border-[#0D3B4C]"
+                              >
+                                <Mic className="h-3 w-3 text-[var(--brand-coral)]" />
+                                <span>{m.podcastMentions.length}</span>
+                                {notesOpen ? (
+                                  <ChevronUp className="h-3 w-3 text-[var(--ink-muted)]" />
+                                ) : (
+                                  <ChevronDown className="h-3 w-3 text-[var(--ink-muted)]" />
+                                )}
+                              </button>
+                            ) : (
+                              <span className="text-[11px] text-[var(--ink-muted)]/60">—</span>
+                            )}
+                          </div>
+                        </div>
+
+                        {notesOpen && m.podcastMentions.length > 0 && (
+                          <div className="space-y-1.5 border-t border-[var(--hairline)] bg-[var(--surface-band)]/45 px-4 py-2.5">
+                            {m.podcastMentions.map((pm) => (
+                              <button
+                                key={`${pm.raceId}-${pm.runnerNumber}`}
+                                type="button"
+                                onClick={() =>
+                                  onJumpToRace(m.meetingSlug, pm.raceId, pm.runnerNumber)
+                                }
+                                className="block w-full rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-left text-[11.5px] leading-relaxed text-[var(--ink)] hover:border-[#0D3B4C]"
+                              >
+                                <span className="font-semibold">
+                                  R{pm.raceNumber} #{pm.runnerNumber} {pm.runnerName}:
+                                </span>{' '}
+                                <span className="text-[var(--ink-muted)]">{pm.snippet}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* Tablet (md..lg) Uniform Compact Cards */}
               <div
                 data-testid="meeting-snapshots-grid"
-                className="mt-3 grid grid-cols-1 items-start gap-3 md:grid-cols-2 lg:grid-cols-3"
+                className="mt-3 grid grid-cols-1 items-start gap-2.5 md:grid-cols-2 lg:hidden"
               >
                 {meetingSnapshots.map((m) => {
                   const notesOpen = Boolean(expandedIntelSlugs[m.meetingSlug]);

@@ -43,7 +43,15 @@ describe('Formline plain-English helpers & deterministic silks', () => {
         'Track shift (Wet -> Dry) reset at R3 · From 4 race(s): Pace=Neutral (2 on-pace / 1 closers) | Rail/Draw=Inside (3 inside / 0 wide)'
       )
     ).toBe(
-      'Track dried out (Wet to dry) — reset at R3 · After 4 races: Even pace so far (2 on-pace, 1 closer) · Inside barriers favoured (3 inside, 0 wide)'
+      'Dried out at R3 (4 races since): Even pace so far (2 on-pace, 1 closer) · Inside barriers favoured (3 inside, 0 wide)'
+    );
+
+    expect(
+      formatPlainBiasSummary(
+        'Track shift (Wet -> Dry) reset at R3; From 6 race(s): Pace=Neutral (0 on-pace / 0 closers) | Rail/Draw=Inside (5 inside / 0 wide)'
+      )
+    ).toBe(
+      'Dried out at R3 (6 races since): Even pace so far (midfield/mixed winners) · Inside barriers favoured (5 inside, 0 wide)'
     );
 
     expect(
@@ -52,7 +60,7 @@ describe('Formline plain-English helpers & deterministic silks', () => {
         true,
         'jockey_form'
       )
-    ).toBe('Billy Egan: 8 wins, 20 placings from last 50 rides (16%)');
+    ).toBe('Billy Egan: 8 wins, 20 placings from last 50 rides (16%).');
 
     expect(
       cleanFactorReason(
@@ -60,22 +68,81 @@ describe('Formline plain-English helpers & deterministic silks', () => {
         true,
         'jockey_horse_affinity'
       )
-    ).toBe('Billy Egan on Buccleuch: 6 wins, 3 placings from 12 rides');
+    ).toBe('Billy Egan on Buccleuch: 6 wins, 3 placings from 12 rides.');
 
     expect(
       cleanFactorReason('Steady (+2.4% rel, +1.2pp implied): $2.10 → $2.05', true, 'market_fluc')
     ).toBe('Steady: $2.10 → $2.05');
+
+    // Exact live Eagle Farm R7 #10 Infallible regression strings (zero $NaN, zero 9.0L, zero /10, balanced parens)
+    expect(
+      cleanFactorReason(
+        'Firmer (+18.5% rel, +11.6pp implied): $1.60 → $1.35.',
+        true,
+        'market_fluc'
+      )
+    ).toBe('Firming (+19%): $1.60 → $1.35');
+
+    expect(
+      cleanFactorReason('Ideal handy map (Leader, 9.0L).', true, 'speedmap_pace')
+    ).toBe('Ideal handy map (Leader).');
+
+    const secClean = cleanFactorReason("Recent starts '1' rated 9.5/10.", true, 'adjusted_sectionals', 9.5);
+    expect(secClean).not.toContain('/10');
+    expect(secClean).not.toContain("'1'");
+    expect(secClean).toBe('Standout sectional figure from latest run.');
+
+    expect(
+      cleanFactorReason('1W-0P from last 1 tracked starts (Win 100%).', true, 'class_track_distance')
+    ).toBe('1 win, 0 placings from 1 tracked start (100% win rate).');
+
+    expect(
+      cleanFactorReason('Rail +4.5m Entire. (Pent: 6.24) provides fair surface.', true, 'rail_placement')
+    ).toBe('Rail +4.5m Entire, Pent: 6.24 — fair surface.');
+
+    expect(
+      cleanFactorReason(
+        'Tim Clark (<5 course starts at Eagle Farm → Metro-tier L50 fallback: 11W-10P from 50 rides, 22% raw → 18.3% Bayes SR, k=25).',
+        true,
+        'jockey_course_record'
+      )
+    ).toBe('Tim Clark: Fewer than 5 starts at Eagle Farm — using last 50 metro rides: 11 wins, 10 placings (22%).');
+
+    expect(
+      cleanFactorReason(
+        'Stable Gai Waterhouse & Adrian Bott: 372W/1895 (20% raw → 19.5% Bayes SR with jockey).',
+        true,
+        'trainer_form'
+      )
+    ).toBe('Gai Waterhouse & Adrian Bott: 372 wins from 1,895 runners (20%).');
+
+    expect(
+      cleanFactorReason(
+        'YouTube XML preview checked for meeting; runner not singled out (neutral).',
+        false,
+        'youtube_transcripts'
+      )
+    ).toBe('No specific preview mention for this runner.');
 
     expect(fixSingularPlural('1 closers across 3 race(s) and 1 ride(s)')).toBe(
       '1 closer across 3 races and 1 ride'
     );
   });
 
-  it('builds optional multi-point fluc strip only when >= 2 distinct prices exist', () => {
-    const withFlucs = { price_flucs: [12, 9.5, 9.5, 7.5, 6] } as unknown as ScoredRunner;
-    expect(formatRunnerFlucStrip(withFlucs)).toBe('Open $12.00 → $9.50 → $7.50 → $6.00');
+  it('builds optional multi-point fluc strip aligned with opening_win only when >= 2 distinct prices exist', () => {
+    const withFlucsNoOpen = { price_flucs: [12, 9.5, 9.5, 7.5, 6] } as unknown as ScoredRunner;
+    expect(formatRunnerFlucStrip(withFlucsNoOpen)).toBe('Moves: $12.00 → $9.50 → $7.50 → $6.00');
+
+    // Aligns opening_win $1.60 ahead of Ladbrokes flucs starting at $1.50 (capped at 6 points keeping Open + recent tail)
+    const aligned = {
+      opening_win: 1.6,
+      live_win: 1.35,
+      price_flucs: [1.5, 1.55, 1.5, 1.45, 1.4, 1.35],
+    } as unknown as ScoredRunner;
+    expect(formatRunnerFlucStrip(aligned)).toBe('Open $1.60 → $1.55 → $1.50 → $1.45 → $1.40 → $1.35');
 
     const withHistory = {
+      opening_win: 5.5,
       price_history: [
         { ts: '2026-12-26T00:00:00Z', price: 5.5 },
         { ts: '2026-12-26T01:00:00Z', price: 4.2 },

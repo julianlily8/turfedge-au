@@ -647,6 +647,12 @@ export function buildDemoPreviewData(targetDate?: string): {
   eagleFarmR5.advertised_start = new Date(Date.now() + 36 * 60000).toISOString();
   // Explicitly inject both a genuine $26 longshot lean AND a pre-3B $251 bogus overlay to test Today UI guard
   for (const sr of eagleFarmR5.scored_runners) {
+    if (sr.runner_number === 2) {
+      sr.price_flucs = [4.4, 4.0, 3.6, 3.3];
+    }
+    if (sr.runner_number === 7) {
+      sr.price_flucs = [7.5, 7.0, 6.5];
+    }
     if (sr.runner_number === 9) {
       sr.live_win = 26.0;
       sr.rated_price = 18.0;

@@ -338,4 +338,70 @@ describe('buildRaceContextNote', () => {
     expect(preview).not.toContain("— isn't");
     expect(preview).not.toContain('(barrier 1, rated $4.00)');
   });
+
+  it('eliminates generic multiples closer, bolds each Top 4 horse at most once, and prevents immediate danger tautology', () => {
+    const meeting = {
+      display_name: 'Sandown Lakeside',
+      meeting_slug: 'sandown',
+      track_condition: 'Good4',
+      rail_position: 'True',
+    } as unknown as MeetingDoc;
+
+    const top4 = [
+      makeRunner({ runner_number: 10, name: 'Infallible', barrier: 2, speedmap_label: 'Leader', rated_price: 1.8, live_win: 1.35 }),
+      makeRunner({
+        runner_number: 2,
+        name: 'Elevating',
+        barrier: 4,
+        speedmap_label: 'On-Pace',
+        rated_price: 4.2,
+        live_win: 4.5,
+        form_comment: 'ELEVATING (2) looks the immediate danger.',
+        jockey: 'J. McDonald',
+        trainer: 'C. Waller',
+      }),
+      makeRunner({
+        runner_number: 5,
+        name: 'Third Choice',
+        barrier: 1,
+        speedmap_label: 'Midfield',
+        rated_price: 7.5,
+        live_win: 8.0,
+        jockey: 'M. Zahra',
+        trainer: 'C. Maher',
+        days_since_last_run: 14,
+      }),
+      makeRunner({
+        runner_number: 8,
+        name: 'Fourth Choice',
+        barrier: 9,
+        speedmap_label: 'Backmarker',
+        rated_price: 10.0,
+        live_win: 11.0,
+        jockey: 'D. Lane',
+        trainer: 'P. Moody',
+      }),
+    ];
+
+    const race = {
+      race_id: 'sandown-r7',
+      race_name: 'BM88 Handicap 1400m',
+      distance: 1400,
+      track_condition: 'Good4',
+      rail_position: 'True',
+      scored_runners: top4,
+    } as unknown as RaceDoc;
+
+    const preview = buildUnifiedRacePreview(race, meeting, top4);
+    expect(preview).not.toContain('for the multiples');
+    expect(preview).not.toContain('where settling position and late strength both matter');
+    expect(preview).not.toMatch(/Main danger is #2 Elevating,\s*who looks the immediate danger/i);
+    expect(preview).toContain('Next best is #5 Third Choice');
+    expect(preview).toContain('Keep safe #8 Fourth Choice');
+
+    // Verify each Top 4 horse is bolded at most ONCE (no double-bolding)
+    const segments = splitPreviewBoldSegments(preview, top4);
+    const boldTokens = segments.filter((s) => s.bold).map((s) => s.text);
+    expect(new Set(boldTokens).size).toBe(boldTokens.length);
+  });
 });

@@ -117,8 +117,8 @@ export function DesktopRaceView({
     [race, meeting, topFourRunners, noVigEdges]
   );
   const previewSegments = useMemo(
-    () => splitPreviewBoldSegments(unifiedPreview, race.scored_runners || []),
-    [unifiedPreview, race.scored_runners]
+    () => splitPreviewBoldSegments(unifiedPreview, topFourRunners),
+    [unifiedPreview, topFourRunners]
   );
 
   const renderPodiumRow = (row: PodiumRow) => (
@@ -349,6 +349,10 @@ export function DesktopRaceView({
                 race.final_sp_by_runner?.[String(runner.runner_number)] ??
                 race.final_sp_by_runner?.[runner.runner_number as unknown as string];
               const spVal = isResulted && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
+              const inlineFlucStrip = formatRunnerFlucStrip(runner, { maxPoints: 5 });
+              const isUnderMinFloor =
+                (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
+                Boolean(isTopPick && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
 
               // Inline Expand Form snippet
               const inlineBlurb = expandForm
@@ -487,6 +491,16 @@ export function DesktopRaceView({
                             </span>
                           )}
                         </div>
+
+                        {/* Line 4 (optional): Compact Sportsbet-style inline Flucs strip */}
+                        {inlineFlucStrip && (
+                          <div
+                            data-testid="row-fluc-strip"
+                            className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]/85 tabular-nums"
+                          >
+                            {inlineFlucStrip}
+                          </div>
+                        )}
                       </div>
                     </div>
 
@@ -524,15 +538,16 @@ export function DesktopRaceView({
                           className="font-display flex h-9 w-full items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-base font-bold text-[var(--rated-text)]"
                           title={
                             noVigEdge
-                              ? `Formline Rated $${runner.rated_price.toFixed(2)} · Fair $${noVigEdge.fairOdds.toFixed(2)} (${noVigEdge.edgePct > 0 ? '+' : ''}${noVigEdge.edgePct.toFixed(1)}% vs. fair)`
+                              ? `Compares our rated price ($${runner.rated_price.toFixed(2)}) against the margin-removed market price ($${noVigEdge.fairOdds.toFixed(2)}), not raw bookie odds.`
                               : 'Formline Rated Price'
                           }
                         >
                           ${runner.rated_price.toFixed(2)}
                         </div>
-                        {noVigEdge?.isModelLean && (
+                        {noVigEdge?.isModelLean && !isUnderMinFloor && (
                           <span
-                            title={`Model lean vs. 100% fair ($${noVigEdge.fairOdds.toFixed(2)})`}
+                            title={`Compares our rated price to the margin-removed market price (fair $${noVigEdge.fairOdds.toFixed(2)}), not raw bookie odds.`}
+                            aria-label={`Plus ${noVigEdge.edgePct.toFixed(1)} percent versus margin-removed market price`}
                             className="mt-1 text-[10px] font-semibold leading-none text-[var(--rated-text)]"
                           >
                             +{noVigEdge.edgePct.toFixed(1)}%
@@ -691,6 +706,10 @@ export function DesktopRaceView({
                 race.final_sp_by_runner?.[String(runner.runner_number)] ??
                 race.final_sp_by_runner?.[runner.runner_number as unknown as string];
               const spVal = isResulted && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
+              const inlineFlucStrip = formatRunnerFlucStrip(runner, { maxPoints: 5 });
+              const isUnderMinFloor =
+                (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
+                Boolean(isFirst && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
               const isSkippedTop = Boolean(
                 isFirst && winSel && winSel.runner_number === runner.runner_number && winSel.skipped
               );
@@ -776,8 +795,11 @@ export function DesktopRaceView({
                           ${runner.rated_price.toFixed(2)}
                         </strong>
                       </span>
-                      {noVigEdge?.isModelLean && (
-                        <span className="font-semibold text-[var(--rated-text)]">
+                      {noVigEdge?.isModelLean && !(runner.live_win > 0 && runner.live_win < 1.5) && (
+                        <span
+                          title={`Compares our rated price to the margin-removed market price (fair $${noVigEdge.fairOdds.toFixed(2)}), not raw bookie odds.`}
+                          className="font-semibold text-[var(--rated-text)]"
+                        >
                           +{noVigEdge.edgePct.toFixed(1)}%
                         </span>
                       )}

@@ -86,15 +86,16 @@ export interface PreviewTextSegment {
 }
 
 /**
- * Splits a race preview paragraph into plain & bold segments so `#tab Horse Name`
- * tokens render safely as <strong> without dangerouslySetInnerHTML.
+ * Splits a race preview paragraph into plain & bold segments so each of the Top 4
+ * `#tab Horse Name` selections is bolded AT MOST ONCE via safe JSX <strong> (never bolding
+ * repeated mentions or opening pace references).
  */
 export function splitPreviewBoldSegments(
   text: string,
-  runners: Pick<ScoredRunner, 'runner_number' | 'name'>[] = []
+  topFourRunners: Pick<ScoredRunner, 'runner_number' | 'name'>[] = []
 ): PreviewTextSegment[] {
   if (!text) return [];
-  const tokens = runners
+  const tokens = topFourRunners
     .filter((r) => r.name && typeof r.runner_number === 'number')
     .map((r) => `#${r.runner_number} ${r.name.trim()}`)
     .sort((a, b) => b.length - a.length);
@@ -106,11 +107,16 @@ export function splitPreviewBoldSegments(
   const pattern = new RegExp(`(${tokens.map(escapeRegExp).join('|')})`, 'gi');
   const parts = text.split(pattern).filter((p) => p.length > 0);
   const tokenSet = new Set(tokens.map((t) => t.toLowerCase()));
+  const seen = new Set<string>();
 
-  return parts.map((p) => ({
-    text: p,
-    bold: tokenSet.has(p.toLowerCase()),
-  }));
+  return parts.map((p) => {
+    const key = p.toLowerCase();
+    if (tokenSet.has(key) && !seen.has(key)) {
+      seen.add(key);
+      return { text: p, bold: true };
+    }
+    return { text: p, bold: false };
+  });
 }
 
 function hashString(input: string): number {
@@ -597,21 +603,50 @@ function summarizeExpectedPace(runners: ScoredRunner[]): string {
     return 'Expect a genuine early tempo with several on-pace runners pushing forward.';
   }
   if (leaders.length >= 2) {
-    const names = leaders
-      .slice(0, 2)
-      .map((r) => `#${r.runner_number} ${r.name}`)
-      .join(' and ');
-    return `Honest speed looks likely with ${names} rolling forward.`;
+    return 'Honest early speed looks likely with a couple of natural pace runners engaged.';
   }
   if (leaders.length === 1) {
-    return `#${leaders[0].runner_number} ${leaders[0].name} maps to control a steady tempo up front.`;
+    return 'A steady tempo looks on the cards with one clear leader mapped up front.';
   }
   return 'The speed map looks even with tactical positions up for grabs early.';
 }
 
-function buildCompactAngle(runner: ScoredRunner, trackCondition?: string): string {
+const DANGER_TAUTOLOGY_RE =
+  /^(?:looks|rates|shapes\s+as|is|looms\s+as|stands\s+out\s+as)?\s*(?:the\s+)?(?:immediate|main|primary|biggest|clear|chief|next)\s+(?:danger|threat|challenger)\b[^.]*\.?$/i;
+
+function isGenericDangerFiller(text: string): boolean {
+  const s = text.replace(/\s+/g, ' ').trim();
+  if (!s) return true;
+  if (DANGER_TAUTOLOGY_RE.test(s)) return true;
+  if (/^(?:looks|is|rates)\s+the\s+(?:immediate|main|biggest)\s+danger/i.test(s) && s.length < 75) {
+    return true;
+  }
+  return false;
+}
+
+function buildCompactAngle(
+  runner: ScoredRunner,
+  trackCondition?: string,
+  opts: { avoidDangerTautology?: boolean } = {}
+): string {
   const full = buildRunnerSelectionBlurb(runner, { trackCondition });
   let lead = firstSentenceOf(full, 130).replace(/\.$/, '');
+
+  // Avoid tautologies like "Main danger is #2 Elevating, who looks the immediate danger."
+  if (opts.avoidDangerTautology && isGenericDangerFiller(lead)) {
+    const audit: AuditFactor[] =
+      runner.locked_audit_23pt && runner.locked_audit_23pt.length > 0
+        ? runner.locked_audit_23pt
+        : runner.audit_23pt || [];
+    const fallback =
+      buildFormClassSentence(audit) ||
+      buildFitnessTrialSentence(runner, audit) ||
+      buildPaceDrawSentence(runner, audit, trackCondition) ||
+      buildConnectionsSentence(runner, audit) ||
+      `Draws barrier ${runner.barrier} with ${runner.jockey || 'a solid rider'} aboard`;
+    lead = firstSentenceOf(fallback, 130).replace(/\.$/, '');
+  }
+
   // Remove redundant surface notes & flatten inner parens cleanly with zero modelling jargon
   lead = lead
     .replace(/\s+on\s+a\s+[A-Za-z]+\s*\d*\s+track\b/gi, '')
@@ -622,6 +657,37 @@ function buildCompactAngle(runner: ScoredRunner, trackCondition?: string): strin
     .replace(/\s+/g, ' ')
     .trim();
   return trimDanglingTrailingPrepositions(lead).replace(/\.$/, '');
+}
+
+const VERB_LEAD_RE =
+  /^(?:(?:is|has|was|does|did|wo|ca|could|should|would)n['’]t|(?:was|has|had|is|are|can|will|should|could|may|might|looks|comes|goes|gets|gives|takes|makes|holds|keeps|shows|brings|loves|likes|handles|enjoys|appreciates|suits|boasts|carries|returns|steps|strips|faces|meets|drops|rises|peaks|improves|rates|rolls|maps|kicks|resumes|arrives|draws|sits|settles|races|runs|ran|won|placed|finished|flashed|surged|fought|worked|trialled|backed|easy))\b/i;
+
+function formatRunnerClause(
+  leadPhrase: string,
+  runner: ScoredRunner,
+  angle: string
+): string {
+  const lower = angle ? `${angle.charAt(0).toLowerCase()}${angle.slice(1)}` : '';
+  if (!lower) return `${leadPhrase} #${runner.runner_number} ${runner.name}.`;
+  if (VERB_LEAD_RE.test(angle)) {
+    return `${leadPhrase} #${runner.runner_number} ${runner.name}, who ${lower}.`;
+  }
+  return `${leadPhrase} #${runner.runner_number} ${runner.name} — ${lower}.`;
+}
+
+function extractRaceClassTag(raceName?: string): string {
+  const n = (raceName || '').trim();
+  if (!n) return '';
+  const bm = n.match(/\b(BM\s*\d+)\b/i);
+  if (bm) return bm[1].toUpperCase().replace(/\s+/, '');
+  if (/\bmaiden\b|\bmdn\b/i.test(n)) return 'Maiden';
+  const cls = n.match(/\bClass\s*\d+\b/i);
+  if (cls) return cls[0];
+  if (/\bgroup\s*[123]\b|\blisted\b/i.test(n)) {
+    const m = n.match(/\b(?:Group\s*[123]|Listed)\b/i);
+    return m ? m[0] : '';
+  }
+  return '';
 }
 
 function buildVariedRaceOpener(race: RaceDoc, meeting: MeetingDoc, activeCount: number): string {
@@ -643,19 +709,21 @@ function buildVariedRaceOpener(race: RaceDoc, meeting: MeetingDoc, activeCount: 
     return `Conditions will play a big role over ${race.distance}m with ${extremeBits.join(' and ')}.`;
   }
 
-  const distLabel =
+  const classTag = extractRaceClassTag(race.name);
+  const distWord =
     race.distance <= 1250
-      ? `this ${race.distance}m sprint`
+      ? `${race.distance}m sprint`
       : race.distance >= 1800
-      ? `this ${race.distance}m staying test`
-      : `this ${race.distance}m contest`;
+      ? `${race.distance}m staying test`
+      : `${race.distance}m contest`;
+  const classPrefix = classTag ? `${classTag} ` : '';
 
   const templates = [
-    `An intriguing ${race.distance}m line-up of ${activeCount} runners with several genuine winning chances.`,
-    `Tactics should decide ${distLabel} with a competitive field engaged.`,
-    `A deep ${race.distance}m race where settling position and late strength both matter.`,
-    `Formlines tie together neatly in ${distLabel}, setting up an open contest.`,
-    `Plenty of pace and depth across the ${activeCount}-horse field over ${race.distance}m.`,
+    `An intriguing ${classPrefix}${distWord} of ${activeCount} runners with several genuine winning chances.`,
+    `Tactics should decide this ${activeCount}-horse ${classPrefix}${distWord}.`,
+    `Formlines tie together neatly in this ${classPrefix}${distWord}, setting up an open race.`,
+    `Plenty of depth across the ${activeCount}-runner field for this ${classPrefix}${distWord}.`,
+    `A well-matched ${activeCount}-horse ${classPrefix}${distWord} where settling position looks key.`,
   ];
 
   const seed = hashString(race.race_id || `${meeting.meeting_slug}-${race.race_number}`);
@@ -663,12 +731,11 @@ function buildVariedRaceOpener(race: RaceDoc, meeting: MeetingDoc, activeCount: 
 }
 
 /**
- * Builds ONE cohesive 4–5 sentence natural Australian racing preview paragraph for the unified
+ * Builds ONE cohesive 4–6 sentence natural Australian racing preview paragraph for the unified
  * Formline Top 4 sidebar & mobile Race Overview accordion.
  * Auto-prefers a stored race-level `race.race_preview` when present.
- * Zero modelling jargon (`Rating 61/100`, `rated $X`, `model lean`, `fair market`),
- * zero repetitive header boilerplate (rail/pent/calm winds omitted unless extreme),
- * zero bracket dumps, and zero trailing dangling prepositions.
+ * Zero modelling jargon, zero repetitive header boilerplate, zero "multiples" filler,
+ * genuine short form angles for #1, #2, #3, and #4, and zero tautologies.
  */
 export function buildUnifiedRacePreview(
   race: RaceDoc,
@@ -686,13 +753,13 @@ export function buildUnifiedRacePreview(
   const activeCount = (race.scored_runners || []).filter((r) => !r.is_scratched).length;
   const sentences: string[] = [];
 
-  // 1. Varied natural opener (only calls out extreme Heavy surface or strong >=25 km/h wind)
+  // 1. Race-specific natural opener (only calls out extreme Heavy surface or strong >=25 km/h wind)
   sentences.push(buildVariedRaceOpener(race, meeting, activeCount));
 
-  // 2. Pace / tempo expectation
+  // 2. Pace / tempo expectation (no bolded runner names here so Top 4 stand out cleanly once each)
   sentences.push(summarizeExpectedPace(race.scored_runners || []));
 
-  // 3. #1 Top Pick case (plain racing prose, zero rating/odds brackets)
+  // 3. #1 Top Pick case
   const p1 = topFour[0];
   if (p1) {
     const p1Angle = buildCompactAngle(p1, cond);
@@ -701,34 +768,25 @@ export function buildUnifiedRacePreview(
     );
   }
 
-  // 4. #2 Danger case (natural prose, zero bracket clutter)
+  // 4. #2 Main Danger case (de-duplicated against generic "immediate danger" filler)
   const p2 = topFour[1];
   if (p2) {
-    const p2Angle = buildCompactAngle(p2, cond);
-    const lowerP2 = `${p2Angle.charAt(0).toLowerCase()}${p2Angle.slice(1)}`;
-    const startsWithVerb =
-      /^(?:(?:is|has|was|does|did|wo|ca|could|should|would)n['’]t|(?:was|has|had|is|are|can|will|should|could|may|might|looks|comes|goes|gets|gives|takes|makes|holds|keeps|shows|brings|loves|likes|handles|enjoys|appreciates|suits|boasts|carries|returns|steps|strips|faces|meets|drops|rises|peaks|improves|rates|rolls|maps|kicks|resumes|arrives|draws|sits|settles|races|runs|ran|won|placed|finished|flashed|surged|fought|worked|trialled|backed|easy))\b/i.test(
-        p2Angle
-      );
-    sentences.push(
-      startsWithVerb
-        ? `Main danger is #${p2.runner_number} ${p2.name}, who ${lowerP2}.`
-        : `Main danger is #${p2.runner_number} ${p2.name} — ${lowerP2}.`
-    );
+    const p2Angle = buildCompactAngle(p2, cond, { avoidDangerTautology: true });
+    sentences.push(formatRunnerClause('Main danger is', p2, p2Angle));
   }
 
-  // 5. #3 & #4 key chances (clean prose, no nested parens)
+  // 5. #3 Genuine form angle
   const p3 = topFour[2];
+  if (p3) {
+    const p3Angle = buildCompactAngle(p3, cond, { avoidDangerTautology: true });
+    sentences.push(formatRunnerClause('Next best is', p3, p3Angle));
+  }
+
+  // 6. #4 Genuine form angle
   const p4 = topFour[3];
-  if (p3 && p4) {
-    sentences.push(
-      `Include #${p3.runner_number} ${p3.name} and #${p4.runner_number} ${p4.name} as the next best chances for the multiples.`
-    );
-  } else if (p3) {
-    const p3Note = buildCompactAngle(p3, cond);
-    sentences.push(
-      `#${p3.runner_number} ${p3.name} rounds out the leading hopes — ${p3Note.charAt(0).toLowerCase()}${p3Note.slice(1)}.`
-    );
+  if (p4) {
+    const p4Angle = buildCompactAngle(p4, cond, { avoidDangerTautology: true });
+    sentences.push(formatRunnerClause('Keep safe', p4, p4Angle));
   }
 
   return sentences.join(' ');

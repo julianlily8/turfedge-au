@@ -227,31 +227,53 @@ export function fixSingularPlural(text: string): string {
 
 /**
  * Translates raw pipeline meeting-bias strings such as:
- * "Track shift (Wet -> Dry) reset at R3 · From 4 race(s): Pace=Neutral (2 on-pace / 1 closers) | Rail/Draw=Inside (3 inside / 0 wide)"
+ * "Track shift (Wet -> Dry) reset at R3; From 6 race(s): Pace=Neutral (2 on-pace / 1 closers), Rail/Draw=Inside (3 inside / 0 wide)."
  * into clean, human-readable Australian racing English.
  */
 export function formatPlainBiasSummary(raw?: string | null): string {
   let s = (raw || '').replace(/\s+/g, ' ').trim();
   if (!s) return '';
 
-  // Normalize track shift phrases
+  // Combined clean phrasing: "Track shift (Wet -> Dry) reset at R3; From 6 race(s):" -> "Dried out at R3 (6 races since):"
   s = s
-    .replace(/Track\s+shift\s*\(\s*Wet\s*(?:->|→)\s*Dry\s*\)\s*reset\s+at\s+(R\d+)/gi, 'Track dried out (Wet to dry) — reset at $1')
-    .replace(/Track\s+shift\s*\(\s*Dry\s*(?:->|→)\s*Wet\s*\)\s*reset\s+at\s+(R\d+)/gi, 'Track softened (Dry to wet) — reset at $1')
+    .replace(
+      /Track\s+shift\s*\(\s*Wet\s*(?:->|→)\s*Dry\s*\)\s*reset\s+at\s+(R\d+)\s*[;·.,]?\s*From\s+(\d+)\s+race\(s\)\s*:/gi,
+      (_, rTag, n) => `Dried out at ${rTag} (${n} ${Number(n) === 1 ? 'race' : 'races'} since):`
+    )
+    .replace(
+      /Track\s+shift\s*\(\s*Dry\s*(?:->|→)\s*Wet\s*\)\s*reset\s+at\s+(R\d+)\s*[;·.,]?\s*From\s+(\d+)\s+race\(s\)\s*:/gi,
+      (_, rTag, n) => `Softened at ${rTag} (${n} ${Number(n) === 1 ? 'race' : 'races'} since):`
+    )
+    .replace(
+      /Track\s+shift\s*\(\s*Wet\s*(?:->|→)\s*Dry\s*\)\s*reset\s+at\s+(R\d+)\s*[;·.,]?/gi,
+      'Dried out at $1:'
+    )
+    .replace(
+      /Track\s+shift\s*\(\s*Dry\s*(?:->|→)\s*Wet\s*\)\s*reset\s+at\s+(R\d+)\s*[;·.,]?/gi,
+      'Softened at $1:'
+    )
     .replace(/\bWet\s*(?:->|→)\s*Dry\b/gi, 'Wet to dry')
     .replace(/\bDry\s*(?:->|→)\s*Wet\b/gi, 'Dry to wet')
     .replace(/\s*->\s*/g, ' to ');
 
-  // Normalize "From N race(s):"
+  // Normalize standalone "From N race(s):"
   s = s.replace(/\bFrom\s+(\d+)\s+race\(s\)\s*:/gi, (_, n) =>
     Number(n) === 1 ? 'After 1 race:' : `After ${n} races:`
   );
 
   // Translate Pace= and Rail/Draw= key-value syntax
   s = s
+    .replace(
+      /\bPace\s*=\s*Neutral\s*\(\s*0\s+on-?pace\s*[,/]\s*0\s+closers?\s*\)/gi,
+      'Even pace so far (midfield/mixed winners)'
+    )
     .replace(/\bPace\s*=\s*Neutral\b/gi, 'Even pace so far')
     .replace(/\bPace\s*=\s*(?:On-?Pace|Leaders?|Front)\b/gi, 'On-pace runners favoured')
     .replace(/\bPace\s*=\s*(?:Closers?|Backmarkers?|Swoopers?)\b/gi, 'Backmarkers favoured')
+    .replace(
+      /\bRail\/Draw\s*=\s*Neutral\s*\(\s*0\s+inside\s*[,/]\s*0\s+wide\s*\)/gi,
+      'Even barrier draw'
+    )
     .replace(/\bRail\/Draw\s*=\s*Inside\b/gi, 'Inside barriers favoured')
     .replace(/\bRail\/Draw\s*=\s*(?:Outside|Wide)\b/gi, 'Wide barriers favoured')
     .replace(/\bRail\/Draw\s*=\s*Neutral\b/gi, 'Even barrier draw')
@@ -259,10 +281,16 @@ export function formatPlainBiasSummary(raw?: string | null): string {
     .replace(/\bDraw\s*=\s*(?:Outside|Wide)\b/gi, 'Wide barriers favoured')
     .replace(/\bDraw\s*=\s*Neutral\b/gi, 'Even barrier draw')
     .replace(/\s*\|\s*/g, ' · ')
+    .replace(/,\s*(Inside barriers favoured|Wide barriers favoured|Even barrier draw)/g, ' · $1')
     .replace(/\s*\/\s*(\d+\s+(?:closers?|backmarkers?|wide|outside|inside|on-pace))/gi, ', $1');
 
   s = fixSingularPlural(s);
-  return s.replace(/\s+/g, ' ').trim();
+  return s
+    .replace(/:\s*;/g, ':')
+    .replace(/;\s*/g, ' · ')
+    .replace(/\s+\)/g, ')')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
 function formatWinsPlacesText(w: number, p: number): string {
@@ -271,42 +299,104 @@ function formatWinsPlacesText(w: number, p: number): string {
   return `${wStr}, ${pStr}`;
 }
 
+function formatThousands(n: number): string {
+  return n.toLocaleString('en-AU');
+}
+
 export function cleanFactorReason(
   reason?: string,
   hasData?: boolean,
-  factorKey?: string
+  factorKey?: string,
+  score?: number
 ): string {
   const raw = (reason || '').trim();
-  if (!raw || /^neutral\s*\(no data\)$/i.test(raw)) {
+  if (!raw || /^neutral\s*\(no data\)$/i.test(raw) || /^no data available$/i.test(raw)) {
     return hasData ? 'In line with race average.' : 'No extra note recorded.';
   }
 
   let s = raw;
+
+  // 0. Unmentioned preview / RSS boilerplate
+  if (/checked for meeting;\s*runner not singled out/i.test(s)) {
+    return 'No specific preview mention for this runner.';
+  }
 
   // 1. Current meeting bias: translate key=value jargon into plain English
   if (factorKey === 'current_meeting_bias' || /Pace=|Rail\/Draw=/i.test(s)) {
     s = formatPlainBiasSummary(s);
   }
 
-  // 2. Market fluc: strip "(+2.4% rel, +1.2pp implied)" jargon
+  // 2. Speedmap pace: strip bogus settling score formatted as "9.0L" (e.g. "Ideal handy map (Leader, 9.0L).")
+  if (factorKey === 'speedmap_pace' || /\((?:Leader|Pace|On-?Pace|Off\s*Pace|Midfield|Off\s*Midfield|Backmarker)[^)]*\d+(?:\.\d+)?L\)/i.test(s)) {
+    s = s.replace(
+      /\(\s*([A-Za-z][A-Za-z\s-]{1,20}),\s*\d+(?:\.\d+)?L\s*\)/gi,
+      '($1)'
+    );
+  }
+
+  // 3. Adjusted sectionals: strip raw form-string + "/10" leak ("Recent starts '1' rated 9.5/10.")
+  if (factorKey === 'adjusted_sectionals' || /^Recent starts\s+'[^']*'\s+rated\s+[\d.]+\/10/i.test(s)) {
+    const secMatch = s.match(/^Recent starts\s+'([^']*)'\s+rated\s+([\d.]+)\/10/i);
+    if (secMatch) {
+      const formDigits = secMatch[1].replace(/[^0-9]/g, '');
+      const scVal = typeof score === 'number' && Number.isFinite(score) ? score : Number(secMatch[2]);
+      const runWord = formDigits.length === 1 ? 'latest run' : 'recent runs';
+      if (scVal >= 8.0) return `Standout sectional figure from ${runWord}.`;
+      if (scVal >= 6.5) return `Strong sectional figure from ${runWord}.`;
+      if (scVal >= 5.3) return `Solid sectional profile from ${runWord}.`;
+      if (scVal >= 4.5) return `In line with field sectional average.`;
+      return `Below-average sectional profile from ${runWord}.`;
+    }
+  }
+
+  // 4. Class, Track & Distance: "1W-0P from last 1 tracked starts (Win 100%)."
+  if (factorKey === 'class_track_distance' || /\d+W[-/]\d+P\s+from\s+last\s+\d+\s+tracked\s+starts?/i.test(s)) {
+    const ctdMatch = s.match(
+      /(\d+)W[-/](\d+)P\s+from\s+last\s+(\d+)\s+tracked\s+starts?(?:\s*\(Win\s+([\d.]+)%\))?/i
+    );
+    if (ctdMatch) {
+      const w = Number(ctdMatch[1]);
+      const p = Number(ctdMatch[2]);
+      const st = Number(ctdMatch[3]);
+      const pct = ctdMatch[4] ? ` (${Math.round(Number(ctdMatch[4]))}% win rate)` : '';
+      return `${formatWinsPlacesText(w, p)} from ${st} tracked ${st === 1 ? 'start' : 'starts'}${pct}.`;
+    }
+  }
+
+  // 5. Rail placement: "Rail +4.5m Entire. (Pent: 6.24) provides fair surface."
+  if (factorKey === 'rail_placement' || /\.\s*\(Pent:/i.test(s)) {
+    const railMatch = s.match(/^(Rail\s+.+?)\.?\s*\((Pent:\s*[\d.]+)\)\s+provides\s+(.+?)\.?$/i);
+    if (railMatch) {
+      return `${railMatch[1].replace(/\.+$/, '').trim()}, ${railMatch[2].trim()} — ${railMatch[3].trim()}.`;
+    }
+    s = s.replace(/\.\s*\(([^()]+)\)/g, ', $1');
+  }
+
+  // 6. Market fluc: strict numeric match (NEVER capture trailing period into Number() -> $NaN!)
   if (
     factorKey === 'market_fluc' ||
     /\b(?:rel,\s*[+-]?\d|pp\s+implied)\b/i.test(s)
   ) {
     const flucMatch = s.match(
-      /^(Steady|Firmer|Firming|Drifter|Drifting)\s*\(\s*([+-]?\d+(?:\.\d+)?)%\s*rel[^)]*\)\s*:\s*\$?([\d.]+)\s*(?:->|→)\s*\$?([\d.]+)/i
+      /^(Steady|Firmer|Firming|Drifter|Drifting)\s*\(\s*([+-]?\d+(?:\.\d+)?)%\s*rel[^)]*\)\s*:\s*\$?(\d+(?:\.\d+)?)\s*(?:->|→)\s*\$?(\d+(?:\.\d+)?)\.?$/i
     );
     if (flucMatch) {
       const dirRaw = flucMatch[1].toLowerCase();
       const pctNum = Math.round(Number(flucMatch[2]));
-      const openP = Number(flucMatch[3]).toFixed(2);
-      const liveP = Number(flucMatch[4]).toFixed(2);
+      const openVal = Number(flucMatch[3]);
+      const liveVal = Number(flucMatch[4]);
+      const priceBit =
+        Number.isFinite(openVal) && Number.isFinite(liveVal)
+          ? `: $${openVal.toFixed(2)} → $${liveVal.toFixed(2)}`
+          : Number.isFinite(openVal)
+          ? `: opened $${openVal.toFixed(2)}`
+          : '';
       if (dirRaw === 'steady') {
-        s = `Steady: $${openP} → $${liveP}`;
+        s = `Steady${priceBit}`;
       } else if (dirRaw.startsWith('firm')) {
-        s = `Firming (${pctNum > 0 ? `+${pctNum}` : pctNum}%): $${openP} → $${liveP}`;
+        s = `Firming (${pctNum > 0 ? `+${pctNum}` : pctNum}%)${priceBit}`;
       } else {
-        s = `Drifting (${pctNum > 0 ? `+${pctNum}` : pctNum}%): $${openP} → $${liveP}`;
+        s = `Drifting (${pctNum > 0 ? `+${pctNum}` : pctNum}%)${priceBit}`;
       }
     } else {
       s = s
@@ -315,7 +405,38 @@ export function cleanFactorReason(
     }
   }
 
-  // 3. Jockey / Trainer Empirical Bayes formulas: strip "raw -> X% Bayes SR, k=N"
+  // 7. Jockey Course Record fallback: "Tim Clark (<5 course starts at Eagle Farm → Metro-tier L50 fallback: 11W-10P from 50 rides, 22% raw → 18.3% Bayes SR, k=25)."
+  if (factorKey === 'jockey_course_record' || /<5\s+course\s+starts\s+at\s+/i.test(s)) {
+    const courseFb = s.match(
+      /^(.+?)\s*\(\s*<5\s+course\s+starts\s+at\s+([^→\-]+?)\s*(?:->|→)\s*([A-Za-z]+)-tier\s+L(\d+)\s+fallback:\s*(\d+)W[-/](\d+)P\s+from\s+(\d+)\s+rides?(?:,\s*([\d.]+)%\s*raw)?[^)]*\)?\.?$/i
+    );
+    if (courseFb) {
+      const jName = courseFb[1].trim();
+      const venue = courseFb[2].trim();
+      const tier = courseFb[3].trim().toLowerCase();
+      const lastN = Number(courseFb[7] || courseFb[4]);
+      const w = Number(courseFb[5]);
+      const p = Number(courseFb[6]);
+      const pct = courseFb[8] ? Math.round(Number(courseFb[8])) : lastN > 0 ? Math.round((w / lastN) * 100) : null;
+      return `${jName}: Fewer than 5 starts at ${venue} — using last ${lastN} ${tier} rides: ${formatWinsPlacesText(w, p)}${pct !== null ? ` (${pct}%)` : ''}.`;
+    }
+  }
+
+  // 8. Trainer Form: "Stable Gai Waterhouse & Adrian Bott: 372W/1895 (20% raw → 19.5% Bayes SR with jockey)."
+  if (factorKey === 'trainer_form' || /\b\d+W\/\d+\b/i.test(s)) {
+    const trMatch = s.match(
+      /^(?:Stable\s+)?(.+?):\s*(\d+)W\s*\/\s*(\d+)(?:\s*\(([\d.]+)%\s*raw[^)]*\))?\.?$/i
+    );
+    if (trMatch) {
+      const name = trMatch[1].trim();
+      const w = Number(trMatch[2]);
+      const runners = Number(trMatch[3]);
+      const pct = trMatch[4] ? Math.round(Number(trMatch[4])) : runners > 0 ? Math.round((w / runners) * 100) : null;
+      return `${name}: ${formatThousands(w)} ${w === 1 ? 'win' : 'wins'} from ${formatThousands(runners)} ${runners === 1 ? 'runner' : 'runners'}${pct !== null ? ` (${pct}%)` : ''}.`;
+    }
+  }
+
+  // 9. Jockey Form / Affinity / General Empirical Bayes formulas
   if (
     factorKey === 'jockey_form' ||
     factorKey === 'jockey_horse_affinity' ||
@@ -323,43 +444,71 @@ export function cleanFactorReason(
     factorKey === 'trainer_form' ||
     /Bayes\s*SR|\bk\s*=\s*\d+/i.test(s)
   ) {
-    // Pattern A: "Name: 8W/20P from 50 rides (16% raw -> 15.2% Bayes SR, k=25)"
+    // Pattern A: "Jockey: Tim Clark (11W/21P from 50 rides, 22% raw → 18.7% Bayes SR)."
+    const jParenMatch = s.match(
+      /^(?:Jockey:\s*)?(.+?)\s*\(\s*(\d+)W\s*[/\-]\s*(\d+)P\s+from\s+(?:last\s+)?(\d+)\s+(rides?|starts?|runs?)(?:,\s*([\d.]+)%\s*raw)?[^)]*\)\.?$/i
+    );
+    if (jParenMatch) {
+      const name = jParenMatch[1].trim();
+      const w = Number(jParenMatch[2]);
+      const p = Number(jParenMatch[3]);
+      const n = Number(jParenMatch[4]);
+      const noun = jParenMatch[5].toLowerCase().replace(/s$/, '');
+      const rawPct = jParenMatch[6] ? Math.round(Number(jParenMatch[6])) : n > 0 ? Math.round((w / n) * 100) : null;
+      const lastBit = factorKey === 'jockey_form' ? 'last ' : '';
+      return `${name}: ${formatWinsPlacesText(w, p)} from ${lastBit}${n} ${n === 1 ? noun : `${noun}s`}${rawPct !== null ? ` (${rawPct}%)` : ''}.`;
+    }
+
+    // Pattern B: "Tim Clark on Infallible: 1W-0P from 1 ride(s) (100% raw → 24.6% Bayes SR, k=6)."
     const wpFromMatch = s.match(
-      /^(.+?):\s*(\d+)W\s*[/\-]\s*(\d+)P\s+from\s+(?:last\s+)?(\d+)\s+(rides?|starts?|runs?)(?:[^()]*)?(?:\(([\d.]+)%\s*raw[^)]*\))?(.*)$/i
+      /^(.+?):\s*(\d+)W\s*[/\-]\s*(\d+)P\s+from\s+(?:last\s+)?(\d+)\s+(rides?|starts?|runs?)(?:\(s\))?(?:[^()]*)?(?:\(([\d.]+)%\s*raw[^)]*\))?\.?$/i
     );
     if (wpFromMatch) {
       const prefix = wpFromMatch[1].trim();
       const w = Number(wpFromMatch[2]);
       const p = Number(wpFromMatch[3]);
       const n = Number(wpFromMatch[4]);
-      const noun = wpFromMatch[5].toLowerCase().replace(/s$/, '');
+      const noun = wpFromMatch[5].toLowerCase().replace(/\(s\)$/, '').replace(/s$/, '');
       const nounText = `${n} ${n === 1 ? noun : `${noun}s`}`;
       const rawPct = wpFromMatch[6] ? Math.round(Number(wpFromMatch[6])) : n > 0 ? Math.round((w / n) * 100) : null;
       const pctSuffix = rawPct !== null && factorKey !== 'jockey_horse_affinity' ? ` (${rawPct}%)` : '';
       const lastBit = factorKey === 'jockey_form' || factorKey === 'trainer_form' ? 'last ' : '';
-      s = `${prefix}: ${formatWinsPlacesText(w, p)} from ${lastBit}${nounText}${pctSuffix}`;
-    } else {
-      // General strip of Bayes SR / k=N / raw -> parentheticals
-      s = s
-        .replace(/(\d+)W\s*[/\-]\s*(\d+)P/g, (_, w, p) => formatWinsPlacesText(Number(w), Number(p)))
-        .replace(/\(\s*([\d.]+)%\s*raw\s*(?:->|→)\s*[\d.]+%\s*Bayes\s*SR(?:,\s*k\s*=\s*\d+)?\s*\)/gi, (_, p) => `(${Math.round(Number(p))}%)`)
-        .replace(/,?\s*[\d.]+%\s*Bayes\s*SR(?:,\s*k\s*=\s*\d+)?/gi, '')
-        .replace(/,?\s*\bk\s*=\s*\d+\b/gi, '')
-        .replace(/\braw\s*(?:->|→)\s*/gi, '')
-        .replace(/\(\s*\)/g, '');
+      return `${prefix}: ${formatWinsPlacesText(w, p)} from ${lastBit}${nounText}${pctSuffix}.`;
     }
+
+    // General strip of Bayes SR / k=N / raw -> parentheticals
+    s = s
+      .replace(/(\d+)W\s*[/\-]\s*(\d+)P/g, (_, w, p) => formatWinsPlacesText(Number(w), Number(p)))
+      .replace(
+        /\(\s*([\d.]+)%\s*raw\s*(?:->|→)\s*[\d.]+%\s*Bayes\s*SR(?:[^)]*)\)/gi,
+        (_, p) => `(${Math.round(Number(p))}%)`
+      )
+      .replace(/,?\s*([\d.]+)%\s*raw\s*(?:->|→)\s*[\d.]+%\s*Bayes\s*SR(?:,\s*k\s*=\s*\d+)?/gi, (_, p) => `, ${Math.round(Number(p))}%`)
+      .replace(/,?\s*[\d.]+%\s*Bayes\s*SR(?:,\s*k\s*=\s*\d+)?/gi, '')
+      .replace(/,?\s*\bk\s*=\s*\d+\b/gi, '')
+      .replace(/\braw\s*(?:->|→)\s*/gi, '')
+      .replace(/\(\s*\)/g, '');
   }
 
   s = fixSingularPlural(s);
-  return s.replace(/\s+/g, ' ').replace(/\s+([.,;:])/g, '$1').trim();
+  return s
+    .replace(/\s+\)/g, ')')
+    .replace(/\(\s+/g, '(')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+([.,;:])/g, '$1')
+    .trim();
 }
 
 /**
- * Builds an optional inline price-fluctuation chain (e.g., "Open $12.00 → $9.50 → $7.50 → $6.00")
+ * Builds an optional inline price-fluctuation chain (e.g., "Open $1.60 → $1.50 → $1.40 → $1.35")
  * ONLY when real multi-point flucs (`price_flucs`, `price_history`, or `flucs`) have >= 2 distinct prices.
- * Returns `null` gracefully for legacy runners with no stored fluc chain.
+ * Always aligns/prepends `runner.opening_win` when present so "Open $X" matches the OPEN header.
  */
-export function formatRunnerFlucStrip(runner: ScoredRunner): string | null {
+export function formatRunnerFlucStrip(
+  runner: ScoredRunner,
+  options: { maxPoints?: number } = {}
+): string | null {
+  const maxPoints = Math.max(3, options.maxPoints ?? 6);
   const rawPrices: number[] = [];
 
   if (Array.isArray(runner.price_flucs) && runner.price_flucs.length >= 2) {
@@ -380,9 +529,27 @@ export function formatRunnerFlucStrip(runner: ScoredRunner): string | null {
 
   if (rawPrices.length < 2) return null;
 
-  // Deduplicate consecutive identical prices (to 2dp) and keep up to last 6 points
+  // Align opening_win at the start and live_win at the end so Open $X matches OPEN header cleanly
+  const openVal =
+    typeof runner.opening_win === 'number' && Number.isFinite(runner.opening_win) && runner.opening_win > 1.0
+      ? Math.round(runner.opening_win * 100) / 100
+      : null;
+  const liveVal =
+    typeof runner.live_win === 'number' && Number.isFinite(runner.live_win) && runner.live_win > 1.0
+      ? Math.round(runner.live_win * 100) / 100
+      : null;
+
+  const combined = [...rawPrices];
+  if (openVal !== null && Math.abs(Math.round(combined[0] * 100) / 100 - openVal) >= 0.01) {
+    combined.unshift(openVal);
+  }
+  if (liveVal !== null && Math.abs(Math.round(combined[combined.length - 1] * 100) / 100 - liveVal) >= 0.01) {
+    combined.push(liveVal);
+  }
+
+  // Deduplicate consecutive identical prices (to 2dp)
   const deduped: number[] = [];
-  for (const p of rawPrices) {
+  for (const p of combined) {
     const rounded = Math.round(p * 100) / 100;
     if (deduped.length === 0 || Math.abs(deduped[deduped.length - 1] - rounded) >= 0.01) {
       deduped.push(rounded);
@@ -391,9 +558,10 @@ export function formatRunnerFlucStrip(runner: ScoredRunner): string | null {
 
   if (deduped.length < 2) return null;
 
-  const trimmed = deduped.length > 6 ? [deduped[0], ...deduped.slice(-5)] : deduped;
+  const trimmed = deduped.length > maxPoints ? [deduped[0], ...deduped.slice(-(maxPoints - 1))] : deduped;
   const formatted = trimmed.map((p) => `$${p.toFixed(2)}`);
-  return `Open ${formatted.join(' → ')}`;
+  const prefix = openVal !== null && Math.abs(trimmed[0] - openVal) < 0.01 ? 'Open ' : 'Moves: ';
+  return `${prefix}${formatted.join(' → ')}`;
 }
 
 export interface RunnerSingleTag {
