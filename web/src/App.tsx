@@ -271,7 +271,7 @@ export default function App() {
             <button
               type="button"
               onClick={() => setActiveTab('upcoming')}
-              className="shrink-0 py-2 text-left focus:outline-none sm:py-3"
+              className="inline-flex shrink-0 items-center py-2.5 text-left focus:outline-none sm:py-3"
             >
               <FormlineLogo variant="onPetrol" />
             </button>

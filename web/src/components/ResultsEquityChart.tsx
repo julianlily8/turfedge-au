@@ -158,6 +158,7 @@ export function ResultsEquityChart({
     labelByIndex.set(p.index, p.shortLabel);
   }
   const xDomainMax = Math.max(1, points[points.length - 1]?.index ?? 1);
+  const xDomain: [number, number] = points.length === 1 ? [0.5, 1.5] : [1, xDomainMax];
 
   return (
     <div className="w-full min-w-0" style={{ height }} data-testid="results-equity-chart">
@@ -181,7 +182,7 @@ export function ResultsEquityChart({
           <XAxis
             dataKey="index"
             type="number"
-            domain={[1, xDomainMax]}
+            domain={xDomain}
             ticks={xTicks}
             tickFormatter={(val: number) => labelByIndex.get(val) ?? ''}
             tick={{ fontSize: 10, fill: tickColor }}

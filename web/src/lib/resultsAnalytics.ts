@@ -12,6 +12,14 @@ export type ResultsTimeframe = 'today' | '7d' | '30d' | 'all';
 export type BreakdownDimension = 'state' | 'odds' | 'condition' | 'distance';
 export type ResultOutcomeFilter = 'all' | 'won' | 'lost' | 'skipped';
 
+export interface DashboardSliceFilter {
+  state: string | null;
+  oddsBand: string | null;
+  conditionBand: string | null;
+  distanceBand: string | null;
+  date: string | null;
+}
+
 export interface ReconciledReturnsSummary {
   resultedRaces: number;
   stakedBets: number;
@@ -604,6 +612,74 @@ export function computeDimensionBreakdowns(
     odds: finalizeDimensionBuckets(oddsMap, ODDS_BAND_ORDER),
     condition: finalizeDimensionBuckets(condMap, CONDITION_ORDER),
     distance: finalizeDimensionBuckets(distMap, DISTANCE_ORDER),
+  };
+}
+
+/**
+ * Filters settlements across active dashboard cross-filter dimensions (`state`, `oddsBand`,
+ * `conditionBand`, `distanceBand`, `date`), optionally excluding one dimension so sibling rows
+ * remain visible for one-click toggling (cross-filter semantics).
+ */
+export function filterSettlementsBySlice(
+  settlements: SettlementDoc[],
+  slice: DashboardSliceFilter,
+  stateLookup: Map<string, string>,
+  excludeDimension?: BreakdownDimension | 'date'
+): SettlementDoc[] {
+  const activeState = excludeDimension === 'state' ? null : slice.state;
+  const activeOdds = excludeDimension === 'odds' ? null : slice.oddsBand;
+  const activeCond = excludeDimension === 'condition' ? null : slice.conditionBand;
+  const activeDist = excludeDimension === 'distance' ? null : slice.distanceBand;
+  const activeDate = excludeDimension === 'date' ? null : slice.date;
+
+  if (!activeState && !activeOdds && !activeCond && !activeDist && !activeDate) {
+    return settlements;
+  }
+
+  return settlements.filter((s) => {
+    if (activeDate && s.date !== activeDate) return false;
+    if (activeState && resolveSettlementState(s, stateLookup) !== activeState) return false;
+
+    // Non-race docs (e.g. passive quaddies) only filter by date/state; drop when race-specific slices apply
+    if (s.kind !== 'race') {
+      return !activeOdds && !activeCond && !activeDist;
+    }
+
+    if (activeCond && (s.track_condition_band || 'Good').trim() !== activeCond) return false;
+    if (activeDist && (s.distance_band || 'Sprint').trim() !== activeDist) return false;
+
+    if (activeOdds) {
+      const w = s.win_all;
+      if (!isWinBetStaked(w)) return false;
+      const band = classifyOddsBand(w.live_price || w.settled_odds);
+      if (band !== activeOdds) return false;
+    }
+
+    return true;
+  });
+}
+
+/**
+ * Computes multi-dimension breakdowns with cross-filter semantics:
+ * each dimension excludes its OWN active filter (keeping sibling rows visible for toggling)
+ * while reflecting all OTHER active dimension/date filters.
+ */
+export function computeCrossFilteredBreakdowns(
+  settlements: SettlementDoc[],
+  slice: DashboardSliceFilter,
+  stateLookup: Map<string, string>,
+  overrides: OddsOverrideMap
+): AllDimensionBreakdowns {
+  const forState = filterSettlementsBySlice(settlements, slice, stateLookup, 'state');
+  const forOdds = filterSettlementsBySlice(settlements, slice, stateLookup, 'odds');
+  const forCond = filterSettlementsBySlice(settlements, slice, stateLookup, 'condition');
+  const forDist = filterSettlementsBySlice(settlements, slice, stateLookup, 'distance');
+
+  return {
+    state: computeDimensionBreakdowns(forState, stateLookup, overrides).state,
+    odds: computeDimensionBreakdowns(forOdds, stateLookup, overrides).odds,
+    condition: computeDimensionBreakdowns(forCond, stateLookup, overrides).condition,
+    distance: computeDimensionBreakdowns(forDist, stateLookup, overrides).distance,
   };
 }
 

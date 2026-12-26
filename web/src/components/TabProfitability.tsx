@@ -19,9 +19,10 @@ import { computeClvAndCalibration } from '../lib/modelMetrics';
 import {
   buildEquityCurveSeries,
   buildSettledTicketRows,
+  computeCrossFilteredBreakdowns,
   computeDailyPnlEntries,
-  computeDimensionBreakdowns,
   computeReconciledSummary,
+  filterSettlementsBySlice,
   filterSettlementsByTimeframe,
   filterTicketRows,
   getTimeframeCounts,
@@ -215,56 +216,62 @@ export function TabProfitability({
   const effectiveTimeframe: ResultsTimeframe =
     timeframe !== 'all' && timeframeCounts[timeframe] === 0 ? 'all' : timeframe;
 
-  // 4. Timeframe-sliced settlements
+  // 4. Timeframe-sliced settlements (baseline before breakdown/date cross-filters)
   const timeScoped = useMemo(
     () => filterSettlementsByTimeframe(trackScoped, effectiveTimeframe, todayIso),
     [trackScoped, effectiveTimeframe, todayIso]
   );
 
+  // 4b. Full-dashboard cross-filtered cohort (State / Odds Band / Condition / Distance / Date)
+  const dashboardScoped = useMemo(
+    () => filterSettlementsBySlice(timeScoped, sliceFilter, stateLookup),
+    [timeScoped, sliceFilter, stateLookup]
+  );
+
   // 5. Reconciled returns summary (exact resulted vs staked vs skipped)
   const summary = useMemo(
-    () => computeReconciledSummary(timeScoped, overrides),
-    [timeScoped, overrides]
+    () => computeReconciledSummary(dashboardScoped, overrides),
+    [dashboardScoped, overrides]
   );
 
   // 6. Model Health (CLV vs Closing SP + Log-Loss & Brier vs Legacy shadow)
   const clvCal = useMemo(
     () =>
-      computeClvAndCalibration(timeScoped, {
+      computeClvAndCalibration(dashboardScoped, {
         compareShadow: modelView === 'v1.2' || modelView === 'v1.1',
         auditRaces,
       }),
-    [timeScoped, modelView, auditRaces]
+    [dashboardScoped, modelView, auditRaces]
   );
 
   // 7. Equity Curve + Legacy paired benchmark + Recent Form strip
   const equitySeries = useMemo(
     () =>
       buildEquityCurveSeries(
-        timeScoped,
+        dashboardScoped,
         overrides,
         modelView === 'v1.2' || modelView === 'v1.1'
       ),
-    [timeScoped, overrides, modelView]
+    [dashboardScoped, overrides, modelView]
   );
 
-  // 8. Multi-dimension Breakdowns (State / Odds Band / Track Condition / Distance)
+  // 8. Multi-dimension Breakdowns (cross-filter semantics: own filter excluded so sibling rows stay visible for toggling)
   const breakdowns = useMemo(
-    () => computeDimensionBreakdowns(timeScoped, stateLookup, overrides),
-    [timeScoped, stateLookup, overrides]
+    () => computeCrossFilteredBreakdowns(timeScoped, sliceFilter, stateLookup, overrides),
+    [timeScoped, sliceFilter, stateLookup, overrides]
   );
 
-  // 9. Daily P/L calendar entries
-  const dailyEntries = useMemo(
-    () => computeDailyPnlEntries(timeScoped, overrides),
-    [timeScoped, overrides]
-  );
+  // 9. Daily P/L calendar entries (excludes own date filter so sibling days remain toggleable while reflecting State/Odds/Cond/Dist)
+  const dailyEntries = useMemo(() => {
+    const forDaily = filterSettlementsBySlice(timeScoped, sliceFilter, stateLookup, 'date');
+    return computeDailyPnlEntries(forDaily, overrides);
+  }, [timeScoped, sliceFilter, stateLookup, overrides]);
 
   // 10. Optional Passive Exotics summary (only computed when toggle is ON)
   const passiveExotics = useMemo<PassiveExoticSummaryItem[]>(() => {
     if (!showTrackedExotics) return [];
     const prof = computeProfitability(
-      timeScoped,
+      dashboardScoped,
       overrides,
       [...PASSIVE_SHADOW_CATEGORIES],
       [...PASSIVE_SHADOW_CATEGORIES],
@@ -280,26 +287,21 @@ export function TabProfitability({
         netProfit: c.netProfit,
         potPct: c.potPct,
       }));
-  }, [showTrackedExotics, timeScoped, overrides, auditRaces]);
+  }, [showTrackedExotics, dashboardScoped, overrides, auditRaces]);
 
-  // 11. Unified Settled Ticket Rows + Active Ledger Filters
+  // 11. Unified Settled Ticket Rows + Ledger-local Outcome/Search Filters
   const allTicketRows = useMemo(
-    () => buildSettledTicketRows(timeScoped, stateLookup, overrides, auditRaces),
-    [timeScoped, stateLookup, overrides, auditRaces]
+    () => buildSettledTicketRows(dashboardScoped, stateLookup, overrides, auditRaces),
+    [dashboardScoped, stateLookup, overrides, auditRaces]
   );
 
   const filteredTicketRows = useMemo(
     () =>
       filterTicketRows(allTicketRows, {
         outcome: outcomeFilter,
-        state: sliceFilter.state,
-        oddsBand: sliceFilter.oddsBand,
-        conditionBand: sliceFilter.conditionBand,
-        distanceBand: sliceFilter.distanceBand,
-        date: sliceFilter.date,
         query: searchQuery,
       }),
-    [allTicketRows, outcomeFilter, sliceFilter, searchQuery]
+    [allTicketRows, outcomeFilter, searchQuery]
   );
 
   if (loading && settlements.length === 0) {

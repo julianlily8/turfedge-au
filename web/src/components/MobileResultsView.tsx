@@ -145,7 +145,13 @@ export function MobileResultsView({
 
   const handleTapSlice = (dim: BreakdownDimension | 'date', value: string) => {
     onToggleSlice(dim, value);
-    setSubTab('settled');
+  };
+
+  const isSliceSelected = (dim: BreakdownDimension, key: string): boolean => {
+    if (dim === 'state') return sliceFilter.state === key;
+    if (dim === 'odds') return sliceFilter.oddsBand === key;
+    if (dim === 'condition') return sliceFilter.conditionBand === key;
+    return sliceFilter.distanceBand === key;
   };
 
   const sortedTickets = useMemo(
@@ -201,6 +207,36 @@ export function MobileResultsView({
           ))}
         </select>
       </div>
+
+      {/* Active Dashboard Cross-Filter Chips (visible across Overview, Breakdowns & Settled) */}
+      {activeFilterChips.length > 0 && (
+        <div
+          data-testid="active-crossfilter-bar"
+          className="flex flex-wrap items-center gap-1.5 rounded-lg border border-[var(--brand-coral)]/40 bg-[var(--value-tint)]/75 px-3 py-2"
+        >
+          <span className="text-[10px] font-bold uppercase tracking-wide text-[var(--brand-coral-text)]">
+            Filtered:
+          </span>
+          {activeFilterChips.map((chip) => (
+            <button
+              key={`mob-hero-${chip.dim}-${chip.value}`}
+              type="button"
+              onClick={() => onToggleSlice(chip.dim, chip.value)}
+              className="inline-flex min-h-[32px] items-center gap-1 rounded-full border border-[var(--brand-coral)]/50 bg-[var(--surface)] px-2.5 text-[11px] font-semibold text-[var(--brand-coral-text)]"
+            >
+              {chip.label}
+              <X className="h-3 w-3" />
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={onClearAllFilters}
+            className="ml-auto min-h-[32px] px-1.5 text-xs font-semibold text-[var(--brand-coral-text)]"
+          >
+            Clear
+          </button>
+        </div>
+      )}
 
       {/* Compact Hero P/L + Equity Chart Card */}
       <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
@@ -464,7 +500,7 @@ export function MobileResultsView({
                   Daily P/L
                 </h2>
               </div>
-              <span className="text-[11px] text-[var(--ink-muted)]">Tap day for tickets</span>
+              <span className="text-[11px] text-[var(--ink-muted)]">Tap day to filter</span>
             </div>
 
             {dailyEntries.length === 0 ? (
@@ -479,15 +515,18 @@ export function MobileResultsView({
                     <button
                       key={d.date}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => handleTapSlice('date', d.date)}
-                      className={`min-h-[62px] rounded-md border p-2 text-left ${
+                      className={`min-h-[62px] rounded-md border p-2 text-left transition ${
                         selected
                           ? 'border-[var(--brand-coral)] ring-2 ring-[var(--brand-coral)]/35'
-                          : isPos
-                          ? 'border-[var(--pos-border)] bg-[var(--pos-bg)]/70'
-                          : isNeg
-                          ? 'border-[var(--neg-border)] bg-[var(--neg-bg)]/70'
-                          : 'border-[var(--hairline)] bg-[var(--surface-band)]/70'
+                          : `${sliceFilter.date ? 'opacity-60 ' : ''}${
+                              isPos
+                                ? 'border-[var(--pos-border)] bg-[var(--pos-bg)]/70'
+                                : isNeg
+                                ? 'border-[var(--neg-border)] bg-[var(--neg-bg)]/70'
+                                : 'border-[var(--hairline)] bg-[var(--surface-band)]/70'
+                            }`
                       }`}
                     >
                       <div className="flex items-center justify-between text-[10px] font-semibold text-[var(--ink-muted)]">
@@ -589,23 +628,41 @@ export function MobileResultsView({
           </div>
 
           <p className="mt-2 text-[11px] text-[var(--ink-muted)]">
-            Tap any row to view its settled tickets
+            Tap any row to filter dashboard · Tap again to clear · Bars = POT %
           </p>
 
           <div className="mt-2.5 space-y-2" data-testid="breakdown-rows">
             {activeDimRows.length === 0 ? (
               <div className="rounded-md border border-dashed border-[var(--hairline)] py-6 text-center text-xs text-[var(--ink-muted)]">
-                No staked bets in this dimension.
+                <p>No staked bets match active filters.</p>
+                {activeFilterChips.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearAllFilters}
+                    className="mt-2 min-h-[38px] rounded-md bg-[#0D3B4C] px-3 text-xs font-semibold text-white"
+                  >
+                    Clear Filters
+                  </button>
+                )}
               </div>
             ) : (
               activeDimRows.map((row) => {
+                const selected = isSliceSelected(activeDimension, row.key);
+                const hasDimSelection = activeDimRows.some((r) => isSliceSelected(activeDimension, r.key));
                 const isPos = row.potPct >= 0;
                 return (
                   <button
                     key={row.key}
                     type="button"
+                    aria-pressed={selected}
                     onClick={() => handleTapSlice(activeDimension, row.key)}
-                    className="relative flex min-h-[48px] w-full items-center justify-between gap-2 overflow-hidden rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-2 text-left"
+                    className={`relative flex min-h-[48px] w-full items-center justify-between gap-2 overflow-hidden rounded-md border px-3 py-2 text-left transition ${
+                      selected
+                        ? 'border-[var(--brand-coral)] bg-[var(--value-tint)]/80 ring-1 ring-[var(--brand-coral)]/45'
+                        : hasDimSelection
+                        ? 'border-[var(--hairline)] bg-[var(--surface)] opacity-60'
+                        : 'border-[var(--hairline)] bg-[var(--surface)]'
+                    }`}
                   >
                     <span
                       aria-hidden="true"

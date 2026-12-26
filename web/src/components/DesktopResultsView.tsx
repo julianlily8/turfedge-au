@@ -312,6 +312,36 @@ export function DesktopResultsView({
         </div>
       </div>
 
+      {/* Active Dashboard Cross-Filter Strip (shown prominently above Hero when any slice is active) */}
+      {activeFilterChips.length > 0 && (
+        <div
+          data-testid="active-crossfilter-bar"
+          className="flex flex-wrap items-center gap-2 rounded-lg border border-[var(--brand-coral)]/40 bg-[var(--value-tint)]/75 px-3.5 py-2"
+        >
+          <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--brand-coral-text)]">
+            Dashboard Filtered:
+          </span>
+          {activeFilterChips.map((chip) => (
+            <button
+              key={`hero-${chip.dim}-${chip.value}`}
+              type="button"
+              onClick={() => onToggleSlice(chip.dim, chip.value)}
+              className="inline-flex min-h-[30px] items-center gap-1 rounded-full border border-[var(--brand-coral)]/50 bg-[var(--surface)] px-2.5 text-xs font-semibold text-[var(--brand-coral-text)] transition hover:bg-[var(--value-tint)]"
+            >
+              {chip.label}
+              <X className="h-3.5 w-3.5" />
+            </button>
+          ))}
+          <button
+            type="button"
+            onClick={onClearAllFilters}
+            className="ml-auto min-h-[30px] rounded-md px-2 text-xs font-semibold text-[var(--brand-coral-text)] hover:underline"
+          >
+            Clear
+          </button>
+        </div>
+      )}
+
       {/* Hero Row: Equity Curve + Returns & Model Health Rail */}
       <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-[minmax(0,1fr)_336px] xl:grid-cols-[minmax(0,1fr)_368px]">
         {/* Hero Equity Chart Card */}
@@ -644,7 +674,7 @@ export function DesktopResultsView({
                 Performance Breakdown
               </h2>
               <p className="text-[11px] text-[var(--ink-muted)]">
-                Click any row to filter ledger · Bars = POT %
+                Click any row to filter dashboard · Click again to clear · Bars = POT %
               </p>
             </div>
             <div
@@ -677,20 +707,33 @@ export function DesktopResultsView({
           <div className="mt-3 space-y-1.5" data-testid="breakdown-rows">
             {activeDimRows.length === 0 ? (
               <div className="rounded-md border border-dashed border-[var(--hairline)] py-6 text-center text-xs text-[var(--ink-muted)]">
-                No staked bets available for this breakdown.
+                <p>No staked bets match the active filters.</p>
+                {activeFilterChips.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={onClearAllFilters}
+                    className="mt-2 min-h-[34px] rounded-md bg-[#0D3B4C] px-3 text-xs font-semibold text-white"
+                  >
+                    Clear Filters
+                  </button>
+                )}
               </div>
             ) : (
               activeDimRows.map((row) => {
                 const selected = isSliceSelected(activeDimension, row.key);
+                const hasDimSelection = activeDimRows.some((r) => isSliceSelected(activeDimension, r.key));
                 const isPos = row.potPct >= 0;
                 return (
                   <button
                     key={row.key}
                     type="button"
+                    aria-pressed={selected}
                     onClick={() => onToggleSlice(activeDimension, row.key)}
                     className={`group relative flex min-h-[44px] w-full items-center justify-between gap-3 overflow-hidden rounded-md border px-3 py-2 text-left transition xl:min-h-[38px] ${
                       selected
-                        ? 'border-[var(--brand-coral)] bg-[var(--value-tint)]/75 ring-1 ring-[var(--brand-coral)]/40'
+                        ? 'border-[var(--brand-coral)] bg-[var(--value-tint)]/80 ring-1 ring-[var(--brand-coral)]/45'
+                        : hasDimSelection
+                        ? 'border-[var(--hairline)] bg-[var(--surface)] opacity-60 hover:bg-[var(--surface-band)]/75 hover:opacity-100'
                         : 'border-[var(--hairline)] bg-[var(--surface)] hover:bg-[var(--surface-band)]/75'
                     }`}
                   >
@@ -752,7 +795,7 @@ export function DesktopResultsView({
                   Daily P/L
                 </h2>
                 <p className="text-[11px] text-[var(--ink-muted)]">
-                  Tap a race day to inspect its tickets
+                  Click a race day to filter dashboard
                 </p>
               </div>
             </div>
@@ -785,15 +828,18 @@ export function DesktopResultsView({
                     <button
                       key={d.date}
                       type="button"
+                      aria-pressed={selected}
                       onClick={() => onToggleSlice('date', d.date)}
                       className={`min-h-[64px] rounded-md border p-2 text-left transition ${
                         selected
                           ? 'border-[var(--brand-coral)] ring-2 ring-[var(--brand-coral)]/35'
-                          : isPos
-                          ? 'border-[var(--pos-border)] bg-[var(--pos-bg)]/65 hover:bg-[var(--pos-bg)]'
-                          : isNeg
-                          ? 'border-[var(--neg-border)] bg-[var(--neg-bg)]/65 hover:bg-[var(--neg-bg)]'
-                          : 'border-[var(--hairline)] bg-[var(--surface-band)]/70 hover:bg-[var(--surface-band)]'
+                          : `${sliceFilter.date ? 'opacity-60 hover:opacity-100 ' : ''}${
+                              isPos
+                                ? 'border-[var(--pos-border)] bg-[var(--pos-bg)]/65 hover:bg-[var(--pos-bg)]'
+                                : isNeg
+                                ? 'border-[var(--neg-border)] bg-[var(--neg-bg)]/65 hover:bg-[var(--neg-bg)]'
+                                : 'border-[var(--hairline)] bg-[var(--surface-band)]/70 hover:bg-[var(--surface-band)]'
+                            }`
                       }`}
                     >
                       <div className="flex items-center justify-between text-[10px] font-semibold text-[var(--ink-muted)]">

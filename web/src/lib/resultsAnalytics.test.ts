@@ -3,15 +3,19 @@ import {
   buildEquityCurveSeries,
   buildSettledTicketRows,
   classifyOddsBand,
+  computeCrossFilteredBreakdowns,
   computeDailyPnlEntries,
   computeDimensionBreakdowns,
   computeEquityXAxisTicks,
   computeNiceDollarAxis,
   computeReconciledSummary,
+  filterSettlementsBySlice,
   filterSettlementsByTimeframe,
   filterTicketRows,
   getTimeframeCounts,
+  type DashboardSliceFilter,
 } from './resultsAnalytics';
+import { computeClvAndCalibration } from './modelMetrics';
 import type { SettlementDoc, SettledWinBet } from './types';
 
 function makeWin(overrides: Partial<SettledWinBet> = {}): SettledWinBet {
@@ -243,5 +247,110 @@ describe('resultsAnalytics', () => {
     const eq = buildEquityCurveSeries(docs, {}, false);
     const xTicks = computeEquityXAxisTicks(eq.points, 6);
     expect(xTicks).toEqual([1, 5]);
+  });
+
+  it('cross-filters entire dashboard by State and Odds Band/Condition while keeping sibling rows visible', () => {
+    const empty: DashboardSliceFilter = {
+      state: null,
+      oddsBand: null,
+      conditionBand: null,
+      distanceBand: null,
+      date: null,
+    };
+
+    const docs: SettlementDoc[] = [
+      makeRace({
+        settlement_id: 'cf-1',
+        date: '2026-12-26',
+        meeting_slug: 'sandown',
+        meeting_name: 'Sandown',
+        track_condition_band: 'Good',
+        win_all: makeWin({ runner_number: 2, settled_odds: 2.2, live_price: 2.2, tote_sp: 2.0, rated_price: 2.1, won: true, return: 22, profit: 12 }),
+        shadow_v1_0: {
+          model_version: 'v1.0',
+          win_all: makeWin({ runner_number: 2, live_price: 2.2, tote_sp: 2.0, rated_price: 3.0, won: true, return: 22, profit: 12 }),
+        },
+      }),
+      makeRace({
+        settlement_id: 'cf-2',
+        date: '2026-12-23',
+        meeting_slug: 'sandown',
+        meeting_name: 'Sandown',
+        track_condition_band: 'Soft',
+        win_all: makeWin({ runner_number: 4, live_price: 6.0, tote_sp: 6.5, rated_price: 5.5, won: false, return: 0, profit: -10 }),
+      }),
+      makeRace({
+        settlement_id: 'cf-3',
+        date: '2026-12-26',
+        meeting_slug: 'royal-randwick',
+        meeting_name: 'Royal Randwick',
+        track_condition_band: 'Good',
+        win_all: makeWin({ runner_number: 1, live_price: 3.5, tote_sp: 3.5, rated_price: 3.4, won: false, return: 0, profit: -10 }),
+      }),
+      makeRace({
+        settlement_id: 'cf-4',
+        date: '2026-12-23',
+        meeting_slug: 'ipswich',
+        meeting_name: 'Ipswich',
+        track_condition_band: 'Good',
+        win_all: null,
+        win_skipped_reason: 'Odds-on below $1.50',
+      }),
+    ];
+
+    // 1. Cross-filter to State = VIC
+    const vicSlice: DashboardSliceFilter = { ...empty, state: 'VIC' };
+    const vicDocs = filterSettlementsBySlice(docs, vicSlice, stateLookup);
+    const vicSummary = computeReconciledSummary(vicDocs, {});
+    const vicEq = buildEquityCurveSeries(vicDocs, {}, true);
+    const vicClv = computeClvAndCalibration(vicDocs, { compareShadow: true });
+    const vicDaily = computeDailyPnlEntries(
+      filterSettlementsBySlice(docs, vicSlice, stateLookup, 'date'),
+      {}
+    );
+    const vicBreakdowns = computeCrossFilteredBreakdowns(docs, vicSlice, stateLookup, {});
+
+    expect(vicSummary.resultedRaces).toBe(2);
+    expect(vicSummary.stakedBets).toBe(2);
+    expect(vicSummary.skippedCount).toBe(0);
+    expect(vicSummary.netProfit).toBe(2);
+    expect(vicEq.points).toHaveLength(2);
+    expect(vicClv.calibrationSampleCount).toBe(2);
+    expect(vicClv.pairedShadowCount).toBe(1);
+    expect(vicDaily).toHaveLength(2);
+    // Sibling states (VIC & NSW) stay visible in State breakdown for 1-click toggling!
+    expect(vicBreakdowns.state.map((r) => r.key)).toEqual(['VIC', 'NSW']);
+    // Other dimensions (Condition) reflect the active VIC filter (1 Good + 1 Soft)
+    expect(vicBreakdowns.condition.map((r) => `${r.key}:${r.bets}`)).toEqual(['Good:1', 'Soft:1']);
+
+    // 2. Combine State = VIC + Condition = Good -> 1 winning race (+$12.00)
+    const vicGoodSlice: DashboardSliceFilter = { ...empty, state: 'VIC', conditionBand: 'Good' };
+    const vicGoodDocs = filterSettlementsBySlice(docs, vicGoodSlice, stateLookup);
+    const vicGoodSummary = computeReconciledSummary(vicGoodDocs, {});
+    expect(vicGoodSummary.stakedBets).toBe(1);
+    expect(vicGoodSummary.netProfit).toBe(12);
+    expect(vicGoodSummary.avgWinOdds).toBe(2.2);
+    // Condition sibling rows for VIC remain visible (Good & Soft)
+    const vicGoodBreakdowns = computeCrossFilteredBreakdowns(docs, vicGoodSlice, stateLookup, {});
+    expect(vicGoodBreakdowns.condition.map((r) => r.key)).toEqual(['Good', 'Soft']);
+
+    // 3. State = QLD preserves skipped count accurately (1 resulted, 0 staked, 1 skipped)
+    const qldSlice: DashboardSliceFilter = { ...empty, state: 'QLD' };
+    const qldSummary = computeReconciledSummary(
+      filterSettlementsBySlice(docs, qldSlice, stateLookup),
+      {}
+    );
+    expect(qldSummary.resultedRaces).toBe(1);
+    expect(qldSummary.stakedBets).toBe(0);
+    expect(qldSummary.skippedCount).toBe(1);
+
+    // 4. Clearing restores full cohort
+    const fullSummary = computeReconciledSummary(
+      filterSettlementsBySlice(docs, empty, stateLookup),
+      {}
+    );
+    expect(fullSummary.resultedRaces).toBe(4);
+    expect(fullSummary.stakedBets).toBe(3);
+    expect(fullSummary.skippedCount).toBe(1);
   });
 });
