@@ -131,6 +131,7 @@ export function buildDemoPreviewData(targetDate?: string): {
   availableDates: string[];
   meetings: MeetingDoc[];
   races: RaceDoc[];
+  auditRaces: RaceDoc[];
   settlements: SettlementDoc[];
 } {
   const activeDate = targetDate || todayIso;
@@ -165,9 +166,9 @@ export function buildDemoPreviewData(targetDate?: string): {
   });
   randwickR6.race_id = `demo-randwick-r6-${activeDate}`;
   randwickR6.is_manual_upload = false;
-  randwickR6.advertised_start = new Date(Date.now() + 40 * 60000).toISOString();
+  randwickR6.advertised_start = new Date(Date.now() + 4 * 60000).toISOString(); // imminent 4m countdown
 
-  // Mark 2 scratched runners + attach rich histories & edge cases
+  // Mark 2 scratched runners + attach rich histories, podcast intel & edge cases
   for (const r of randwickR6.scored_runners) {
     if (r.runner_number === 11 || r.runner_number === 12) {
       r.is_scratched = true;
@@ -181,6 +182,20 @@ export function buildDemoPreviewData(targetDate?: string): {
         { type: 'race', date: '2026-11-28', track: 'RHIL', distance_m: 1100, track_condition: 'Good 4', class_label: 'BM78', finish_pos: 1, field_size: 10, margin_l: 0.0, barrier: 3, weight_kg: 57.5, jockey: 'J. McDonald', starting_price: 2.9, is_spell_before: true },
         { type: 'trial', date: '2026-11-12', track: 'RHIL', distance_m: 900, track_condition: 'Good 4', finish_pos: 1, field_size: 8, margin_l: 0.0 },
         { type: 'race', date: '2026-07-18', track: 'RAND', distance_m: 1200, track_condition: 'Heavy 8', class_label: 'BM78', finish_pos: 1, field_size: 12, margin_l: 0.0, barrier: 4, weight_kg: 56.0, starting_price: 4.2 },
+      ];
+      r.audit_23pt = [
+        ...(r.audit_23pt || []).filter((f) => f.key !== 'youtube_transcripts'),
+        {
+          key: 'youtube_transcripts',
+          label: 'Podcast & Video Intel',
+          category: 'Media',
+          weight: 2.5,
+          score: 7.6,
+          weighted_points: 1.9,
+          has_data: true,
+          populated: true,
+          reason: 'RSN Saturday preview: tipped Harbour Sovereign on top with blinkers going on.',
+        },
       ];
     }
     if (r.runner_number === 2) {
@@ -504,7 +519,6 @@ export function buildDemoPreviewData(targetDate?: string): {
             finish_position: s.finish,
             settled_odds: settledOdds,
             tote_sp: s.sp,
-            betfair_bsp: s.bsp,
             return: ret,
             profit,
             is_value_overlay: false,
@@ -513,6 +527,22 @@ export function buildDemoPreviewData(targetDate?: string): {
             fluc_direction: s.sp && s.sp < s.live ? 'Firmer' : 'Steady',
             fluc_pct: s.sp && s.sp < s.live ? 10.5 : 0,
           },
+      top_runner_factor_scores: {
+        weather_ground: 5.4 + (idx % 4) * 0.6,
+        adjusted_sectionals: s.won ? 7.6 : 5.4,
+        speedmap_pace: s.won ? 7.2 : 5.2,
+        market_fluc: s.sp && s.sp < s.live ? 6.8 : 5.0,
+        gear_changes: 5.0, // Deliberately constant for Evidently-style Constant factor badge check
+        youtube_transcripts: idx % 3 === 0 ? 7.2 : 5.0,
+      },
+      top_runner_factor_populated: {
+        weather_ground: true,
+        adjusted_sectionals: true,
+        speedmap_pace: true,
+        market_fluc: true,
+        gear_changes: true,
+        youtube_transcripts: idx % 3 === 0,
+      },
       win_overlay: null,
       exacta:
         s.exactaWon !== undefined
@@ -556,15 +586,147 @@ export function buildDemoPreviewData(targetDate?: string): {
               fluc_pct: 0,
             },
           },
-      bsp_reconciled: Boolean(s.bsp),
+      bsp_reconciled: false,
     };
   });
 
-  // Default Royal Randwick R6 (Upcoming 12-runner race) first, R1 (Resulted full-field race) alongside!
+  // Additional upcoming multi-state cards for Today Hub (Next to Jump, Best Leans + $251 cap guard + $26 longshot, Movers)
+  const sandownR4 = scoreManualRace({
+    meeting_name: 'Sandown',
+    tier: 'Metro',
+    state: 'VIC',
+    date: activeDate,
+    race_number: 4,
+    race_name: 'Lakeside Classic Mile (BM78)',
+    distance: 1600,
+    track_condition: 'Good4',
+    rail_position: 'True Entire Circuit.',
+    wind_speed_kmh: 18,
+    wind_effect: 'Moderate Tailwind',
+    runners: [
+      { runner_number: 3, name: 'Yarra Sovereign', barrier: 2, weight: 58.0, claim_kg: 0, jockey: 'Blake Shinn', trainer: 'Ben, Will & JD Hayes', opening_win: 5.5, live_win: 3.6, speedmap: 'On-Pace', last_five: '1121', days_since_run: 14 },
+      { runner_number: 1, name: 'Brighton Dash', barrier: 5, weight: 59.0, claim_kg: 0, jockey: 'Jamie Kah', trainer: 'Ciaron Maher', opening_win: 2.8, live_win: 3.9, speedmap: 'Leader', last_five: '2132', days_since_run: 21 },
+      { runner_number: 6, name: 'St Kilda Breeze', barrier: 4, weight: 56.0, claim_kg: 1.5, jockey: 'Ethan Brown', trainer: 'Mick Price', opening_win: 7.0, live_win: 6.5, speedmap: 'Midfield', last_five: '3241', days_since_run: 18 },
+      { runner_number: 8, name: 'Port Phillip', barrier: 8, weight: 54.5, claim_kg: 0, jockey: 'Craig Williams', trainer: 'Chris Waller', opening_win: 14.0, live_win: 11.0, speedmap: 'Backmarker', last_five: '5423', days_since_run: 24 },
+    ],
+  });
+  sandownR4.race_id = `demo-sandown-r4-${activeDate}`;
+  sandownR4.is_manual_upload = false;
+  sandownR4.advertised_start = new Date(Date.now() + 14 * 60000).toISOString();
+
+  const eagleFarmR5 = scoreManualRace({
+    meeting_name: 'Eagle Farm',
+    tier: 'Metro',
+    state: 'QLD',
+    date: activeDate,
+    race_number: 5,
+    race_name: 'Brisbane Summer Plate (BM85)',
+    distance: 1400,
+    track_condition: 'Soft5',
+    rail_position: '+3m Entire',
+    wind_speed_kmh: 14,
+    wind_effect: 'Light Crosswind',
+    runners: [
+      { runner_number: 2, name: 'Moreton Crown', barrier: 3, weight: 58.5, claim_kg: 0, jockey: 'Ryan Maloney', trainer: 'Tony Gollan', opening_win: 4.4, live_win: 3.3, speedmap: 'On-Pace', last_five: '1211', days_since_run: 14 },
+      { runner_number: 5, name: 'Stradbroke Wave', barrier: 1, weight: 56.5, claim_kg: 0, jockey: 'James Orman', trainer: 'Robert Heathcote', opening_win: 3.6, live_win: 4.8, speedmap: 'Leader', last_five: '2143', days_since_run: 20 },
+      { runner_number: 3, name: 'Hamilton Jet', barrier: 4, weight: 57.0, claim_kg: 0, jockey: 'Ben Thompson', trainer: 'Chris Munce', opening_win: 5.5, live_win: 5.2, speedmap: 'On-Pace', last_five: '3122', days_since_run: 16 },
+      { runner_number: 7, name: 'Newstead Pride', barrier: 2, weight: 55.5, claim_kg: 0, jockey: 'Kyle Wilson-Taylor', trainer: 'Stuart Kendrick', opening_win: 7.5, live_win: 6.5, speedmap: 'Midfield', last_five: '4213', days_since_run: 18 },
+      { runner_number: 8, name: 'Ascot Vale', barrier: 7, weight: 55.0, claim_kg: 0, jockey: 'Cejay Graham', trainer: 'Liam Birchley', opening_win: 9.0, live_win: 8.5, speedmap: 'Off Pace', last_five: '5324', days_since_run: 22 },
+      { runner_number: 11, name: 'Bribie Runner', barrier: 9, weight: 54.5, claim_kg: 0, jockey: 'Emily Lang', trainer: 'David Vandyke', opening_win: 11.0, live_win: 12.0, speedmap: 'Backmarker', last_five: '6432', days_since_run: 25 },
+      { runner_number: 9, name: 'Longshot Value', barrier: 6, weight: 54.0, claim_kg: 0, jockey: 'Angela Jones', trainer: 'Kelly Schweida', opening_win: 31.0, live_win: 26.0, speedmap: 'Midfield', last_five: '2134', days_since_run: 14 },
+      { runner_number: 14, name: 'Pre3B Cap Roughie', barrier: 12, weight: 54.0, claim_kg: 0, jockey: 'TBA', trainer: 'Local Trainer', opening_win: 251.0, live_win: 251.0, speedmap: 'Backmarker', last_five: '9080', days_since_run: 45 },
+    ],
+  });
+  eagleFarmR5.race_id = `demo-eagle-farm-r5-${activeDate}`;
+  eagleFarmR5.is_manual_upload = false;
+  eagleFarmR5.advertised_start = new Date(Date.now() + 36 * 60000).toISOString();
+  // Explicitly inject both a genuine $26 longshot lean AND a pre-3B $251 bogus overlay to test Today UI guard
+  for (const sr of eagleFarmR5.scored_runners) {
+    if (sr.runner_number === 9) {
+      sr.live_win = 26.0;
+      sr.rated_price = 18.0;
+      sr.probabilities = { ...sr.probabilities, win: 0.056 }; // clearly > pNoVig (~0.032) -> genuine $21+ longshot lean!
+    }
+    if (sr.runner_number === 14) {
+      sr.live_win = 251.0;
+      sr.rated_price = 151.0;
+      sr.is_value_overlay = true; // stale pre-3B cap bug flag — MUST be rejected!
+      sr.probabilities = { ...sr.probabilities, win: 0.0015 };
+    }
+  }
+
+  const eagleFarmMeeting: MeetingDoc = {
+    meeting_slug: 'eagle-farm',
+    date: activeDate,
+    name: 'Eagle Farm',
+    display_name: 'Eagle Farm',
+    state: 'QLD',
+    tier: 'Metro',
+    track_condition: 'Soft5',
+    track_condition_band: 'Soft',
+    rail_position: '+3m Entire',
+    quaddie_races: [5, 6, 7, 8],
+    weather: {
+      source: 'Open-Meteo (Demo)',
+      temperature_c: 27,
+      rain_chance_pct: 35,
+      rain_expected_mm: 1.8,
+      wind_speed_kmh: 14,
+      wind_from_deg: 65,
+      wind_compass: 'ENE',
+      home_straight_bearing: 15,
+      headwind_kmh: 8,
+      crosswind_kmh: 11,
+      effect: 'Light Crosswind',
+      pace_bias: 'Neutral',
+      summary: '27°C, 35% rain, 14 km/h ENE',
+    },
+    meeting_bias: {
+      sample_size: 3,
+      pace_bias: 'On-Pace',
+      barrier_bias: 'Neutral',
+      summary: 'From 3 races: On-pace runners holding firm into the straight.',
+    },
+    race_count: 1,
+  };
+
+  // Attach locked_audit_23pt (including constant gear_changes=5.0) to settled audit races for Model full-field audit check
+  const attachAudit = (race: RaceDoc) => {
+    for (const sr of race.scored_runners) {
+      sr.locked_audit_23pt = [
+        ...(sr.audit_23pt || []),
+        {
+          key: 'gear_changes',
+          label: 'Gear Changes',
+          category: 'Form',
+          weight: 0,
+          score: 5.0,
+          weighted_points: 0,
+          has_data: true,
+          populated: true,
+          reason: 'No gear change.',
+        },
+      ];
+    }
+    return race;
+  };
+
+  const settledAuditRaces = [attachAudit(randwickR1), attachAudit(sandownR1)];
+
+  // All-completed evening date (`prevDateIso`): 0 upcoming races -> triggers Today Day Recap mode!
+  const isPrevDateCompleted = activeDate === prevDateIso;
+  const activeMeetings = isPrevDateCompleted
+    ? [randwickMeeting, sandownMeeting]
+    : [randwickMeeting, sandownMeeting, eagleFarmMeeting];
+  const activeRaces = isPrevDateCompleted
+    ? [randwickR1, sandownR1]
+    : [randwickR6, randwickR1, sandownR1, sandownR4, eagleFarmR5];
+
   return {
     availableDates: [todayIso, prevDateIso],
-    meetings: [randwickMeeting, sandownMeeting],
-    races: [randwickR6, randwickR1, sandownR1],
+    meetings: activeMeetings,
+    races: activeRaces,
+    auditRaces: settledAuditRaces,
     settlements: demoSettlements,
   };
 }

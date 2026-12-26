@@ -1,5 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
-import { CalendarClock, Cloud, HelpCircle, Moon, RefreshCw, Sun } from 'lucide-react';
+import {
+  Activity,
+  BarChart3,
+  CalendarClock,
+  Cloud,
+  Flame,
+  HelpCircle,
+  LayoutList,
+  Moon,
+  RefreshCw,
+  Sun,
+} from 'lucide-react';
 import {
   fetchAllMeetingsForAudit,
   fetchAllRacesForAudit,
@@ -12,10 +23,15 @@ import {
 import { loadRaceDayWithGuard } from './lib/raceDayLoader';
 import { buildDemoPreviewData } from './lib/sampleData';
 import type { MeetingDoc, RaceDoc, SettlementDoc } from './lib/types';
-import { TabUpcoming } from './components/TabUpcoming';
+import { TabToday } from './components/TabToday';
+import { TabUpcoming, type RaceDeepLinkTarget } from './components/TabUpcoming';
 import { TabProfitability } from './components/TabProfitability';
+import { TabModel } from './components/TabModel';
 import { FormlineLogo } from './components/FormlineLogo';
 import { HowRatingsWorkModal } from './components/HowRatingsWorkModal';
+import type { TodayTierFilter } from './components/DesktopTodayView';
+
+type AppTab = 'today' | 'upcoming' | 'profitability' | 'model';
 
 const THEME_STORAGE_KEY = 'formline_theme';
 
@@ -32,6 +48,15 @@ function getTodaySydneyIso(): string {
   }
 }
 
+function getInitialTab(): AppTab {
+  if (typeof window === 'undefined') return 'today';
+  const raw = new URLSearchParams(window.location.search).get('tab')?.toLowerCase();
+  if (raw === 'racecards' || raw === 'upcoming') return 'upcoming';
+  if (raw === 'results' || raw === 'profitability') return 'profitability';
+  if (raw === 'model') return 'model';
+  return 'today';
+}
+
 function getInitialDarkMode(): boolean {
   try {
     const saved = localStorage.getItem(THEME_STORAGE_KEY);
@@ -46,13 +71,40 @@ function getInitialDarkMode(): boolean {
   return false;
 }
 
+function useIsSmUp(): boolean {
+  const [isSmUp, setIsSmUp] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.matchMedia
+      ? window.matchMedia('(min-width: 640px)').matches
+      : true
+  );
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(min-width: 640px)');
+    const onChange = (e: MediaQueryListEvent) => setIsSmUp(e.matches);
+    setIsSmUp(mq.matches);
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+  return isSmUp;
+}
+
+const NAV_ITEMS: { key: AppTab; label: string; icon: typeof Flame }[] = [
+  { key: 'today', label: 'Today', icon: Flame },
+  { key: 'upcoming', label: 'Racecards', icon: LayoutList },
+  { key: 'profitability', label: 'Results', icon: BarChart3 },
+  { key: 'model', label: 'Model', icon: Activity },
+];
+
 export default function App() {
   const todayIso = getTodaySydneyIso();
-  const [activeTab, setActiveTab] = useState<'upcoming' | 'profitability'>('upcoming');
+  const isSmUp = useIsSmUp();
+  const [activeTab, setActiveTab] = useState<AppTab>(getInitialTab);
   const [showRatingsModal, setShowRatingsModal] = useState<boolean>(false);
   const [isDark, setIsDark] = useState<boolean>(getInitialDarkMode);
   const [dates, setDates] = useState<string[]>([todayIso]);
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
+  const [tierFilter, setTierFilter] = useState<TodayTierFilter>('All');
+  const [deepLinkTarget, setDeepLinkTarget] = useState<RaceDeepLinkTarget | null>(null);
   const [meetings, setMeetings] = useState<MeetingDoc[]>([]);
   const [races, setRaces] = useState<RaceDoc[]>([]);
   const [manualRaces, setManualRaces] = useState<RaceDoc[]>([]);
@@ -107,8 +159,13 @@ export default function App() {
   };
 
   const loadAuditRaces = async () => {
-    if (!isFirebaseConfigured) return;
     setLoadingAuditRaces(true);
+    if (!isFirebaseConfigured) {
+      const demo = buildDemoPreviewData();
+      setAuditRaces(demo.auditRaces);
+      setLoadingAuditRaces(false);
+      return;
+    }
     try {
       const allR = await fetchAllRacesForAudit();
       setAuditRaces(allR);
@@ -133,12 +190,11 @@ export default function App() {
       const demo = buildDemoPreviewData();
       setSettlements(demo.settlements);
       setAuditMeetings(demo.meetings);
-      setAuditRaces(demo.races);
       setLoadingSettlements(false);
       return;
     }
     try {
-      // Load lightweight settlements & meetings first so Results renders quickly
+      // Load lightweight settlements & meetings first so Results & Model render cleanly with minimal reads
       const [sList, allM] = await Promise.all([
         fetchSettlements(),
         fetchAllMeetingsForAudit(),
@@ -226,9 +282,10 @@ export default function App() {
     }
   };
 
+  // Lazy-load Settlements ONLY when user opens Results or Model (0 Settlement reads on Today / Racecards mount!)
   useEffect(() => {
     window.scrollTo({ top: 0 });
-    if (activeTab === 'profitability') {
+    if (activeTab === 'profitability' || activeTab === 'model') {
       if (!settlementsRequestedRef.current) {
         settlementsRequestedRef.current = true;
         void loadSettlements();
@@ -243,11 +300,12 @@ export default function App() {
     }
     const allowAuto = !hasAutoSelectedRef.current && selectedDate === todayIso;
     hasAutoSelectedRef.current = true;
+    setTierFilter('All');
     loadRaceDay(selectedDate, allowAuto);
   }, [selectedDate]);
 
   const handleRefreshAll = () => {
-    if (activeTab === 'upcoming') {
+    if (activeTab === 'today' || activeTab === 'upcoming') {
       void loadRaceDay(selectedDate, false, true);
       return;
     }
@@ -258,50 +316,70 @@ export default function App() {
     }
   };
 
+  const handleJumpToRace = (meetingSlug: string, raceId: string, runnerNumber?: number) => {
+    setDeepLinkTarget({
+      meetingSlug,
+      raceId,
+      runnerNumber,
+      nonce: Date.now() + Math.random(),
+    });
+    setActiveTab('upcoming');
+  };
+
+  const handleOpenRaceFromModel = (date: string, meetingSlug: string, raceId?: string) => {
+    if (date && date !== selectedDate && dates.includes(date)) {
+      setSelectedDate(date);
+    }
+    setDeepLinkTarget({
+      meetingSlug,
+      raceId: raceId || '',
+      nonce: Date.now() + Math.random(),
+    });
+    setActiveTab('upcoming');
+  };
+
   const combinedRaces = [...races, ...manualRaces];
   const loading =
-    activeTab === 'upcoming' ? loadingRaces : loadingSettlements || loadingAuditRaces;
+    activeTab === 'today' || activeTab === 'upcoming'
+      ? loadingRaces
+      : loadingSettlements || loadingAuditRaces;
 
   return (
     <div className="min-h-screen bg-[var(--canvas)] text-[var(--ink)]">
-      {/* Solid Deep Petrol Navigation Header — ultra-compact on mobile, max-w-[1440px] on desktop */}
+      {/* Solid Deep Petrol Navigation Header — crisp on Mobile, max-w-[1440px] on Desktop/Tablet */}
       <header className="sticky top-0 z-30 border-b border-[#092A37] bg-[#0D3B4C]">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 px-3 sm:gap-4 sm:px-4">
-          <div className="flex min-w-0 items-center gap-6">
+          <div className="flex min-w-0 items-center gap-5 md:gap-6">
             <button
               type="button"
-              onClick={() => setActiveTab('upcoming')}
+              onClick={() => setActiveTab('today')}
               className="inline-flex shrink-0 items-center py-2.5 text-left focus:outline-none sm:py-3"
             >
               <FormlineLogo variant="onPetrol" />
             </button>
 
-            <nav className="hidden items-stretch gap-1 sm:flex" aria-label="Primary">
-              <button
-                type="button"
-                onClick={() => setActiveTab('upcoming')}
-                className={`relative px-3.5 py-4 text-sm font-semibold transition ${
-                  activeTab === 'upcoming' ? 'text-white' : 'text-white/70 hover:text-white'
-                }`}
-              >
-                Racecards
-                {activeTab === 'upcoming' && (
-                  <span className="absolute inset-x-0 bottom-0 h-[3px] bg-[#E05A2B]" />
-                )}
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('profitability')}
-                className={`relative inline-flex items-center gap-2 px-3.5 py-4 text-sm font-semibold transition ${
-                  activeTab === 'profitability' ? 'text-white' : 'text-white/70 hover:text-white'
-                }`}
-              >
-                <span>Results</span>
-                {activeTab === 'profitability' && (
-                  <span className="absolute inset-x-0 bottom-0 h-[3px] bg-[#E05A2B]" />
-                )}
-              </button>
-            </nav>
+            {isSmUp && (
+              <nav className="flex items-stretch gap-0.5 md:gap-1" aria-label="Primary">
+                {NAV_ITEMS.map((item) => {
+                  const active = activeTab === item.key;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      onClick={() => setActiveTab(item.key)}
+                      className={`relative min-h-[44px] whitespace-nowrap px-3 py-4 text-sm font-semibold transition md:px-3.5 ${
+                        active ? 'text-white' : 'text-white/70 hover:text-white'
+                      }`}
+                    >
+                      {item.label}
+                      {active && (
+                        <span className="absolute inset-x-0 bottom-0 h-[3px] bg-[#E05A2B]" />
+                      )}
+                    </button>
+                  );
+                })}
+              </nav>
+            )}
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5 sm:gap-2">
@@ -313,7 +391,7 @@ export default function App() {
               className="inline-flex items-center gap-1.5 rounded-md border border-white/15 bg-white/5 px-2 py-1.5 text-xs font-medium text-white/90 transition hover:bg-white/15 hover:text-white sm:border-transparent sm:bg-transparent sm:px-2.5"
             >
               <HelpCircle className="h-4 w-4 sm:h-3.5 sm:w-3.5" />
-              <span className="hidden md:inline">How Ratings Work</span>
+              <span className="hidden lg:inline">How Ratings Work</span>
             </button>
 
             <button
@@ -337,55 +415,26 @@ export default function App() {
             </button>
           </div>
         </div>
-
-        {/* Clean Mobile Sub-Nav Row (<640px) */}
-        <nav
-          className="grid grid-cols-2 border-t border-white/10 bg-[#0A2F3D] sm:hidden"
-          aria-label="Primary mobile"
-        >
-          <button
-            type="button"
-            onClick={() => setActiveTab('upcoming')}
-            className={`relative min-h-[40px] py-2 text-center text-xs font-semibold tracking-wide transition ${
-              activeTab === 'upcoming' ? 'text-white' : 'text-white/70'
-            }`}
-          >
-            Racecards
-            {activeTab === 'upcoming' && (
-              <span className="absolute inset-x-0 bottom-0 h-[3px] bg-[#E05A2B]" />
-            )}
-          </button>
-          <button
-            type="button"
-            onClick={() => setActiveTab('profitability')}
-            className={`relative min-h-[40px] py-2 text-center text-xs font-semibold tracking-wide transition ${
-              activeTab === 'profitability' ? 'text-white' : 'text-white/70'
-            }`}
-          >
-            Results
-            {activeTab === 'profitability' && (
-              <span className="absolute inset-x-0 bottom-0 h-[3px] bg-[#E05A2B]" />
-            )}
-          </button>
-        </nav>
       </header>
 
       {/* Subtle Status Banners */}
       {!isFirebaseConfigured && (
         <div className="border-b border-[var(--hairline)] bg-[var(--value-tint)] px-4 py-2 text-center text-xs text-[var(--brand-coral-text)]">
           <Cloud className="mr-1.5 inline h-3.5 w-3.5" />
-          Local preview mode — showing sample Australian cards and results.
+          Local preview mode — showing sample Australian cards, results, and diagnostics.
         </div>
       )}
 
-      {isFirebaseConfigured && activeTab === 'upcoming' && fallbackDateNotice && (
-        <div className="border-b border-[var(--hairline)] bg-[var(--surface)] px-4 py-2 text-center text-xs text-[var(--ink-muted)]">
-          <CalendarClock className="mr-1.5 inline h-3.5 w-3.5 text-[var(--rated-text)]" />
-          {fallbackDateNotice}
-        </div>
-      )}
+      {isFirebaseConfigured &&
+        (activeTab === 'today' || activeTab === 'upcoming') &&
+        fallbackDateNotice && (
+          <div className="border-b border-[var(--hairline)] bg-[var(--surface)] px-4 py-2 text-center text-xs text-[var(--ink-muted)]">
+            <CalendarClock className="mr-1.5 inline h-3.5 w-3.5 text-[var(--rated-text)]" />
+            {fallbackDateNotice}
+          </div>
+        )}
 
-      {settlementError && activeTab === 'profitability' && (
+      {settlementError && (activeTab === 'profitability' || activeTab === 'model') && (
         <div className="border-b border-[var(--neg-border)] bg-[var(--neg-bg)] px-4 py-2 text-center text-xs text-[var(--neg)]">
           {settlementError}
         </div>
@@ -393,12 +442,33 @@ export default function App() {
 
       {/* Main Content */}
       <main className="mx-auto max-w-[1440px] px-3 py-3 sm:px-4 sm:py-3.5">
+        {activeTab === 'today' && (
+          <div key="tab-today">
+            <TabToday
+              dates={dates}
+              selectedDate={selectedDate}
+              onDateChange={setSelectedDate}
+              tierFilter={tierFilter}
+              onTierFilterChange={setTierFilter}
+              meetings={meetings}
+              races={combinedRaces}
+              loading={loadingRaces}
+              error={raceDayError}
+              onRetry={() => void loadRaceDay(selectedDate, false, true)}
+              onJumpToRace={handleJumpToRace}
+              onNavigateTab={(t) => setActiveTab(t)}
+            />
+          </div>
+        )}
         {activeTab === 'upcoming' && (
           <div key="tab-upcoming">
             <TabUpcoming
               dates={dates}
               selectedDate={selectedDate}
               onDateChange={setSelectedDate}
+              tierFilter={tierFilter}
+              onTierFilterChange={setTierFilter}
+              deepLinkTarget={deepLinkTarget}
               meetings={meetings}
               races={combinedRaces}
               loading={loadingRaces}
@@ -424,11 +494,56 @@ export default function App() {
             />
           </div>
         )}
+        {activeTab === 'model' && (
+          <div key="tab-model">
+            <TabModel
+              settlements={settlements}
+              auditMeetings={auditMeetings}
+              auditRaces={auditRaces}
+              loadingSettlements={loadingSettlements}
+              loadingAuditRaces={loadingAuditRaces}
+              onRequestAuditRaces={handleRequestAuditRaces}
+              isDark={isDark}
+              onOpenRace={handleOpenRaceFromModel}
+              onNavigateResults={() => setActiveTab('profitability')}
+            />
+          </div>
+        )}
       </main>
 
-      <footer className="mt-8 border-t border-[var(--hairline)] bg-[var(--surface)] py-4 text-center text-xs text-[var(--ink-muted)]">
+      <footer className="mt-8 border-t border-[var(--hairline)] bg-[var(--surface)] pt-4 pb-20 text-center text-xs text-[var(--ink-muted)] sm:pb-4">
         Formline · Australian Racecards, Rated Prices &amp; Results
       </footer>
+
+      {/* Fixed Thumb-Zone Mobile Bottom Tab Bar (< 640px) — Sportsbet/TAB ergonomics with safe-area padding */}
+      {!isSmUp && (
+        <nav
+          aria-label="Primary mobile"
+          className="fixed inset-x-0 bottom-0 z-40 grid grid-cols-4 border-t border-[#092A37] bg-[#0D3B4C] shadow-[0_-2px_10px_rgba(9,42,55,0.28)]"
+          style={{ paddingBottom: 'env(safe-area-inset-bottom, 0px)' }}
+        >
+          {NAV_ITEMS.map((item) => {
+            const active = activeTab === item.key;
+            const Icon = item.icon;
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => setActiveTab(item.key)}
+                className={`relative flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-semibold tracking-tight transition ${
+                  active ? 'text-white' : 'text-white/65'
+                }`}
+              >
+                {active && (
+                  <span className="absolute inset-x-3 top-0 h-[3px] rounded-b bg-[#E05A2B]" />
+                )}
+                <Icon className={`h-4 w-4 ${active ? 'text-[#F06E3E]' : 'text-white/75'}`} />
+                <span className="whitespace-nowrap">{item.label}</span>
+              </button>
+            );
+          })}
+        </nav>
+      )}
 
       <HowRatingsWorkModal open={showRatingsModal} onClose={() => setShowRatingsModal(false)} />
     </div>

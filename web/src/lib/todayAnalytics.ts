@@ -1,0 +1,573 @@
+import type { MeetingDoc, RaceDoc, ScoredRunner } from './types';
+import { computeRaceNoVigEdges } from './modelMetrics';
+import { getTopFourRunners } from './topFour';
+import { CORE_PROFITABLE_STATES } from './profitability';
+import { flattenParentheses, formatJumpTimeSydney, formatRailPosition, formatTrackCondition } from './plainLabels';
+
+const CORE_STATE_SET = new Set<string>(CORE_PROFITABLE_STATES);
+
+export function isRaceAbandoned(race: RaceDoc): boolean {
+  return /abandoned|cancelled|postponed/i.test(race.status || '');
+}
+
+export function isRaceResulted(race: RaceDoc): boolean {
+  if (isRaceAbandoned(race)) return false;
+  if (race.settled) return true;
+  if (/^(final|interim|official|paying|resulted)$/i.test((race.status || '').trim())) return true;
+  return Boolean(race.results && race.results.length >= 3);
+}
+
+export function isRaceUpcoming(race: RaceDoc): boolean {
+  return !isRaceResulted(race) && !isRaceAbandoned(race);
+}
+
+export function parseJumpMs(iso?: string): number | null {
+  if (!iso) return null;
+  let cleaned = iso.trim();
+  if (cleaned.endsWith(' UTC')) {
+    cleaned = cleaned.slice(0, -4).trim().replace(' ', 'T').replace(' +0000', 'Z');
+  }
+  const ms = Date.parse(cleaned);
+  return Number.isNaN(ms) ? null : ms;
+}
+
+export interface CountdownDisplay {
+  label: string;
+  urgency: 'imminent' | 'soon' | 'normal' | 'closed';
+  diffMs: number;
+}
+
+export function formatCountdown(jumpMs: number | null, nowMs: number): CountdownDisplay {
+  if (jumpMs === null) {
+    return { label: 'TBC', urgency: 'normal', diffMs: Number.POSITIVE_INFINITY };
+  }
+  const diffMs = jumpMs - nowMs;
+  if (diffMs <= 0) {
+    const minsAgo = Math.floor(Math.abs(diffMs) / 60000);
+    return {
+      label: minsAgo <= 2 ? 'Jumping' : `${minsAgo}m ago`,
+      urgency: 'closed',
+      diffMs,
+    };
+  }
+  const totalMins = Math.ceil(diffMs / 60000);
+  if (totalMins <= 5) {
+    return { label: `${totalMins}m`, urgency: 'imminent', diffMs };
+  }
+  if (totalMins <= 20) {
+    return { label: `${totalMins}m`, urgency: 'soon', diffMs };
+  }
+  if (totalMins < 60) {
+    return { label: `${totalMins}m`, urgency: 'normal', diffMs };
+  }
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  return {
+    label: mins > 0 ? `${hrs}h ${mins}m` : `${hrs}h`,
+    urgency: 'normal',
+    diffMs,
+  };
+}
+
+export interface NextToJumpItem {
+  raceId: string;
+  meetingSlug: string;
+  meetingName: string;
+  state: string;
+  tier: string;
+  raceNumber: number;
+  raceName: string;
+  distance: number;
+  trackCondition: string;
+  jumpTimeLabel: string;
+  jumpMs: number | null;
+  countdown: CountdownDisplay;
+  topPick: {
+    runnerNumber: number;
+    name: string;
+    silkUrl?: string;
+    liveWin: number;
+    ratedPrice: number;
+    edgePct: number | null;
+    isModelLean: boolean;
+  } | null;
+}
+
+export function buildNextToJumpList(
+  races: RaceDoc[],
+  nowMs: number,
+  limit: number = 8
+): NextToJumpItem[] {
+  const upcoming = races.filter(isRaceUpcoming);
+  const items: NextToJumpItem[] = upcoming.map((r) => {
+    const jumpMs = parseJumpMs(r.advertised_start);
+    const top1 = getTopFourRunners(r.scored_runners || [])[0] || null;
+    const edges = computeRaceNoVigEdges(r.scored_runners || []);
+    const e1 = top1 ? edges.get(top1.runner_number) : undefined;
+    return {
+      raceId: r.race_id,
+      meetingSlug: r.meeting_slug,
+      meetingName: r.meeting_name,
+      state: r.state || '',
+      tier: r.tier,
+      raceNumber: r.race_number,
+      raceName: r.name,
+      distance: r.distance,
+      trackCondition: formatTrackCondition(r.track_condition),
+      jumpTimeLabel: formatJumpTimeSydney(r.advertised_start) || 'TBC',
+      jumpMs,
+      countdown: formatCountdown(jumpMs, nowMs),
+      topPick: top1
+        ? {
+            runnerNumber: top1.runner_number,
+            name: top1.name,
+            silkUrl: top1.silk_url,
+            liveWin: top1.live_win,
+            ratedPrice: top1.rated_price,
+            edgePct: e1 ? e1.edgePct : null,
+            isModelLean: Boolean(e1?.isModelLean),
+          }
+        : null,
+    };
+  });
+
+  items.sort((a, b) => {
+    const am = a.jumpMs ?? Number.POSITIVE_INFINITY;
+    const bm = b.jumpMs ?? Number.POSITIVE_INFINITY;
+    if (am !== bm) return am - bm;
+    return a.meetingName.localeCompare(b.meetingName) || a.raceNumber - b.raceNumber;
+  });
+
+  return items.slice(0, limit);
+}
+
+export interface BestLeanItem {
+  raceId: string;
+  meetingSlug: string;
+  meetingName: string;
+  state: string;
+  raceNumber: number;
+  jumpTimeLabel: string;
+  runnerNumber: number;
+  runnerName: string;
+  barrier: number;
+  silkUrl?: string;
+  jockey: string;
+  liveWin: number;
+  ratedPrice: number;
+  fairOdds: number;
+  edgePct: number;
+  isTopPick: boolean;
+  isLongshot: boolean;
+}
+
+export interface BestLeansResult {
+  items: BestLeanItem[];
+  totalBeforeLongshotFilter: number;
+  hiddenLongshotCount: number;
+}
+
+/**
+ * Ranks all upcoming runners by real unclipped `vs. fair` no-vig edge (`computeRaceNoVigEdges`).
+ * Immune to pre-3B `$151` rated_price cap overlays; enforces $1.50 market floor and defaults to < $21.
+ */
+export function buildBestLeansList(
+  races: RaceDoc[],
+  options: {
+    includeLongshots: boolean;
+    mainTracksOnly: boolean;
+    limit?: number;
+  }
+): BestLeansResult {
+  const { includeLongshots, mainTracksOnly, limit = 12 } = options;
+  const upcoming = races.filter(
+    (r) => isRaceUpcoming(r) && (!mainTracksOnly || CORE_STATE_SET.has(r.state))
+  );
+
+  const allLeans: BestLeanItem[] = [];
+  for (const race of upcoming) {
+    const edges = computeRaceNoVigEdges(race.scored_runners || []);
+    const top1 = getTopFourRunners(race.scored_runners || [])[0];
+    const jumpLabel = formatJumpTimeSydney(race.advertised_start) || 'TBC';
+
+    for (const runner of race.scored_runners || []) {
+      if (runner.is_scratched) continue;
+      if (typeof runner.live_win !== 'number' || runner.live_win < 1.5) continue;
+
+      const edge = edges.get(runner.runner_number);
+      if (!edge || !edge.isModelLean) continue;
+
+      allLeans.push({
+        raceId: race.race_id,
+        meetingSlug: race.meeting_slug,
+        meetingName: race.meeting_name,
+        state: race.state || '',
+        raceNumber: race.race_number,
+        jumpTimeLabel: jumpLabel,
+        runnerNumber: runner.runner_number,
+        runnerName: runner.name,
+        barrier: runner.barrier,
+        silkUrl: runner.silk_url,
+        jockey: runner.jockey,
+        liveWin: runner.live_win,
+        ratedPrice: runner.rated_price,
+        fairOdds: edge.fairOdds,
+        edgePct: edge.edgePct,
+        isTopPick: Boolean(top1 && top1.runner_number === runner.runner_number),
+        isLongshot: runner.live_win >= 21.0,
+      });
+    }
+  }
+
+  allLeans.sort((a, b) => b.edgePct - a.edgePct || a.liveWin - b.liveWin);
+  const hiddenLongshotCount = allLeans.filter((x) => x.isLongshot).length;
+  const visible = includeLongshots ? allLeans : allLeans.filter((x) => !x.isLongshot);
+
+  return {
+    items: visible.slice(0, limit),
+    totalBeforeLongshotFilter: allLeans.length,
+    hiddenLongshotCount,
+  };
+}
+
+export interface MarketMoverItem {
+  raceId: string;
+  meetingSlug: string;
+  meetingName: string;
+  state: string;
+  raceNumber: number;
+  jumpTimeLabel: string;
+  runnerNumber: number;
+  runnerName: string;
+  silkUrl?: string;
+  openingWin: number;
+  liveWin: number;
+  ratedPrice: number;
+  /** Signed % implied-probability change: positive = firmer, negative = drifter */
+  movePct: number;
+  direction: 'firmer' | 'drifter';
+  /** Context vs Formline rated price */
+  ratedContext: 'toward_rated' | 'past_rated' | 'above_rated' | 'below_rated';
+}
+
+export interface MarketMoversResult {
+  firmers: MarketMoverItem[];
+  drifters: MarketMoverItem[];
+  totalSignificantMovers: number;
+}
+
+export function buildMarketMovers(
+  races: RaceDoc[],
+  options: {
+    minMovePct?: number;
+    mainTracksOnly?: boolean;
+    limit?: number;
+  } = {}
+): MarketMoversResult {
+  const { minMovePct = 10, mainTracksOnly = false, limit = 10 } = options;
+  const upcoming = races.filter(
+    (r) => isRaceUpcoming(r) && (!mainTracksOnly || CORE_STATE_SET.has(r.state))
+  );
+
+  const firmers: MarketMoverItem[] = [];
+  const drifters: MarketMoverItem[] = [];
+
+  for (const race of upcoming) {
+    const jumpLabel = formatJumpTimeSydney(race.advertised_start) || 'TBC';
+    for (const r of race.scored_runners || []) {
+      if (r.is_scratched) continue;
+      if (
+        typeof r.opening_win !== 'number' ||
+        typeof r.live_win !== 'number' ||
+        r.opening_win <= 1.0 ||
+        r.live_win <= 1.0
+      ) {
+        continue;
+      }
+      // Exact implied-prob relative shift: (p_live - p_open) / p_open = (open / live - 1) * 100
+      const movePct = Math.round(((r.opening_win / r.live_win) - 1) * 1000) / 10;
+      if (Math.abs(movePct) < minMovePct) continue;
+
+      const isFirmer = movePct > 0;
+      let ratedContext: MarketMoverItem['ratedContext'];
+      if (isFirmer) {
+        ratedContext = r.live_win >= r.rated_price ? 'toward_rated' : 'past_rated';
+      } else {
+        ratedContext = r.live_win >= r.rated_price ? 'above_rated' : 'below_rated';
+      }
+
+      const item: MarketMoverItem = {
+        raceId: race.race_id,
+        meetingSlug: race.meeting_slug,
+        meetingName: race.meeting_name,
+        state: race.state || '',
+        raceNumber: race.race_number,
+        jumpTimeLabel: jumpLabel,
+        runnerNumber: r.runner_number,
+        runnerName: r.name,
+        silkUrl: r.silk_url,
+        openingWin: r.opening_win,
+        liveWin: r.live_win,
+        ratedPrice: r.rated_price,
+        movePct,
+        direction: isFirmer ? 'firmer' : 'drifter',
+        ratedContext,
+      };
+      if (isFirmer) firmers.push(item);
+      else drifters.push(item);
+    }
+  }
+
+  firmers.sort((a, b) => b.movePct - a.movePct);
+  drifters.sort((a, b) => a.movePct - b.movePct);
+
+  return {
+    firmers: firmers.slice(0, limit),
+    drifters: drifters.slice(0, limit),
+    totalSignificantMovers: firmers.length + drifters.length,
+  };
+}
+
+export interface MeetingIntelMention {
+  raceId: string;
+  raceNumber: number;
+  runnerNumber: number;
+  runnerName: string;
+  sentiment: 'positive' | 'negative' | 'neutral';
+  snippet: string;
+}
+
+export interface MeetingSnapshot {
+  meetingSlug: string;
+  displayName: string;
+  state: string;
+  tier: string;
+  trackCondition: string;
+  railPosition: string;
+  weatherLine: string;
+  windEffect: string | null;
+  biasSummary: string | null;
+  resultedCount: number;
+  upcomingCount: number;
+  abandonedCount: number;
+  totalCount: number;
+  firstUpcomingRaceId: string | null;
+  firstRaceId: string | null;
+  podcastMentions: MeetingIntelMention[];
+}
+
+export function buildMeetingSnapshots(
+  meetings: MeetingDoc[],
+  races: RaceDoc[]
+): MeetingSnapshot[] {
+  const map = new Map<string, MeetingDoc>();
+  for (const m of meetings) {
+    if (m.meeting_slug) map.set(m.meeting_slug, m);
+  }
+  for (const r of races) {
+    if (r.meeting_slug && !map.has(r.meeting_slug)) {
+      map.set(r.meeting_slug, {
+        meeting_slug: r.meeting_slug,
+        date: r.date,
+        name: r.meeting_name,
+        display_name: r.meeting_name,
+        state: r.state,
+        tier: r.tier,
+        track_condition: r.track_condition,
+        track_condition_band: r.track_condition_band,
+        rail_position: r.rail_position,
+        quaddie_races: [],
+        weather: r.weather,
+        meeting_bias: r.meeting_bias,
+        race_count: 0,
+      });
+    }
+  }
+
+  const out: MeetingSnapshot[] = [];
+  for (const m of map.values()) {
+    const mRaces = races
+      .filter((r) => r.meeting_slug === m.meeting_slug)
+      .sort((a, b) => a.race_number - b.race_number);
+
+    const resulted = mRaces.filter(isRaceResulted);
+    const upcoming = mRaces.filter(isRaceUpcoming);
+    const abandoned = mRaces.filter(isRaceAbandoned);
+
+    const w = m.weather || mRaces[0]?.weather;
+    const windKmh = w?.wind_kph ?? w?.wind_speed_kmh;
+    const weatherBits: string[] = [];
+    if (typeof w?.temperature_c === 'number') weatherBits.push(`${Math.round(w.temperature_c)}°C`);
+    if (typeof windKmh === 'number') {
+      weatherBits.push(`${Math.round(windKmh)} km/h ${w?.wind_compass || ''}`.trim());
+    }
+    if (typeof w?.rain_chance_pct === 'number' && w.rain_chance_pct > 0) {
+      weatherBits.push(`Rain ${Math.round(w.rain_chance_pct)}%`);
+    }
+
+    const windEffect =
+      w?.effect && !/no data|unavailable/i.test(w.effect)
+        ? flattenParentheses(w.effect)
+        : null;
+
+    const bias = m.meeting_bias || mRaces[mRaces.length - 1]?.meeting_bias;
+    const biasSummary =
+      bias && bias.sample_size > 0 && bias.summary && !/no earlier/i.test(bias.summary)
+        ? bias.summary
+        : null;
+
+    // Surface real #23 Podcast / YouTube preview mentions from stored runner audits (never fabricated)
+    const podcastMentions: MeetingIntelMention[] = [];
+    for (const r of mRaces) {
+      for (const sr of r.scored_runners || []) {
+        if (sr.is_scratched) continue;
+        const audit = sr.locked_audit_23pt?.length ? sr.locked_audit_23pt : sr.audit_23pt || [];
+        const yt = audit.find((f) => f.key === 'youtube_transcripts');
+        if (yt && (yt.populated ?? yt.has_data) && yt.reason && Math.abs(yt.score - 5.0) >= 0.3) {
+          const clean = yt.reason
+            .replace(/^\[[^\]]+\]\s*/g, '')
+            .replace(/\s+/g, ' ')
+            .trim();
+          if (clean.length >= 12) {
+            podcastMentions.push({
+              raceId: r.race_id,
+              raceNumber: r.race_number,
+              runnerNumber: sr.runner_number,
+              runnerName: sr.name,
+              sentiment: yt.score >= 5.6 ? 'positive' : yt.score <= 4.4 ? 'negative' : 'neutral',
+              snippet: clean.length > 110 ? `${clean.slice(0, 107).trim()}…` : clean,
+            });
+          }
+        }
+      }
+    }
+
+    out.push({
+      meetingSlug: m.meeting_slug,
+      displayName: m.display_name || m.name,
+      state: m.state || '',
+      tier: m.tier,
+      trackCondition: formatTrackCondition(m.track_condition || mRaces[0]?.track_condition),
+      railPosition: formatRailPosition(m.rail_position || mRaces[0]?.rail_position),
+      weatherLine: weatherBits.join(' · ') || 'Weather TBC',
+      windEffect,
+      biasSummary,
+      resultedCount: resulted.length,
+      upcomingCount: upcoming.length,
+      abandonedCount: abandoned.length,
+      totalCount: mRaces.length || m.race_count || 0,
+      firstUpcomingRaceId: upcoming[0]?.race_id ?? null,
+      firstRaceId: mRaces[0]?.race_id ?? null,
+      podcastMentions: podcastMentions.slice(0, 3),
+    });
+  }
+
+  return out.sort((a, b) => a.displayName.localeCompare(b.displayName));
+}
+
+export interface DayRecapSummary {
+  resultedCount: number;
+  abandonedCount: number;
+  topPickWins: number;
+  topPickPlaces: number;
+  topPickTotal: number;
+  biggestFirmingWinner: {
+    raceId: string;
+    meetingSlug: string;
+    meetingName: string;
+    raceNumber: number;
+    runnerNumber: number;
+    runnerName: string;
+    openingWin: number;
+    liveWin: number;
+    movePct: number;
+    sp?: number;
+  } | null;
+  topFairHits: {
+    raceId: string;
+    meetingSlug: string;
+    meetingName: string;
+    raceNumber: number;
+    runnerNumber: number;
+    runnerName: string;
+    edgePct: number;
+    liveWin: number;
+    sp?: number;
+  }[];
+}
+
+export function buildDayRecap(races: RaceDoc[]): DayRecapSummary {
+  const resulted = races.filter(isRaceResulted);
+  const abandoned = races.filter(isRaceAbandoned);
+
+  let topPickWins = 0;
+  let topPickPlaces = 0;
+  let topPickTotal = 0;
+  let biggestFirmingWinner: DayRecapSummary['biggestFirmingWinner'] = null;
+  const fairHits: DayRecapSummary['topFairHits'] = [];
+
+  for (const r of resulted) {
+    const winners = (r.results || []).filter((res) => res.position === 1);
+    const winnerNums = new Set(winners.map((w) => w.runner_number));
+    const top3Nums = new Set((r.results || []).filter((res) => res.position <= 3).map((x) => x.runner_number));
+
+    const top1: ScoredRunner | undefined = getTopFourRunners(r.scored_runners || [])[0];
+    if (top1) {
+      topPickTotal += 1;
+      if (winnerNums.has(top1.runner_number)) topPickWins += 1;
+      if (top3Nums.has(top1.runner_number)) topPickPlaces += 1;
+    }
+
+    const edges = computeRaceNoVigEdges(r.scored_runners || []);
+
+    for (const sr of r.scored_runners || []) {
+      if (!winnerNums.has(sr.runner_number)) continue;
+      const sp = r.final_sp_by_runner?.[String(sr.runner_number)];
+
+      if (sr.opening_win > 1.0 && sr.live_win > 1.0) {
+        const movePct = Math.round(((sr.opening_win / sr.live_win) - 1) * 1000) / 10;
+        if (movePct >= 10 && (!biggestFirmingWinner || movePct > biggestFirmingWinner.movePct)) {
+          biggestFirmingWinner = {
+            raceId: r.race_id,
+            meetingSlug: r.meeting_slug,
+            meetingName: r.meeting_name,
+            raceNumber: r.race_number,
+            runnerNumber: sr.runner_number,
+            runnerName: sr.name,
+            openingWin: sr.opening_win,
+            liveWin: sr.live_win,
+            movePct,
+            sp,
+          };
+        }
+      }
+
+      const edge = edges.get(sr.runner_number);
+      if (edge?.isModelLean && sr.live_win >= 1.5 && sr.live_win < 21.0) {
+        fairHits.push({
+          raceId: r.race_id,
+          meetingSlug: r.meeting_slug,
+          meetingName: r.meeting_name,
+          raceNumber: r.race_number,
+          runnerNumber: sr.runner_number,
+          runnerName: sr.name,
+          edgePct: edge.edgePct,
+          liveWin: sr.live_win,
+          sp,
+        });
+      }
+    }
+  }
+
+  fairHits.sort((a, b) => b.edgePct - a.edgePct);
+
+  return {
+    resultedCount: resulted.length,
+    abandonedCount: abandoned.length,
+    topPickWins,
+    topPickPlaces,
+    topPickTotal,
+    biggestFirmingWinner,
+    topFairHits: fairHits.slice(0, 4),
+  };
+}

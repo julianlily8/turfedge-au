@@ -1,0 +1,189 @@
+import { describe, it, expect } from 'vitest';
+import {
+  computeCalibrationReport,
+  computeDataHygiene,
+  computeFactorHealth,
+  computeShadowHeadToHead,
+} from './modelDiagnostics';
+import type { RaceDoc, SettlementDoc, SettledWinBet } from './types';
+
+function makeWin(overrides: Partial<SettledWinBet> = {}): SettledWinBet {
+  return {
+    category: 'win_all',
+    runner_number: 1,
+    runner_name: 'Alpha',
+    stake: 10,
+    won: false,
+    void: false,
+    scratched: false,
+    finish_position: 2,
+    settled_odds: 3.0,
+    tote_sp: 3.0,
+    live_price: 3.2,
+    rated_price: 3.0,
+    return: 0,
+    profit: -10,
+    is_value_overlay: false,
+    fluc_direction: 'Steady',
+    fluc_pct: 0,
+    ...overrides,
+  };
+}
+
+function makeSettlement(overrides: Partial<SettlementDoc> = {}): SettlementDoc {
+  return {
+    settlement_id: 's-1',
+    kind: 'race',
+    model_version: 'v1.2',
+    race_id: 'r-1',
+    date: '2026-12-26',
+    meeting_slug: 'sandown',
+    meeting_name: 'Sandown',
+    tier: 'Metro',
+    race_number: 1,
+    race_name: 'Test Race',
+    track_condition: 'Good 4',
+    track_condition_band: 'Good',
+    distance: 1200,
+    distance_band: 'Sprint',
+    fluc_direction: 'Steady',
+    win_all: makeWin(),
+    ...overrides,
+  };
+}
+
+describe('modelDiagnostics', () => {
+  it('computes calibration bins, ECE, Log-Loss, Brier, and low-sample markers accurately', () => {
+    // 10 races at rated_price 2.5 (p = 40% -> 40%+ bin), 4 winners -> actual 40% == predicted 40% -> ECE = 0%!
+    const docs: SettlementDoc[] = Array.from({ length: 10 }, (_, i) =>
+      makeSettlement({
+        settlement_id: `cal-${i}`,
+        race_number: i + 1,
+        win_all: makeWin({
+          rated_price: 2.5,
+          won: i < 4,
+          return: i < 4 ? 25 : 0,
+          profit: i < 4 ? 15 : -10,
+        }),
+      })
+    );
+
+    const cal = computeCalibrationReport(docs, { mode: 'top_picks' });
+    expect(cal.sampleCount).toBe(10);
+    expect(cal.totalWins).toBe(4);
+    expect(cal.ecePct).toBeCloseTo(0, 1);
+    expect(cal.logLoss).not.toBeNull();
+    expect(cal.brier).not.toBeNull();
+
+    const bin40 = cal.bins.find((b) => b.key === '40+')!;
+    expect(bin40.count).toBe(10);
+    expect(bin40.isLowSample).toBe(false);
+    expect(bin40.actualWinPct).toBe(40);
+
+    const bin0 = cal.bins.find((b) => b.key === '0-10')!;
+    expect(bin0.count).toBe(0);
+    expect(bin0.isLowSample).toBe(true);
+  });
+
+  it('splits v1.2 vs shadow_v1_0 cleanly into All Paired, Shared Picks (apples-to-apples LL delta), and Flipped Picks', () => {
+    const docs: SettlementDoc[] = [
+      // Shared pick (#1 won): v1.2 rated $2.20 vs Legacy $3.50 -> v1.2 LL much lower (negative delta)
+      makeSettlement({
+        settlement_id: 'sh-1',
+        race_number: 1,
+        win_all: makeWin({ runner_number: 1, won: true, rated_price: 2.2, return: 25, profit: 15, betfair_bsp: 2.6 }),
+        shadow_v1_0: {
+          model_version: 'v1.0',
+          win_all: makeWin({ runner_number: 1, won: true, rated_price: 3.5, return: 25, profit: 15 }),
+        },
+      }),
+      // Flipped pick: v1.2 picked #6 Winner @ $6.00 (+$50), Legacy picked #9 Loser @ $5.00 (-$10)
+      makeSettlement({
+        settlement_id: 'sh-2',
+        race_number: 2,
+        win_all: makeWin({ runner_number: 6, runner_name: 'Winner Six', won: true, rated_price: 6.0, settled_odds: 6.0, return: 60, profit: 50 }),
+        shadow_v1_0: {
+          model_version: 'v1.0',
+          win_all: makeWin({ runner_number: 9, runner_name: 'Loser Nine', won: false, rated_price: 5.0, settled_odds: 5.0, return: 0, profit: -10 }),
+        },
+      }),
+    ];
+
+    const h2h = computeShadowHeadToHead(docs);
+    expect(h2h.pairedCount).toBe(2);
+    expect(h2h.allPaired.v12.wins).toBe(2);
+    expect(h2h.allPaired.v12.netProfit).toBe(65);
+    expect(h2h.allPaired.legacy.wins).toBe(1);
+    expect(h2h.allPaired.legacy.netProfit).toBe(5);
+
+    // Agreed bucket strictly has 1 shared-pick race with negative (better) LL delta
+    expect(h2h.agreed.count).toBe(1);
+    expect(h2h.agreed.llDelta).not.toBeNull();
+    expect(h2h.agreed.llDelta!).toBeLessThan(0);
+
+    // Flipped bucket isolates the 1 disagreement where v1.2 won +$50 vs Legacy -$10
+    expect(h2h.flipped.count).toBe(1);
+    expect(h2h.flipped.v12.wins).toBe(1);
+    expect(h2h.flipped.legacy.wins).toBe(0);
+    expect(h2h.flipped.races[0].winnerSide).toBe('v1.2');
+    expect(h2h.dualCurve).toHaveLength(2);
+
+    // Populated real Betfair BSP computes honestly
+    expect(h2h.bspComparison.sampleCount).toBe(1);
+    expect(h2h.bspComparison.netProfit).toBe(16); // $10 * 2.6 - $10
+  });
+
+  it('flags constant factors (Evidently-style) and computes Data Hygiene percentages honestly', () => {
+    const docs: SettlementDoc[] = Array.from({ length: 6 }, (_, i) =>
+      makeSettlement({
+        settlement_id: `fh-${i}`,
+        race_number: i + 1,
+        win_all: makeWin({
+          won: i % 2 === 0,
+          tote_sp: i < 4 ? 3.2 : undefined,
+          betfair_bsp: undefined,
+        }),
+        shadow_v1_0: { model_version: 'v1.0', win_all: makeWin() },
+        top_runner_factor_scores: {
+          adjusted_sectionals: i % 2 === 0 ? 7.8 : 4.8,
+          gear_changes: 5.0,
+          youtube_transcripts: i < 2 ? 7.0 : 5.0,
+        },
+        top_runner_factor_populated: {
+          adjusted_sectionals: true,
+          gear_changes: true,
+          youtube_transcripts: i < 2,
+        },
+      })
+    );
+
+    const fh = computeFactorHealth(docs);
+    expect(fh.source).toBe('top_picks');
+    const gear = fh.factors.find((f) => f.key === 'gear_changes')!;
+    expect(gear.isConstant).toBe(true);
+    const sec = fh.factors.find((f) => f.key === 'adjusted_sectionals')!;
+    expect(sec.isConstant).toBe(false);
+    expect(sec.winRateDeltaPp).toBe(100); // 100% high vs 0% low
+
+    const hygiene = computeDataHygiene(docs);
+    expect(hygiene.metrics.find((m) => m.key === 'tote_sp')?.pct).toBeCloseTo(66.7, 1);
+    expect(hygiene.metrics.find((m) => m.key === 'betfair_bsp')?.pct).toBe(0);
+    expect(hygiene.metrics.find((m) => m.key === 'betfair_bsp')?.note).toContain('0 / 6');
+    expect(hygiene.metrics.find((m) => m.key === 'recent_history')?.status).toBe('deferred');
+    expect(hygiene.versionCounts.v12).toBe(6);
+
+    // When auditRaces are loaded, recent_history & #10 checks switch from deferred to live %
+    const sampleAudit: RaceDoc[] = [
+      {
+        race_id: 'r-1',
+        scored_runners: [
+          { runner_number: 1, is_scratched: false, days_since_last_run: 14, recent_history: [] },
+          { runner_number: 2, is_scratched: false, days_since_last_run: 0, recent_history: [] },
+        ],
+      } as unknown as RaceDoc,
+    ];
+    const hygieneFull = computeDataHygiene(docs, sampleAudit);
+    expect(hygieneFull.metrics.find((m) => m.key === 'recent_history')?.pct).toBe(0);
+    expect(hygieneFull.metrics.find((m) => m.key === 'days_since_run')?.status).toBe('warn');
+  });
+});

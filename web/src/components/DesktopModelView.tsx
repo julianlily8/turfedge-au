@@ -1,0 +1,721 @@
+import { useMemo, useState } from 'react';
+import {
+  Activity,
+  AlertTriangle,
+  ArrowUpDown,
+  ChevronDown,
+  ChevronUp,
+  Database,
+  GitCompare,
+  Layers,
+} from 'lucide-react';
+import type {
+  CalibrationReport,
+  DataHygieneReport,
+  FactorHealthReport,
+  ShadowHeadToHeadReport,
+} from '../lib/modelDiagnostics';
+import { CalibrationChart } from './CalibrationChart';
+import { ResultsEquityChart } from './ResultsEquityChart';
+
+export interface ModelViewProps {
+  coreOnly: boolean;
+  onToggleCoreOnly: (enable: boolean) => void;
+  calibrationMode: 'top_picks' | 'all_runners';
+  onCalibrationModeChange: (m: 'top_picks' | 'all_runners') => void;
+  calibration: CalibrationReport;
+  shadow: ShadowHeadToHeadReport;
+  factorHealth: FactorHealthReport;
+  hygiene: DataHygieneReport;
+  loadingSettlements: boolean;
+  loadingAuditRaces: boolean;
+  auditRacesLoaded: boolean;
+  onRequestAuditRaces?: () => void;
+  isDark: boolean;
+  onOpenRace?: (date: string, meetingSlug: string, raceId?: string) => void;
+  onNavigateResults?: () => void;
+}
+
+type FactorSortKey = 'coverage' | 'mean' | 'delta' | 'constant';
+
+function fmtSigned(val: number): string {
+  const abs = Math.abs(val).toFixed(2);
+  if (val > 0) return `+$${abs}`;
+  if (val < 0) return `-$${abs}`;
+  return '$0.00';
+}
+
+function fmtSignedPot(val: number): string {
+  return `${val > 0 ? '+' : ''}${val.toFixed(1)}%`;
+}
+
+export function DesktopModelView({
+  coreOnly,
+  onToggleCoreOnly,
+  calibrationMode,
+  onCalibrationModeChange,
+  calibration,
+  shadow,
+  factorHealth,
+  hygiene,
+  loadingSettlements,
+  loadingAuditRaces,
+  auditRacesLoaded,
+  onRequestAuditRaces,
+  isDark,
+  onOpenRace,
+  onNavigateResults,
+}: ModelViewProps) {
+  const [showFlippedList, setShowFlippedList] = useState<boolean>(false);
+  const [factorSort, setFactorSort] = useState<FactorSortKey>('coverage');
+  const [factorAsc, setFactorAsc] = useState<boolean>(false);
+
+  const toggleFactorSort = (k: FactorSortKey) => {
+    if (factorSort === k) setFactorAsc((a) => !a);
+    else {
+      setFactorSort(k);
+      setFactorAsc(false);
+    }
+  };
+
+  const sortedFactors = useMemo(() => {
+    const list = [...factorHealth.factors];
+    list.sort((a, b) => {
+      let cmp = 0;
+      if (factorSort === 'constant') {
+        cmp = Number(a.isConstant) - Number(b.isConstant) || a.coveragePct - b.coveragePct;
+      } else if (factorSort === 'mean') {
+        cmp = (a.meanScore ?? 0) - (b.meanScore ?? 0);
+      } else if (factorSort === 'delta') {
+        cmp = (a.winRateDeltaPp ?? -999) - (b.winRateDeltaPp ?? -999);
+      } else {
+        cmp = a.coveragePct - b.coveragePct;
+      }
+      return factorAsc ? cmp : -cmp;
+    });
+    return list;
+  }, [factorHealth.factors, factorSort, factorAsc]);
+
+  if (loadingSettlements && hygiene.totalSettledRaces === 0) {
+    return (
+      <div className="space-y-3.5">
+        <div className="h-12 animate-pulse rounded-lg border border-[var(--hairline)] bg-[var(--surface)]" />
+        <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+          <div className="h-80 animate-pulse rounded-lg border border-[var(--hairline)] bg-[var(--surface)]" />
+          <div className="h-80 animate-pulse rounded-lg border border-[var(--hairline)] bg-[var(--surface)]" />
+        </div>
+      </div>
+    );
+  }
+
+  const isEarlySample = shadow.pairedCount < 200;
+
+  return (
+    <div className="space-y-3.5" data-testid="desktop-model-view">
+      {/* Top Control Bar */}
+      <div className="card-lift flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3.5 py-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div
+            className="inline-flex rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5"
+            role="group"
+            aria-label="Model track scope"
+          >
+            <button
+              type="button"
+              onClick={() => onToggleCoreOnly(true)}
+              className={`min-h-[40px] rounded px-3 text-xs font-semibold transition xl:min-h-[32px] ${
+                coreOnly ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              Main Tracks
+            </button>
+            <button
+              type="button"
+              onClick={() => onToggleCoreOnly(false)}
+              className={`min-h-[40px] rounded px-3 text-xs font-semibold transition xl:min-h-[32px] ${
+                !coreOnly ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              All Tracks
+            </button>
+          </div>
+
+          {isEarlySample && (
+            <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-muted)]">
+              Early Sample ({shadow.pairedCount} v1.2 paired races · target ≥200 for significance)
+            </span>
+          )}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {!auditRacesLoaded && onRequestAuditRaces && (
+            <button
+              type="button"
+              disabled={loadingAuditRaces}
+              onClick={onRequestAuditRaces}
+              data-testid="load-full-audit-btn"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-[#0D3B4C] bg-[var(--rated-bg)] px-3 text-xs font-semibold text-[var(--rated-text)] transition hover:bg-[#0D3B4C] hover:text-white disabled:opacity-60 xl:min-h-[32px]"
+            >
+              <Database className="h-3.5 w-3.5" />
+              {loadingAuditRaces ? 'Loading Full-Field Audit…' : 'Load Full-Field Factor Audit'}
+            </button>
+          )}
+          {onNavigateResults && (
+            <button
+              type="button"
+              onClick={onNavigateResults}
+              className="min-h-[40px] rounded-md px-2 text-xs font-semibold text-[var(--ink-muted)] hover:text-[var(--ink)] hover:underline xl:min-h-[32px]"
+            >
+              Open Results →
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* HERO ROW: Calibration Reliability Diagram | v1.2 vs Legacy Head-to-Head */}
+      <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
+        {/* 1. Calibration Reliability Diagram */}
+        <section className="card-lift min-w-0 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-1.5">
+                <Activity className="h-4 w-4 text-[var(--rated-text)]" />
+                <h2 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
+                  Calibration &amp; Reliability
+                </h2>
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                Predicted win % vs. actual win % against dashed y = x line · hollow dots = n &lt; 10
+              </p>
+            </div>
+
+            <div
+              className="inline-flex rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5"
+              role="group"
+              aria-label="Calibration cohort"
+            >
+              <button
+                type="button"
+                onClick={() => onCalibrationModeChange('top_picks')}
+                className={`min-h-[36px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[30px] ${
+                  calibrationMode === 'top_picks'
+                    ? 'bg-[#0D3B4C] text-white'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                Top Picks
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (!auditRacesLoaded && onRequestAuditRaces) onRequestAuditRaces();
+                  onCalibrationModeChange('all_runners');
+                }}
+                className={`min-h-[36px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[30px] ${
+                  calibrationMode === 'all_runners'
+                    ? 'bg-[#0D3B4C] text-white'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                All Runners
+              </button>
+            </div>
+          </div>
+
+          {/* ECE / Log-Loss / Brier KPI Strip */}
+          <div className="mt-3 grid grid-cols-3 gap-2 tabular-nums">
+            <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase text-[var(--ink-muted)]">ECE</div>
+              <div className="mt-0.5 text-base font-bold text-[var(--ink)]">
+                {calibration.ecePct !== null ? `${calibration.ecePct.toFixed(1)}%` : '—'}
+              </div>
+            </div>
+            <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase text-[var(--ink-muted)]">Log-Loss</div>
+              <div className="mt-0.5 text-base font-bold text-[var(--ink)]">
+                {calibration.logLoss !== null ? calibration.logLoss.toFixed(3) : '—'}
+              </div>
+            </div>
+            <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-3 py-2">
+              <div className="text-[10px] font-semibold uppercase text-[var(--ink-muted)]">Brier</div>
+              <div className="mt-0.5 text-base font-bold text-[var(--ink)]">
+                {calibration.brier !== null ? calibration.brier.toFixed(3) : '—'}
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3">
+            {calibrationMode === 'all_runners' && loadingAuditRaces && calibration.sampleCount === 0 ? (
+              <div className="flex h-[220px] items-center justify-center rounded-md border border-dashed border-[var(--hairline)] text-xs text-[var(--ink-muted)]">
+                Loading full-field runner probabilities…
+              </div>
+            ) : (
+              <CalibrationChart bins={calibration.bins} isDark={isDark} height={220} />
+            )}
+          </div>
+
+          {/* Per-Bin Sample Counts Strip */}
+          <div className="mt-2.5 grid grid-cols-5 gap-1.5 border-t border-[var(--hairline)] pt-2.5 text-center text-[10px] tabular-nums">
+            {calibration.bins.map((b) => (
+              <div
+                key={b.key}
+                className={`rounded border px-1.5 py-1 ${
+                  b.count === 0 || b.isLowSample
+                    ? 'border-[var(--hairline)] bg-[var(--surface-band)]/50 text-[var(--ink-muted)]'
+                    : 'border-[var(--rated-border)] bg-[var(--rated-bg)]/60 text-[var(--ink)]'
+                }`}
+              >
+                <div className="font-semibold">{b.label}</div>
+                <div>
+                  n={b.count}
+                  {b.count > 0 ? ` (${b.wins}W)` : ''}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* 2. v1.2 vs shadow_v1_0 Head-to-Head */}
+        <section className="card-lift min-w-0 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4">
+          <div className="flex items-start justify-between gap-2">
+            <div>
+              <div className="flex items-center gap-1.5">
+                <GitCompare className="h-4 w-4 text-[var(--brand-coral)]" />
+                <h2 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
+                  v1.2 vs. Legacy Shadow A/B
+                </h2>
+              </div>
+              <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                Solid curve = v1.2 live · Dashed curve = frozen Legacy baseline ({shadow.pairedCount} paired)
+              </p>
+            </div>
+          </div>
+
+          {/* 3-Bucket Split: All Paired | Agreed (Shared Picks) | Flipped Picks */}
+          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-3 tabular-nums">
+            <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-[var(--ink-muted)]">
+                All Paired ({shadow.pairedCount})
+              </div>
+              <div className="mt-1 text-xs">
+                <span className="font-semibold text-[var(--ink)]">v1.2: </span>
+                <span
+                  className={`font-bold ${
+                    shadow.allPaired.v12.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                  }`}
+                >
+                  {fmtSigned(shadow.allPaired.v12.netProfit)}
+                </span>{' '}
+                <span className="text-[11px] text-[var(--ink-muted)]">
+                  ({shadow.allPaired.v12.wins}W)
+                </span>
+              </div>
+              <div className="mt-0.5 text-xs">
+                <span className="font-semibold text-[var(--ink-muted)]">Leg: </span>
+                <span className="font-semibold text-[var(--ink-muted)]">
+                  {fmtSigned(shadow.allPaired.legacy.netProfit)} ({shadow.allPaired.legacy.wins}W)
+                </span>
+              </div>
+            </div>
+
+            <div className="rounded-md border border-[var(--rated-border)] bg-[var(--rated-bg)]/55 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-[var(--rated-text)]">
+                Shared Picks ({shadow.agreed.count})
+              </div>
+              <div className="mt-1 text-xs font-bold">
+                <span className="text-[var(--ink-muted)]">LL Δ </span>
+                <span
+                  data-testid="model-shared-ll-delta"
+                  className={
+                    shadow.agreed.llDelta === null
+                      ? 'text-[var(--ink-muted)]'
+                      : shadow.agreed.llDelta <= 0
+                      ? 'text-[var(--pos)]'
+                      : 'text-[var(--neg)]'
+                  }
+                >
+                  {shadow.agreed.llDelta !== null
+                    ? `${shadow.agreed.llDelta > 0 ? '+' : ''}${shadow.agreed.llDelta.toFixed(3)}`
+                    : '—'}
+                </span>
+              </div>
+              <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                {shadow.agreed.v12Ll !== null && shadow.agreed.legacyLl !== null
+                  ? `${shadow.agreed.v12Ll.toFixed(3)} vs ${shadow.agreed.legacyLl.toFixed(3)}`
+                  : 'Same-horse proper LL'}
+              </div>
+            </div>
+
+            <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 p-2.5">
+              <div className="text-[10px] font-bold uppercase text-[var(--ink-muted)]">
+                Flipped Picks ({shadow.flipped.count})
+              </div>
+              <div className="mt-1 text-xs">
+                <span className="font-semibold text-[var(--ink)]">v1.2: </span>
+                <span
+                  className={`font-bold ${
+                    shadow.flipped.v12.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                  }`}
+                >
+                  {shadow.flipped.v12.wins}W ({fmtSigned(shadow.flipped.v12.netProfit)})
+                </span>
+              </div>
+              <div className="mt-0.5 text-xs text-[var(--ink-muted)]">
+                Leg: {shadow.flipped.legacy.wins}W ({fmtSigned(shadow.flipped.legacy.netProfit)})
+              </div>
+            </div>
+          </div>
+
+          <div className="mt-3">
+            <ResultsEquityChart
+              points={shadow.dualCurve}
+              netProfit={shadow.allPaired.v12.netProfit}
+              showLegacy={true}
+              hasLegacySeries={shadow.dualCurve.length > 0}
+              isDark={isDark}
+              height={212}
+            />
+          </div>
+
+          {/* Optional Real Betfair BSP Benchmark + Expandable Flipped Races Toggle */}
+          <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--hairline)] pt-2.5 text-xs">
+            {shadow.bspComparison.sampleCount > 0 &&
+            shadow.bspComparison.netProfit !== null &&
+            shadow.bspComparison.potPct !== null ? (
+              <span className="tabular-nums text-[var(--ink-muted)]">
+                Real Betfair BSP ({shadow.bspComparison.sampleCount}):{' '}
+                <strong
+                  className={
+                    shadow.bspComparison.potPct >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                  }
+                >
+                  {fmtSigned(shadow.bspComparison.netProfit)} ({fmtSignedPot(shadow.bspComparison.potPct)})
+                </strong>
+              </span>
+            ) : (
+              <span className="text-[11px] text-[var(--ink-muted)]">
+                Betfair BSP benchmark activates automatically once BSP data is populated
+              </span>
+            )}
+
+            {shadow.flipped.races.length > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowFlippedList((v) => !v)}
+                data-testid="toggle-flipped-races"
+                className="inline-flex min-h-[34px] items-center gap-1 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-2.5 text-xs font-semibold text-[var(--ink)] hover:border-[#0D3B4C]"
+              >
+                {showFlippedList ? 'Hide' : 'Inspect'} {shadow.flipped.races.length} Flipped Races
+                {showFlippedList ? (
+                  <ChevronUp className="h-3.5 w-3.5" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5" />
+                )}
+              </button>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* Expandable Flipped Races Table */}
+      {showFlippedList && shadow.flipped.races.length > 0 && (
+        <section
+          data-testid="flipped-races-panel"
+          className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4"
+        >
+          <h3 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
+            Flipped Races — Where v1.2 Disagreed With Legacy ({shadow.flipped.races.length})
+          </h3>
+          <div className="mt-2.5 overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[var(--hairline)] bg-[var(--surface-band)]/75 text-[11px] uppercase text-[var(--ink-muted)]">
+                  <th className="px-3 py-2">Race</th>
+                  <th className="px-3 py-2">v1.2 Selection</th>
+                  <th className="px-3 py-2">Legacy Selection</th>
+                  <th className="px-3 py-2 text-right">v1.2 P/L</th>
+                  <th className="px-3 py-2 text-right">Legacy P/L</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--hairline)] tabular-nums">
+                {shadow.flipped.races.map((r) => (
+                  <tr key={r.settlementId} className="hover:bg-[var(--surface-band)]/50">
+                    <td className="px-3 py-2">
+                      {onOpenRace ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenRace(r.date, r.meetingSlug, r.raceId)}
+                          className="font-semibold text-[var(--ink)] hover:underline"
+                        >
+                          {r.meetingName} R{r.raceNumber}
+                        </button>
+                      ) : (
+                        <span className="font-semibold text-[var(--ink)]">
+                          {r.meetingName} R{r.raceNumber}
+                        </span>
+                      )}
+                      <div className="text-[10px] text-[var(--ink-muted)]">{r.date}</div>
+                    </td>
+                    <td className="px-3 py-2">
+                      <span className={r.v12Won ? 'font-bold text-[var(--pos)]' : 'text-[var(--ink)]'}>
+                        {r.v12Runner}
+                      </span>{' '}
+                      <span className="text-[var(--ink-muted)]">@ ${r.v12Odds.toFixed(2)}</span>
+                      {r.v12Won && (
+                        <span className="ml-1.5 rounded bg-[var(--pos-bg)] px-1 py-0.5 text-[10px] font-bold text-[var(--pos)]">
+                          WON
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2">
+                      <span className={r.legacyWon ? 'font-bold text-[var(--pos)]' : 'text-[var(--ink-muted)]'}>
+                        {r.legacyRunner}
+                      </span>{' '}
+                      <span className="text-[var(--ink-muted)]">@ ${r.legacyOdds.toFixed(2)}</span>
+                      {r.legacyWon && (
+                        <span className="ml-1.5 rounded bg-[var(--pos-bg)] px-1 py-0.5 text-[10px] font-bold text-[var(--pos)]">
+                          WON
+                        </span>
+                      )}
+                    </td>
+                    <td
+                      className={`px-3 py-2 text-right font-bold ${
+                        r.v12Profit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                      }`}
+                    >
+                      {fmtSigned(r.v12Profit)}
+                    </td>
+                    <td
+                      className={`px-3 py-2 text-right font-semibold ${
+                        r.legacyProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                      }`}
+                    >
+                      {fmtSigned(r.legacyProfit)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </section>
+      )}
+
+      {/* 3. DATA HYGIENE & PIPELINE COVERAGE */}
+      <section
+        data-testid="data-hygiene-section"
+        className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
+              Data Hygiene &amp; Pipeline Coverage
+            </h2>
+            <p className="text-[11px] text-[var(--ink-muted)]">
+              Honest real-data telemetry across {hygiene.totalSettledRaces} settled races in scope
+            </p>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
+            <span className="rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2 py-0.5 font-semibold text-[var(--rated-text)]">
+              v1.2: {hygiene.versionCounts.v12}
+            </span>
+            {hygiene.versionCounts.v11 > 0 && (
+              <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[var(--ink-muted)]">
+                v1.1: {hygiene.versionCounts.v11}
+              </span>
+            )}
+            {hygiene.versionCounts.v10 > 0 && (
+              <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[var(--ink-muted)]">
+                v1.0: {hygiene.versionCounts.v10}
+              </span>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
+          {hygiene.metrics.map((m) => {
+            const barColor =
+              m.status === 'good'
+                ? 'bg-[#15803D]'
+                : m.status === 'warn'
+                ? 'bg-[#D97706]'
+                : 'bg-[#64748B]';
+            const badgeClass =
+              m.status === 'good'
+                ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                : m.status === 'warn'
+                ? 'border-[#D97706]/40 bg-[#FEF3C7]/60 text-[#B45309] dark:bg-[#78350F]/30 dark:text-[#FBBF24]'
+                : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]';
+
+            return (
+              <div
+                key={m.key}
+                className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/55 p-3"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-[var(--ink)]">{m.label}</span>
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${badgeClass}`}
+                  >
+                    {m.pct !== null ? `${m.pct.toFixed(0)}%` : m.status === 'deferred' ? 'Lazy' : '—'}
+                  </span>
+                </div>
+
+                <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--hairline)]">
+                  <div
+                    style={{ width: `${Math.min(100, Math.max(0, m.pct ?? 0))}%` }}
+                    className={`h-full rounded-full transition-all ${barColor}`}
+                  />
+                </div>
+
+                <div className="mt-1.5 text-[11px] text-[var(--ink-muted)]">{m.note}</div>
+              </div>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 4. 25-FACTOR HEALTH CHECK (Evidently-style coverage, variance, directional split) */}
+      <section
+        data-testid="factor-health-section"
+        className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <div className="flex items-center gap-1.5">
+              <Layers className="h-4 w-4 text-[var(--ink-muted)]" />
+              <h2 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
+                Factor Health Check
+              </h2>
+              <span className="rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
+                {factorHealth.source === 'full_field'
+                  ? `Full Field · ${factorHealth.evaluatedEntities} runners`
+                  : `Top Picks · ${factorHealth.evaluatedEntities} races`}
+              </span>
+            </div>
+            <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+              Coverage %, score variance (flags stuck/constant factors), and descriptive high vs. low score win-rate split
+            </p>
+          </div>
+
+          {!auditRacesLoaded && onRequestAuditRaces && (
+            <button
+              type="button"
+              disabled={loadingAuditRaces}
+              onClick={onRequestAuditRaces}
+              className="min-h-[36px] rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-3 text-xs font-semibold text-[var(--ink)] hover:border-[#0D3B4C]"
+            >
+              {loadingAuditRaces ? 'Loading…' : 'Upgrade to Full-Field Runners'}
+            </button>
+          )}
+        </div>
+
+        {sortedFactors.length === 0 ? (
+          <div className="mt-3 rounded-md border border-dashed border-[var(--hairline)] py-8 text-center text-xs text-[var(--ink-muted)]">
+            <p>No factor audit telemetry loaded for this scope yet.</p>
+            {!auditRacesLoaded && onRequestAuditRaces && (
+              <button
+                type="button"
+                onClick={onRequestAuditRaces}
+                className="mt-2.5 min-h-[38px] rounded-md bg-[#0D3B4C] px-3.5 text-xs font-semibold text-white"
+              >
+                Load Full-Field Factor Audit
+              </button>
+            )}
+          </div>
+        ) : (
+          <div className="mt-3 overflow-x-auto">
+            <table className="w-full border-collapse text-left text-xs">
+              <thead>
+                <tr className="border-b border-[var(--hairline)] bg-[var(--surface-band)]/75 text-[11px] font-semibold uppercase text-[var(--ink-muted)]">
+                  <th className="px-3 py-2">Factor</th>
+                  <th className="px-3 py-2 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleFactorSort('coverage')}
+                      className="inline-flex items-center gap-1 hover:text-[var(--ink)]"
+                    >
+                      Coverage <ArrowUpDown className="h-3 w-3 opacity-60" />
+                    </button>
+                  </th>
+                  <th className="px-3 py-2 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleFactorSort('mean')}
+                      className="inline-flex items-center gap-1 hover:text-[var(--ink)]"
+                    >
+                      Mean ± SD <ArrowUpDown className="h-3 w-3 opacity-60" />
+                    </button>
+                  </th>
+                  <th className="px-3 py-2">Status</th>
+                  <th className="px-3 py-2 text-right">
+                    <button
+                      type="button"
+                      onClick={() => toggleFactorSort('delta')}
+                      className="inline-flex items-center gap-1 hover:text-[var(--ink)]"
+                    >
+                      High vs. Low Hit Δ <ArrowUpDown className="h-3 w-3 opacity-60" />
+                    </button>
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[var(--hairline)] tabular-nums">
+                {sortedFactors.map((f) => (
+                  <tr key={f.key} className="hover:bg-[var(--surface-band)]/50">
+                    <td className="px-3 py-2 font-semibold text-[var(--ink)]">{f.label}</td>
+                    <td className="px-3 py-2 text-right">
+                      <span className="font-semibold text-[var(--ink)]">
+                        {f.coveragePct.toFixed(0)}%
+                      </span>{' '}
+                      <span className="text-[11px] text-[var(--ink-muted)]">
+                        ({f.populatedCount}/{f.totalEvaluated})
+                      </span>
+                    </td>
+                    <td className="px-3 py-2 text-right text-[var(--ink-muted)]">
+                      {f.meanScore !== null
+                        ? `${f.meanScore.toFixed(2)} ± ${f.stdDev?.toFixed(2) ?? '0.00'}`
+                        : '—'}
+                    </td>
+                    <td className="px-3 py-2">
+                      {f.isConstant ? (
+                        <span
+                          data-testid="constant-factor-badge"
+                          className="inline-flex items-center gap-1 rounded border border-[var(--brand-coral)]/50 bg-[var(--value-tint)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--brand-coral-text)]"
+                        >
+                          <AlertTriangle className="h-3 w-3" />
+                          Constant
+                        </span>
+                      ) : f.isLowSample ? (
+                        <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
+                          Low sample
+                        </span>
+                      ) : (
+                        <span className="rounded border border-[var(--pos-border)] bg-[var(--pos-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--pos)]">
+                          Active
+                        </span>
+                      )}
+                    </td>
+                    <td className="px-3 py-2 text-right">
+                      {f.winRateDeltaPp !== null ? (
+                        <span
+                          className={`font-semibold ${
+                            f.winRateDeltaPp >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                          }`}
+                        >
+                          {f.winRateDeltaPp > 0 ? '+' : ''}
+                          {f.winRateDeltaPp.toFixed(1)}pp
+                        </span>
+                      ) : (
+                        <span className="text-[var(--ink-muted)]">—</span>
+                      )}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

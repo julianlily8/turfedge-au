@@ -31,10 +31,20 @@ import { RunnerAuditDrawer } from './RunnerAuditDrawer';
 import { WindCompass } from './WindCompass';
 import { ManualDropzone } from './ManualDropzone';
 
+export interface RaceDeepLinkTarget {
+  meetingSlug: string;
+  raceId: string;
+  runnerNumber?: number;
+  nonce: number;
+}
+
 interface Props {
   dates: string[];
   selectedDate: string;
   onDateChange: (d: string) => void;
+  tierFilter?: 'All' | 'Metro' | 'Provincial' | 'Country Feature';
+  onTierFilterChange?: (t: 'All' | 'Metro' | 'Provincial' | 'Country Feature') => void;
+  deepLinkTarget?: RaceDeepLinkTarget | null;
   meetings: MeetingDoc[];
   races: RaceDoc[];
   loading?: boolean;
@@ -48,6 +58,9 @@ export function TabUpcoming({
   dates,
   selectedDate,
   onDateChange,
+  tierFilter: controlledTierFilter,
+  onTierFilterChange,
+  deepLinkTarget = null,
   meetings,
   races,
   loading = false,
@@ -57,7 +70,14 @@ export function TabUpcoming({
   onOpenRatingsHelp,
 }: Props) {
   const isMdUp = useIsMdUp();
-  const [tierFilter, setTierFilter] = useState<'All' | 'Metro' | 'Provincial' | 'Country Feature'>('All');
+  const [internalTierFilter, setInternalTierFilter] = useState<
+    'All' | 'Metro' | 'Provincial' | 'Country Feature'
+  >('All');
+  const tierFilter = controlledTierFilter ?? internalTierFilter;
+  const setTierFilter = (t: 'All' | 'Metro' | 'Provincial' | 'Country Feature') => {
+    setInternalTierFilter(t);
+    onTierFilterChange?.(t);
+  };
   const [selectedMeetingSlug, setSelectedMeetingSlug] = useState<string>('');
   const [selectedRaceId, setSelectedRaceId] = useState<string>('');
   const [drawerRunner, setDrawerRunner] = useState<ScoredRunner | null>(null);
@@ -65,11 +85,38 @@ export function TabUpcoming({
   const [showTrackedExotics, setShowTrackedExotics] = useState(false);
 
   useEffect(() => {
-    setTierFilter('All');
+    if (!controlledTierFilter) setInternalTierFilter('All');
     setSelectedMeetingSlug('');
     setSelectedRaceId('');
     setDrawerRunner(null);
   }, [selectedDate]);
+
+  // Apply deep links coming from Today (Next to Jump / Best Leans / Market Movers) or Model (Flipped Races)
+  useEffect(() => {
+    if (!deepLinkTarget) return;
+    if (deepLinkTarget.meetingSlug) {
+      setSelectedMeetingSlug(deepLinkTarget.meetingSlug);
+      // Ensure tier filter doesn't hide the deep-linked meeting
+      const targetMeeting = meetings.find((m) => m.meeting_slug === deepLinkTarget.meetingSlug);
+      if (targetMeeting && tierFilter !== 'All' && targetMeeting.tier !== tierFilter) {
+        setTierFilter('All');
+      }
+    }
+    if (deepLinkTarget.raceId) {
+      setSelectedRaceId(deepLinkTarget.raceId);
+    }
+    if (typeof deepLinkTarget.runnerNumber === 'number') {
+      const targetRace =
+        races.find((r) => r.race_id === deepLinkTarget.raceId) ||
+        races.find((r) => r.meeting_slug === deepLinkTarget.meetingSlug);
+      const runner = targetRace?.scored_runners?.find(
+        (sr) => sr.runner_number === deepLinkTarget.runnerNumber
+      );
+      setDrawerRunner(runner || null);
+    } else {
+      setDrawerRunner(null);
+    }
+  }, [deepLinkTarget?.nonce, races, meetings]);
 
   const allMeetingsForDate = useMemo(() => {
     const map = new Map<string, MeetingDoc>();
