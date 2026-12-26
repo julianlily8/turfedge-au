@@ -178,9 +178,48 @@ export function mapLegacyTrialsToRecentStarts(trialRuns?: LegacyTrialRun[]): Rec
   return out;
 }
 
+function trialRichnessScore(s: RecentStart): number {
+  let score = 0;
+  if (typeof s.distance_m === 'number' && s.distance_m > 0) score += 4;
+  if (typeof s.field_size === 'number' && s.field_size > 0) score += 4;
+  if (s.track_condition) score += 2;
+  if (typeof s.finish_pos === 'number' && s.finish_pos > 0) score += 1;
+  return score;
+}
+
+/**
+ * Deduplicates trial/jumpout entries sharing the exact same `date` and `margin_l`
+ * (e.g., `2026-12-15 Rosehill Gardens #4 3.7L` vs. `2026-12-15 RHIL 1030m 4/7 3.7L`),
+ * keeping the richer row carrying distance and field size (`4/7`).
+ */
+export function deduplicateRecentTrials(starts: RecentStart[]): RecentStart[] {
+  const bestIdxByKey = new Map<string, { idx: number; richness: number }>();
+  const dropIndices = new Set<number>();
+
+  starts.forEach((s, idx) => {
+    if (s.type === 'race') return;
+    if (typeof s.margin_l !== 'number' || !Number.isFinite(s.margin_l)) return;
+    const key = `${s.date}|${s.margin_l.toFixed(1)}`;
+    const richness = trialRichnessScore(s);
+    const existing = bestIdxByKey.get(key);
+    if (!existing) {
+      bestIdxByKey.set(key, { idx, richness });
+    } else if (richness > existing.richness) {
+      dropIndices.add(existing.idx);
+      bestIdxByKey.set(key, { idx, richness });
+    } else {
+      dropIndices.add(idx);
+    }
+  });
+
+  if (dropIndices.size === 0) return starts;
+  return starts.filter((_, idx) => !dropIndices.has(idx));
+}
+
 /**
  * Groups up to 10 combined recent starts (races, trials & jumpouts) into Preps:
  * - Strictly excludes any entry on or after `raceDate` (zero-lookahead safety check).
+ * - Deduplicates duplicate trials/jumpouts sharing `(date, margin)` keeping the richer row.
  * - Never splits a prep on a trial/jumpout gap and never treats a trial/jumpout as the last race.
  * - Buildup trials/jumpouts leading into a return run sit at the top of that returning prep,
  *   below the spell divider banner (e.g., "1st-up — Spelled ~112 days · 16 wks since last race").
@@ -196,7 +235,7 @@ export function groupStartsByPrep(
 ): GroupedRecentStarts {
   const validRaceDate = ISO_DATE_RE.test((raceDate || '').trim()) ? raceDate.trim() : '';
 
-  const filtered = (Array.isArray(starts) ? starts : [])
+  const filteredRaw = (Array.isArray(starts) ? starts : [])
     .filter((s) => {
       if (!s || !s.date || !ISO_DATE_RE.test(s.date.trim())) return false;
       if (validRaceDate && s.date.trim() >= validRaceDate) return false;
@@ -208,6 +247,8 @@ export function groupStartsByPrep(
       if (cmp !== 0) return cmp;
       return (TYPE_SORT_RANK[a.type] ?? 3) - (TYPE_SORT_RANK[b.type] ?? 3);
     });
+
+  const filtered = deduplicateRecentTrials(filteredRaw);
 
   const wasCapped = filtered.length > MAX_RECENT_STARTS;
   const capped = filtered.slice(0, MAX_RECENT_STARTS);

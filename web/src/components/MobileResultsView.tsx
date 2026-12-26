@@ -14,6 +14,7 @@ import type {
 } from '../lib/resultsAnalytics';
 import type { ActiveSliceFilter, PassiveExoticSummaryItem } from './DesktopResultsView';
 import { VERSION_HISTORY_OPTIONS } from '../lib/plainLabels';
+import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
 import { ResultsEquityChart } from './ResultsEquityChart';
 
@@ -722,12 +723,19 @@ export function MobileResultsView({
                 const hasDimSelection = activeDimRows.some((r) => isSliceSelected(activeDimension, r.key));
                 const isPos = row.potPct >= 0;
                 return (
-                  <button
+                  <div
                     key={row.key}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     aria-pressed={selected}
                     onClick={() => handleTapSlice(activeDimension, row.key)}
-                    className={`relative flex min-h-[48px] w-full items-center justify-between gap-2 overflow-hidden rounded-md border px-3 py-2 text-left transition ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        handleTapSlice(activeDimension, row.key);
+                      }
+                    }}
+                    className={`relative flex min-h-[48px] w-full cursor-pointer items-center justify-between gap-2 overflow-hidden rounded-md border px-3 py-2 text-left transition ${
                       selected
                         ? 'border-[var(--brand-coral)] bg-[var(--value-tint)]/80 ring-1 ring-[var(--brand-coral)]/45'
                         : hasDimSelection
@@ -748,8 +756,17 @@ export function MobileResultsView({
                           {row.label}
                         </span>
                         {row.isSmallSample && (
-                          <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1 text-[10px] text-[var(--ink-muted)]">
-                            n={row.bets}
+                          <span
+                            data-testid="small-sample-pill"
+                            title="Fewer than 10 bets in this group — results can swing widely."
+                            className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[var(--rated-border)]/45 bg-[var(--rated-bg)]/55 px-1.5 py-0.5 text-[10px] font-medium text-[var(--rated-text)]"
+                          >
+                            <span>Small sample</span>
+                            <InfoPopover
+                              label="About small sample"
+                              iconClassName="h-2.5 w-2.5"
+                              content="Fewer than 10 bets in this group — results can swing widely."
+                            />
                           </span>
                         )}
                       </div>
@@ -774,7 +791,7 @@ export function MobileResultsView({
                         {fmtSignedPot(row.potPct)}
                       </div>
                     </div>
-                  </button>
+                  </div>
                 );
               })
             )}

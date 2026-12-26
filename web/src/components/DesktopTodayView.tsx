@@ -721,6 +721,16 @@ export function DesktopTodayView({
                                 </span>
                               </div>
                               <span
+                                title={
+                                  isFirmer
+                                    ? `Implied win chance rose ${Math.abs(Math.round(m.movePct))}% as odds shortened from $${m.openingWin.toFixed(2)} to $${m.liveWin.toFixed(2)}`
+                                    : `Implied win chance fell ${Math.abs(Math.round(m.movePct))}% as odds drifted from $${m.openingWin.toFixed(2)} to $${m.liveWin.toFixed(2)}`
+                                }
+                                aria-label={
+                                  isFirmer
+                                    ? `Implied win chance rose ${Math.abs(Math.round(m.movePct))}% as odds shortened from $${m.openingWin.toFixed(2)} to $${m.liveWin.toFixed(2)}`
+                                    : `Implied win chance fell ${Math.abs(Math.round(m.movePct))}% as odds drifted from $${m.openingWin.toFixed(2)} to $${m.liveWin.toFixed(2)}`
+                                }
                                 className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-1 text-xs font-bold ${
                                   isFirmer
                                     ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'

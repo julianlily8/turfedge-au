@@ -363,13 +363,19 @@ export function cleanFactorReason(
     }
   }
 
-  // 5. Rail placement: "Rail +4.5m Entire. (Pent: 6.24) provides fair surface."
-  if (factorKey === 'rail_placement' || /\.\s*\(Pent:/i.test(s)) {
-    const railMatch = s.match(/^(Rail\s+.+?)\.?\s*\((Pent:\s*[\d.]+)\)\s+provides\s+(.+?)\.?$/i);
-    if (railMatch) {
-      return `${railMatch[1].replace(/\.+$/, '').trim()}, ${railMatch[2].trim()} — ${railMatch[3].trim()}.`;
+  // 5. Rail placement: "Rail +4.5m Entire. (Pent: 6.24) provides fair surface." & "Rail True Entire Circuit. provides fair surface."
+  if (factorKey === 'rail_placement' || /\.\s*\(Pent:/i.test(s) || /^Rail\b.*\.\s+[a-z]/i.test(s)) {
+    const railPentMatch = s.match(/^(Rail\s+.+?)\.?\s*\((Pent:\s*[\d.]+)\)\s+(?:provides|offers)\s+(.+?)\.?$/i);
+    if (railPentMatch) {
+      return `${railPentMatch[1].replace(/\.+$/, '').trim()}, ${railPentMatch[2].trim()} — ${railPentMatch[3].trim()}.`;
     }
-    s = s.replace(/\.\s*\(([^()]+)\)/g, ', $1');
+    const railPlainMatch = s.match(/^(Rail\s+.+?)\.?\s+(?:provides|offers)\s+(.+?)\.?$/i);
+    if (railPlainMatch) {
+      return `${railPlainMatch[1].replace(/\.+$/, '').trim()} — ${railPlainMatch[2].trim()}.`;
+    }
+    s = s
+      .replace(/\.\s*\(([^()]+)\)/g, ', $1')
+      .replace(/\.\s+(?=[a-z])/g, ' — ');
   }
 
   // 6. Market fluc: strict numeric match (NEVER capture trailing period into Number() -> $NaN!)
@@ -490,6 +496,10 @@ export function cleanFactorReason(
       .replace(/\(\s*\)/g, '');
   }
 
+  // 10. Strip "(neutral 5.0)" / "(neutral)" boilerplate and Title-Case ALL-CAPS sire names like "PROISIR (AUS)"
+  s = s.replace(/\s*\(\s*neutral(?:\s+5(?:\.0)?)?\s*\)/gi, '');
+  s = normalizeAllCapsSireNames(s);
+
   s = fixSingularPlural(s);
   return s
     .replace(/\s+\)/g, ')')
@@ -499,16 +509,46 @@ export function cleanFactorReason(
     .trim();
 }
 
+const SIRE_COUNTRY_CODES = new Set(['AUS', 'NZ', 'GB', 'IRE', 'USA', 'JPN', 'FR', 'GER', 'SAF', 'CAN', 'ITY']);
+
 /**
- * Builds an optional inline price-fluctuation chain (e.g., "Open $1.60 → $1.50 → $1.40 → $1.35")
- * ONLY when real multi-point flucs (`price_flucs`, `price_history`, or `flucs`) have >= 2 distinct prices.
- * Always aligns/prepends `runner.opening_win` when present so "Open $X" matches the OPEN header.
+ * Converts ALL-CAPS sire names followed by a country tag (e.g. "PROISIR (AUS)" -> "Proisir (AUS)",
+ * "I AM INVINCIBLE (AUS)" -> "I Am Invincible (AUS)") while preserving uppercase country codes.
  */
-export function formatRunnerFlucStrip(
-  runner: ScoredRunner,
-  options: { maxPoints?: number } = {}
-): string | null {
-  const maxPoints = Math.max(3, options.maxPoints ?? 6);
+export function normalizeAllCapsSireNames(text: string): string {
+  if (!text) return '';
+  return text.replace(
+    /\b([A-Z][A-Z'’\-]+(?:\s+[A-Z][A-Z'’\-]+){0,4})\s*\(([A-Z]{2,3})\)/g,
+    (full, rawName: string, country: string) => {
+      if (!SIRE_COUNTRY_CODES.has(country)) return full;
+      // Only transform when the name is genuinely ALL-CAPS (at least one word >= 3 uppercase letters)
+      if (!/[A-Z]{3,}/.test(rawName)) return full;
+      const titled = rawName
+        .split(/\s+/)
+        .map((w) =>
+          w
+            .split(/([-’'])/)
+            .map((part) => (/^[A-Z]+$/.test(part) ? part.charAt(0) + part.slice(1).toLowerCase() : part))
+            .join('')
+        )
+        .join(' ');
+      return `${titled} (${country})`;
+    }
+  );
+}
+
+export interface FlucStep {
+  price: number;
+  prevPrice: number | null;
+  direction: 'firmer' | 'drifter' | 'flat';
+}
+
+export interface RunnerFlucSeries {
+  steps: FlucStep[];
+  hasExplicitOpen: boolean;
+}
+
+function buildDedupedFlucChain(runner: ScoredRunner): { prices: number[]; hasExplicitOpen: boolean } | null {
   const rawPrices: number[] = [];
 
   if (Array.isArray(runner.price_flucs) && runner.price_flucs.length >= 2) {
@@ -529,7 +569,6 @@ export function formatRunnerFlucStrip(
 
   if (rawPrices.length < 2) return null;
 
-  // Align opening_win at the start and live_win at the end so Open $X matches OPEN header cleanly
   const openVal =
     typeof runner.opening_win === 'number' && Number.isFinite(runner.opening_win) && runner.opening_win > 1.0
       ? Math.round(runner.opening_win * 100) / 100
@@ -547,7 +586,6 @@ export function formatRunnerFlucStrip(
     combined.push(liveVal);
   }
 
-  // Deduplicate consecutive identical prices (to 2dp)
   const deduped: number[] = [];
   for (const p of combined) {
     const rounded = Math.round(p * 100) / 100;
@@ -557,10 +595,83 @@ export function formatRunnerFlucStrip(
   }
 
   if (deduped.length < 2) return null;
+  const hasExplicitOpen = openVal !== null && Math.abs(deduped[0] - openVal) < 0.01;
+  return { prices: deduped, hasExplicitOpen };
+}
 
-  const trimmed = deduped.length > maxPoints ? [deduped[0], ...deduped.slice(-(maxPoints - 1))] : deduped;
-  const formatted = trimmed.map((p) => `$${p.toFixed(2)}`);
-  const prefix = openVal !== null && Math.abs(trimmed[0] - openVal) < 0.01 ? 'Open ' : 'Moves: ';
+export function classifyFlucStepDirection(price: number, prevPrice: number | null): 'firmer' | 'drifter' | 'flat' {
+  if (prevPrice === null || !Number.isFinite(prevPrice) || !Number.isFinite(price)) return 'flat';
+  if (price < prevPrice - 0.005) return 'firmer';
+  if (price > prevPrice + 0.005) return 'drifter';
+  return 'flat';
+}
+
+/**
+ * Returns a colour-codable fluc step trail (each step compared to the immediately preceding tick).
+ */
+export function getRunnerFlucSteps(
+  runner: ScoredRunner,
+  options: { maxPoints?: number } = {}
+): RunnerFlucSeries | null {
+  const chain = buildDedupedFlucChain(runner);
+  if (!chain) return null;
+  const maxPoints = Math.max(2, options.maxPoints ?? 6);
+  const { prices, hasExplicitOpen } = chain;
+
+  const fullSteps: FlucStep[] = prices.map((price, idx) => {
+    const prevPrice = idx > 0 ? prices[idx - 1] : null;
+    return {
+      price,
+      prevPrice,
+      direction: classifyFlucStepDirection(price, prevPrice),
+    };
+  });
+
+  const steps =
+    fullSteps.length > maxPoints
+      ? [fullSteps[0], ...fullSteps.slice(-(maxPoints - 1))]
+      : fullSteps;
+
+  return { steps, hasExplicitOpen };
+}
+
+/**
+ * Returns the last `maxTicks` intermediate fluc ticks strictly between OPEN and current MARKET price,
+ * each coloured relative to its immediately preceding price in the full fluc chain.
+ */
+export function getRunnerIntermediateFlucSteps(
+  runner: ScoredRunner,
+  maxTicks: number = 3
+): FlucStep[] {
+  const chain = buildDedupedFlucChain(runner);
+  if (!chain || chain.prices.length < 3) return [];
+  const { prices } = chain;
+  const intermediate: FlucStep[] = [];
+  for (let i = 1; i < prices.length - 1; i++) {
+    const prevPrice = prices[i - 1];
+    const price = prices[i];
+    intermediate.push({
+      price,
+      prevPrice,
+      direction: classifyFlucStepDirection(price, prevPrice),
+    });
+  }
+  return intermediate.length > maxTicks ? intermediate.slice(-maxTicks) : intermediate;
+}
+
+/**
+ * Builds an optional inline price-fluctuation chain (e.g., "Open $1.60 → $1.50 → $1.40 → $1.35")
+ * ONLY when real multi-point flucs (`price_flucs`, `price_history`, or `flucs`) have >= 2 distinct prices.
+ * Always aligns/prepends `runner.opening_win` when present so "Open $X" matches the OPEN header.
+ */
+export function formatRunnerFlucStrip(
+  runner: ScoredRunner,
+  options: { maxPoints?: number } = {}
+): string | null {
+  const series = getRunnerFlucSteps(runner, { maxPoints: Math.max(3, options.maxPoints ?? 6) });
+  if (!series || series.steps.length < 2) return null;
+  const formatted = series.steps.map((s) => `$${s.price.toFixed(2)}`);
+  const prefix = series.hasExplicitOpen ? 'Open ' : 'Moves: ';
   return `${prefix}${formatted.join(' → ')}`;
 }
 

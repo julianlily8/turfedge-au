@@ -6,6 +6,7 @@ import {
   cleanEditorialBlurb,
   formatTopFourSelections,
   getTopFourRunners,
+  normalizeUpstreamAllCaps,
   splitPreviewBoldSegments,
 } from './topFour';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from './types';
@@ -403,5 +404,91 @@ describe('buildRaceContextNote', () => {
     const segments = splitPreviewBoldSegments(preview, top4);
     const boldTokens = segments.filter((s) => s.bold).map((s) => s.text);
     expect(new Set(boldTokens).size).toBe(boldTokens.length);
+  });
+
+  it('normalizes ALL-CAPS horse names (preserving racing acronyms), fixes "— ," joins, joins bare-verb #1 fragments, and varies Heavy/balanced openers', () => {
+    expect(
+      normalizeUpstreamAllCaps(
+        'Ran second to SIR MYKA and beat SUNSHINEINMYPOCKET in a G3 LR BM70 for 3YO F&M C&G in NSW VIC QLD WA SA NZ AUS QTIS 2YO.'
+      )
+    ).toBe(
+      'Ran second to Sir Myka and beat Sunshineinmypocket in a G3 LR BM70 for 3YO F&M C&G in NSW VIC QLD WA SA NZ AUS QTIS 2YO.'
+    );
+
+    const meeting = {
+      display_name: 'Randwick',
+      meeting_slug: 'randwick',
+      track_condition: 'Heavy8',
+      rail_position: 'True',
+    } as unknown as MeetingDoc;
+
+    const top4 = [
+      makeRunner({
+        runner_number: 7,
+        name: 'Bohemian Angel',
+        barrier: 3,
+        rated_price: 2.8,
+        live_win: 3.0,
+        form_comment: 'BOHEMIAN ANGEL (7) is a genuine mare who beat SIR MYKA in a G3 last prep.',
+      }),
+      makeRunner({
+        runner_number: 2,
+        name: 'Accredited',
+        barrier: 5,
+        rated_price: 4.5,
+        live_win: 4.8,
+        form_comment: 'ACCREDITED (2), also from the Starlight behind SUNSHINEINMYPOCKET in a BM70.',
+      }),
+    ];
+
+    const heavyRaces = [1, 2, 3, 4, 5].map(
+      (n) =>
+        ({
+          race_id: `randwick-heavy-r${n}`,
+          race_number: n,
+          name: `BM78 Handicap ${1000 + n * 100}m`,
+          distance: 1000 + n * 100,
+          track_condition: 'Heavy8',
+          rail_position: 'True',
+          scored_runners: top4,
+        }) as unknown as RaceDoc
+    );
+    const heavyOpeners = new Set(heavyRaces.map((r) => buildUnifiedRacePreview(r, meeting, top4).split('. ')[0]));
+    expect(heavyOpeners.size).toBeGreaterThanOrEqual(3);
+
+    const goodOpeners = new Set(
+      [1, 2, 3, 4, 5, 6].map((n) => {
+        const gr = {
+          race_id: `good-sprint-r${n}`,
+          race_number: n,
+          name: `BM70 Sprint`,
+          distance: 1200,
+          track_condition: 'Good4',
+          rail_position: 'True',
+          scored_runners: top4,
+        } as unknown as RaceDoc;
+        return buildUnifiedRacePreview(gr, { ...meeting, track_condition: 'Good4' }, top4).split('. ')[0];
+      })
+    );
+    expect(goodOpeners.size).toBeGreaterThanOrEqual(4);
+
+    const preview = buildUnifiedRacePreview(heavyRaces[0], meeting, top4);
+    expect(preview).toContain('#7 Bohemian Angel gets the nod on top — a genuine mare who beat Sir Myka in a G3');
+    expect(preview).not.toContain('. Is a genuine mare');
+    expect(preview).not.toContain('— ,');
+    expect(preview).not.toContain('SIR MYKA');
+    expect(preview).not.toContain('SUNSHINEINMYPOCKET');
+    expect(preview).toContain('Sunshineinmypocket');
+    expect(preview).toContain('BM70');
+
+    // Bare verb ("Looks...") after #1 joins naturally with "and looks..."
+    const looksTop1 = makeRunner({
+      runner_number: 4,
+      name: 'Sharp Mover',
+      form_comment: 'SHARP MOVER (4) looks well placed down in grade after a strong trial.',
+    });
+    const looksPreview = buildUnifiedRacePreview(heavyRaces[1], meeting, [looksTop1, top4[1]]);
+    expect(looksPreview).toContain('#4 Sharp Mover gets the nod on top and looks well placed down in grade');
+    expect(looksPreview).not.toContain('. Looks well placed');
   });
 });

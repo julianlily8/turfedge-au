@@ -9,6 +9,7 @@ import {
   formatRunnerFlucStrip,
   getFormGroupForFactor,
   getPlainFactorLabel,
+  getRunnerFlucSteps,
   type FormGroupName,
 } from '../lib/plainLabels';
 import { computeRaceNoVigEdges } from '../lib/modelMetrics';
@@ -85,6 +86,7 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
   const flucDir = runner.market_fluc?.direction || 'Steady';
   const flucPct = runner.market_fluc?.fluc_pct ?? 0;
   const flucChain = formatRunnerFlucStrip(runner);
+  const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 6 });
   const isLockedOrResulted = Boolean(
     race?.settled ||
       race?.pre_jump_analyzed ||
@@ -167,42 +169,48 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
 
         {/* Open -> Current -> SP Movement Strip + Rated Summary */}
         <div className="border-b border-[var(--hairline)] bg-[var(--surface-band)] px-5 py-3">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2 tabular-nums">
-              <div>
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                  Open
-                </div>
-                <div className="font-display text-base font-bold text-[var(--ink-muted)]">
-                  {openPrice ? `$${openPrice.toFixed(2)}` : '—'}
-                </div>
-              </div>
-              <ArrowRight className="h-3.5 w-3.5 text-[var(--ink-muted)]/60" />
-              <div>
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                  Current
-                </div>
-                <div className="font-display text-base font-bold text-[var(--ink)]">
-                  {currentPrice ? `$${currentPrice.toFixed(2)}` : '—'}
-                </div>
-              </div>
-              <ArrowRight className="h-3.5 w-3.5 text-[var(--ink-muted)]/60" />
-              <div>
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                  SP
-                </div>
-                <div className="font-display text-base font-bold text-[var(--ink)]">
-                  {spPrice ? `$${spPrice.toFixed(2)}` : '—'}
-                </div>
-              </div>
+          <div className="flex items-end justify-between gap-2">
+            <div
+              data-testid="drawer-price-bar"
+              className="grid grid-cols-[auto_16px_auto_16px_auto] items-center gap-x-1.5 gap-y-0.5 tabular-nums"
+            >
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                Open
+              </span>
+              <span aria-hidden="true" />
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                Current
+              </span>
+              <span aria-hidden="true" />
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                SP
+              </span>
+
+              <span className="font-display whitespace-nowrap text-base font-bold leading-none text-[var(--ink-muted)]">
+                {openPrice ? `$${openPrice.toFixed(2)}` : '—'}
+              </span>
+              <ArrowRight
+                aria-hidden="true"
+                className="mx-auto h-3.5 w-3.5 text-[var(--ink-muted)]/60"
+              />
+              <span className="font-display whitespace-nowrap text-base font-bold leading-none text-[var(--ink)]">
+                {currentPrice ? `$${currentPrice.toFixed(2)}` : '—'}
+              </span>
+              <ArrowRight
+                aria-hidden="true"
+                className="mx-auto h-3.5 w-3.5 text-[var(--ink-muted)]/60"
+              />
+              <span className="font-display whitespace-nowrap text-base font-bold leading-none text-[var(--ink)]">
+                {spPrice ? `$${spPrice.toFixed(2)}` : '—'}
+              </span>
             </div>
 
-            <div className="flex items-center gap-2 tabular-nums">
+            <div className="flex shrink-0 items-center gap-2 tabular-nums">
               <div className="text-right">
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                   Rated
                 </div>
-                <div className="font-display rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2 py-0.5 text-base font-bold leading-tight text-[var(--rated-text)]">
+                <div className="font-display mt-0.5 rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2 py-0.5 text-base font-bold leading-tight text-[var(--rated-text)]">
                   ${runner.rated_price.toFixed(2)}
                 </div>
               </div>
@@ -231,13 +239,32 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
             </span>
           </div>
 
-          {flucChain && (
+          {flucSeries && flucSeries.steps.length >= 2 && (
             <div
               data-testid="drawer-fluc-chain"
-              className="mt-1.5 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-muted)] tabular-nums"
+              title={flucChain || undefined}
+              className="mt-1.5 flex flex-wrap items-center gap-x-1 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-muted)] tabular-nums"
             >
-              <span className="font-semibold text-[var(--ink)]">Flucs: </span>
-              {flucChain}
+              <span className="font-semibold text-[var(--ink)]">
+                {flucSeries.hasExplicitOpen ? 'Flucs (Open):' : 'Flucs:'}
+              </span>
+              {flucSeries.steps.map((st, idx) => (
+                <span key={`${st.price}-${idx}`} className="inline-flex items-center gap-1">
+                  {idx > 0 && <span className="text-[var(--ink-muted)]/55">→</span>}
+                  <span
+                    data-fluc-dir={st.direction}
+                    className={
+                      st.direction === 'firmer'
+                        ? 'font-semibold text-[var(--pos)]'
+                        : st.direction === 'drifter'
+                        ? 'font-semibold text-[var(--neg)]'
+                        : 'text-[var(--ink-muted)]'
+                    }
+                  >
+                    ${st.price.toFixed(2)}
+                  </span>
+                </span>
+              ))}
             </div>
           )}
 

@@ -153,4 +153,46 @@ describe('groupStartsByPrep', () => {
     );
     expect(caption).not.toContain('Showing 1 tracked start');
   });
+
+  it('deduplicates RECENT TRIALS rows sharing exact (date, margin) keeping the richer row with distance and field size', () => {
+    const mapped = mapLegacyTrialsToRecentStarts([
+      {
+        date: '2026-12-15',
+        kind: 'Trial',
+        venue: 'Rosehill Gardens',
+        position: 4,
+        margin: 3.7,
+      },
+      {
+        date: '2026-12-15',
+        kind: 'Trial',
+        venue: 'RHIL',
+        distance: 1030,
+        position: 4,
+        starters: 7,
+        margin: 3.7,
+      },
+      {
+        date: '2026-12-01',
+        kind: 'Trial',
+        venue: 'WFM',
+        distance: 800,
+        position: 1,
+        starters: 8,
+        margin: 0.5,
+      },
+    ]);
+
+    const grouped = groupStartsByPrep(mapped, '2026-12-26', {
+      isDebutant: false,
+      lastTwentyStarts: '1234',
+    });
+    expect(grouped.totalShown).toBe(2);
+    const starts = grouped.preps[0].starts;
+    expect(starts).toHaveLength(2);
+    expect(starts[0].date).toBe('2026-12-15');
+    expect(starts[0].track).toBe('RHIL');
+    expect(starts[0].distance_m).toBe(1030);
+    expect(starts[0].field_size).toBe(7);
+  });
 });

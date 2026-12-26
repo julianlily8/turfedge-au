@@ -749,23 +749,37 @@ export function DesktopModelView({
                         </button>
                       </th>
                       <th className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => toggleFactorSort('mean')}
-                          className="inline-flex items-center gap-1 hover:text-[var(--ink)]"
-                        >
-                          Mean ± SD <ArrowUpDown className="h-3 w-3 opacity-60" />
-                        </button>
+                        <span className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => toggleFactorSort('mean')}
+                            className="inline-flex items-center gap-1 hover:text-[var(--ink)]"
+                          >
+                            Avg Score (Spread) <ArrowUpDown className="h-3 w-3 opacity-60" />
+                          </button>
+                          <InfoPopover
+                            label="About Avg Score and Spread"
+                            iconClassName="h-3 w-3"
+                            content="Average score out of 10 (5.0 = neutral). ± shows the typical spread around the average; SD 0.00 means the factor is stuck at a constant score."
+                          />
+                        </span>
                       </th>
                       <th className="px-3 py-2">Feed Status</th>
                       <th className="px-3 py-2 text-right">
-                        <button
-                          type="button"
-                          onClick={() => toggleFactorSort('delta')}
-                          className="inline-flex items-center gap-1 hover:text-[var(--ink)]"
-                        >
-                          High vs. Low Hit Δ <ArrowUpDown className="h-3 w-3 opacity-60" />
-                        </button>
+                        <span className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => toggleFactorSort('delta')}
+                            className="inline-flex items-center gap-1 hover:text-[var(--ink)]"
+                          >
+                            Win Rate Gap <ArrowUpDown className="h-3 w-3 opacity-60" />
+                          </button>
+                          <InfoPopover
+                            label="About Win Rate Gap"
+                            iconClassName="h-3 w-3"
+                            content="Hit = win rate; Δ = difference (high-scoring group minus low-scoring group); pp = percentage points (e.g., +28.7pp = 28.7 percentage points higher win rate, not a relative %). A dash (—) means too few races in either group to compare yet."
+                          />
+                        </span>
                       </th>
                     </tr>
                   </thead>

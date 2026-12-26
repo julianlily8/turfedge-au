@@ -9,6 +9,7 @@ import {
   formatRunnerFlucStrip,
   formatSkipLabel,
   formatTrackCondition,
+  getRunnerFlucSteps,
 } from '../lib/plainLabels';
 import {
   buildRunnerSelectionBlurb,
@@ -293,6 +294,7 @@ export function MobileRaceView({
           const compositeInt = getDisplayCompositeScore(runner);
           const flucDir = runner.market_fluc?.direction || 'Steady';
           const flucPct = runner.market_fluc?.fluc_pct ?? 0;
+          const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 4 });
           const inlineFlucStrip = formatRunnerFlucStrip(runner, { maxPoints: 4 });
           const isUnderMinFloor =
             (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
@@ -419,18 +421,35 @@ export function MobileRaceView({
                 </div>
               </div>
 
-              {/* Compact Flucs / Open → Current Move Strip (full card width so 360px never clips!) */}
-              {(inlineFlucStrip ||
+              {/* Compact Colour-Coded Flucs / Open → Current Move Strip (full card width so 360px never clips!) */}
+              {(flucSeries ||
                 (runner.opening_win > 1 &&
                   runner.live_win > 1 &&
                   Math.abs(runner.opening_win - runner.live_win) >= 0.05)) && (
                 <div className="flex items-center justify-between gap-2 border-t border-[var(--hairline)]/70 bg-[var(--surface-band)] px-3 py-1.5 text-[11px] tabular-nums">
-                  {inlineFlucStrip ? (
+                  {flucSeries && flucSeries.steps.length >= 2 ? (
                     <span
                       data-testid="row-fluc-strip"
-                      className="min-w-0 truncate text-[10.5px] text-[var(--ink-muted)]"
+                      title={inlineFlucStrip || undefined}
+                      className="flex min-w-0 flex-wrap items-center gap-x-1 text-[10.5px]"
                     >
-                      {inlineFlucStrip}
+                      {flucSeries.steps.map((st, idx) => (
+                        <span key={`${st.price}-${idx}`} className="inline-flex items-center gap-0.5">
+                          {idx > 0 && <span className="text-[var(--ink-muted)]/60">→</span>}
+                          <span
+                            data-fluc-dir={st.direction}
+                            className={
+                              st.direction === 'firmer'
+                                ? 'font-semibold text-[var(--pos)]'
+                                : st.direction === 'drifter'
+                                ? 'font-semibold text-[var(--neg)]'
+                                : 'text-[var(--ink-muted)]'
+                            }
+                          >
+                            ${st.price.toFixed(2)}
+                          </span>
+                        </span>
+                      ))}
                     </span>
                   ) : (
                     <span className="text-[var(--ink-muted)]">

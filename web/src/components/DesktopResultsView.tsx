@@ -23,6 +23,7 @@ import type {
   SettledTicketRow,
 } from '../lib/resultsAnalytics';
 import { VERSION_HISTORY_OPTIONS } from '../lib/plainLabels';
+import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
 import { ResultsEquityChart } from './ResultsEquityChart';
 
@@ -790,12 +791,19 @@ export function DesktopResultsView({
                 const hasDimSelection = activeDimRows.some((r) => isSliceSelected(activeDimension, r.key));
                 const isPos = row.potPct >= 0;
                 return (
-                  <button
+                  <div
                     key={row.key}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     aria-pressed={selected}
                     onClick={() => onToggleSlice(activeDimension, row.key)}
-                    className={`group relative flex min-h-[44px] w-full items-center justify-between gap-3 overflow-hidden rounded-md border px-3 py-2 text-left transition xl:min-h-[38px] ${
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onToggleSlice(activeDimension, row.key);
+                      }
+                    }}
+                    className={`group relative flex min-h-[44px] w-full cursor-pointer items-center justify-between gap-3 overflow-hidden rounded-md border px-3 py-2 text-left transition xl:min-h-[38px] ${
                       selected
                         ? 'border-[var(--brand-coral)] bg-[var(--value-tint)]/80 ring-1 ring-[var(--brand-coral)]/45'
                         : hasDimSelection
@@ -820,10 +828,16 @@ export function DesktopResultsView({
                       </span>
                       {row.isSmallSample && (
                         <span
-                          title="Small sample (fewer than 10 bets)"
-                          className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]"
+                          data-testid="small-sample-pill"
+                          title="Fewer than 10 bets in this group — results can swing widely."
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[var(--rated-border)]/45 bg-[var(--rated-bg)]/55 px-1.5 py-0.5 text-[10px] font-medium text-[var(--rated-text)]"
                         >
-                          n={row.bets}
+                          <span>Small sample</span>
+                          <InfoPopover
+                            label="About small sample"
+                            iconClassName="h-2.5 w-2.5"
+                            content="Fewer than 10 bets in this group — results can swing widely."
+                          />
                         </span>
                       )}
                     </div>
@@ -844,7 +858,7 @@ export function DesktopResultsView({
                         {fmtSignedPot(row.potPct)}
                       </span>
                     </div>
-                  </button>
+                  </div>
                 );
               })
             )}

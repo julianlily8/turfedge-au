@@ -651,7 +651,7 @@ export function buildDemoPreviewData(targetDate?: string): {
       sr.price_flucs = [4.4, 4.0, 3.6, 3.3];
     }
     if (sr.runner_number === 7) {
-      sr.price_flucs = [7.5, 7.0, 6.5];
+      sr.price_flucs = [7.5, 8.0, 7.0, 6.5];
     }
     if (sr.runner_number === 9) {
       sr.live_win = 26.0;

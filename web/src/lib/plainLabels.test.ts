@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { getDeterministicSilkSpec } from '../components/JockeySilk';
 import {
+  classifyFlucStepDirection,
   cleanFactorReason,
   fixSingularPlural,
   formatPlainBiasSummary,
@@ -10,6 +11,9 @@ import {
   formatTrackCondition,
   getFormGroupForFactor,
   getPlainFactorLabel,
+  getRunnerFlucSteps,
+  getRunnerIntermediateFlucSteps,
+  normalizeAllCapsSireNames,
 } from './plainLabels';
 import type { ScoredRunner } from './types';
 
@@ -101,6 +105,21 @@ describe('Formline plain-English helpers & deterministic silks', () => {
     ).toBe('Rail +4.5m Entire, Pent: 6.24 — fair surface.');
 
     expect(
+      cleanFactorReason('Rail True Entire Circuit. provides fair surface.', true, 'rail_placement')
+    ).toBe('Rail True Entire Circuit — fair surface.');
+
+    expect(
+      cleanFactorReason('0 prior rides together (neutral 5.0).', false, 'jockey_horse_affinity')
+    ).toBe('0 prior rides together.');
+
+    expect(
+      normalizeAllCapsSireNames('Sire PROISIR (AUS) handles wet ground; dam by I AM INVINCIBLE (AUS).')
+    ).toBe('Sire Proisir (AUS) handles wet ground; dam by I Am Invincible (AUS).');
+    expect(
+      cleanFactorReason('Forecast Good 4; sire PROISIR (AUS) suited.', true, 'weather_ground')
+    ).toBe('Forecast Good 4; sire Proisir (AUS) suited.');
+
+    expect(
       cleanFactorReason(
         'Tim Clark (<5 course starts at Eagle Farm → Metro-tier L50 fallback: 11W-10P from 50 rides, 22% raw → 18.3% Bayes SR, k=25).',
         true,
@@ -152,6 +171,35 @@ describe('Formline plain-English helpers & deterministic silks', () => {
 
     const legacy = { opening_win: 4.0, live_win: 3.5 } as unknown as ScoredRunner;
     expect(formatRunnerFlucStrip(legacy)).toBeNull();
+  });
+
+  it('classifies fluc step direction (green firmer / red drifter / muted flat) and extracts intermediate ticks', () => {
+    expect(classifyFlucStepDirection(3.2, 3.4)).toBe('firmer');
+    expect(classifyFlucStepDirection(3.8, 3.4)).toBe('drifter');
+    expect(classifyFlucStepDirection(3.4, 3.4)).toBe('flat');
+    expect(classifyFlucStepDirection(3.4, null)).toBe('flat');
+
+    const mixedRunner = {
+      opening_win: 4.4,
+      live_win: 3.3,
+      price_flucs: [4.4, 4.0, 4.2, 3.6, 3.3],
+    } as unknown as ScoredRunner;
+
+    const fullSeries = getRunnerFlucSteps(mixedRunner, { maxPoints: 5 });
+    expect(fullSeries?.steps.map((s) => `${s.price.toFixed(2)}:${s.direction}`)).toEqual([
+      '4.40:flat',
+      '4.00:firmer',
+      '4.20:drifter',
+      '3.60:firmer',
+      '3.30:firmer',
+    ]);
+
+    const inter = getRunnerIntermediateFlucSteps(mixedRunner, 3);
+    expect(inter.map((s) => `${s.price.toFixed(2)}:${s.direction}`)).toEqual([
+      '4.00:firmer',
+      '4.20:drifter',
+      '3.60:firmer',
+    ]);
   });
 
   it('generates stable, deterministic racing silks for every runner including debutants', () => {

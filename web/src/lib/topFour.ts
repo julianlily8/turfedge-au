@@ -150,9 +150,51 @@ const BOILERPLATE_TRAILING_RE =
 const BOILERPLATE_LEADING_RE =
   /^(?:something for the multiples|best bet|danger|next best|roughie|value bet|tip|suggested bet|verdict)\s*:\s*/i;
 
+const RACING_ACRONYMS_RE =
+  /^(?:G[123]|LR|BM\d+|CL\d+|R\d+|NSW|VIC|QLD|WA|SA|TAS|ACT|NT|NZ|AUS|GB|IRE|USA|JPN|FR|GER|QTIS|VOBIS|BOBS|[2345]YO|F&M|C&G|E&G|M&S|SP|TAB|WFA|SWP|HCP|MDN|TBC|TBA|OK)$/;
+
+const MINOR_CONNECTOR_WORDS = new Set(['OF', 'THE', 'IN', 'ON', 'AT', 'TO', 'FOR', 'AND', 'BY']);
+
+/**
+ * Normalizes upstream ALL-CAPS horse names inside form blurbs (e.g. "SIR MYKA" -> "Sir Myka",
+ * "SUNSHINEINMYPOCKET" -> "Sunshineinmypocket") while strictly preserving racing/state acronyms
+ * (G1, G2, G3, LR, BM70, NSW, VIC, QLD, WA, SA, NZ, AUS, QTIS, 3YO, 2YO, F&M, C&G, etc.).
+ */
+export function normalizeUpstreamAllCaps(text: string): string {
+  if (!text) return '';
+  return text.replace(
+    /\b([A-Z][A-Z0-9'’&\-]*(?:\s+[A-Z][A-Z0-9'’&\-]*)*)\b/g,
+    (run: string) => {
+      const words = run.split(/\s+/);
+      const hasAllCapsNameWord = words.some(
+        (w) => !RACING_ACRONYMS_RE.test(w) && /^[A-Z'’\-]{4,}$/.test(w)
+      );
+      if (!hasAllCapsNameWord) return run;
+
+      return words
+        .map((w, idx) => {
+          if (RACING_ACRONYMS_RE.test(w)) return w;
+          if (idx > 0 && MINOR_CONNECTOR_WORDS.has(w)) return w.toLowerCase();
+          if (/^[A-Z'’\-]{2,}$/.test(w)) {
+            return w
+              .split(/([-’'])/)
+              .map((part) =>
+                /^[A-Z]+$/.test(part) ? part.charAt(0) + part.slice(1).toLowerCase() : part
+              )
+              .join('');
+          }
+          return w;
+        })
+        .join(' ');
+    }
+  );
+}
+
 /**
  * Cleans editorial `form_comment` or `ai_note` text:
  * - Strips leading horse-name + optional `(N)` tab-number prefix (e.g. "JACKKNIFE (2) ", "BOURNE LEGACY (5)")
+ * - Strips leading punctuation left after prefix removal (e.g. ", also from the Starlight")
+ * - Normalizes upstream ALL-CAPS horse names while preserving racing acronyms
  * - Strips Ladbrokes boilerplate headers/trailers ("Something for the Multiples:", "Best Bet:", dangling labels ending in `:`)
  * - Returns `null` if the remaining meaningful text is `< 25` characters.
  */
@@ -166,12 +208,15 @@ export function cleanEditorialBlurb(raw?: string | null, horseName?: string): st
   // Strip leading horse name (case-insensitive) + optional "(tab_no)" and punctuation
   const cleanName = (horseName || '').trim();
   if (cleanName) {
-    const nameRe = new RegExp(`^${escapeRegExp(cleanName)}(?:\\s*\\(\\d+\\))?\\s*[-–—:]?\\s*`, 'i');
+    const nameRe = new RegExp(`^${escapeRegExp(cleanName)}(?:\\s*\\(\\d+\\))?\\s*[-–—:,;]*\\s*`, 'i');
     s = s.replace(nameRe, '').trim();
   }
 
   // Fallback: strip any ALL-CAPS horse prefix + "(N)" like "BOURNE LEGACY (5) " or "VEGA VIXEN (4) "
-  s = s.replace(/^[A-Z0-9''\-]+(?:\s+[A-Z0-9''\-]+){0,5}\s*\(\d+\)\s*[-–—:]?\s*/, '').trim();
+  s = s.replace(/^[A-Z0-9''\-]+(?:\s+[A-Z0-9''\-]+){0,5}\s*\(\d+\)\s*[-–—:,;]*\s*/, '').trim();
+
+  // Strip any stray leading comma/semicolon/dash left after prefix removal
+  s = s.replace(/^[\s,;:\-–—]+/, '').trim();
 
   // Strip trailing Ladbrokes boilerplate phrases (loop in case stacked)
   for (let i = 0; i < 3; i++) {
@@ -185,6 +230,9 @@ export function cleanEditorialBlurb(raw?: string | null, horseName?: string): st
     if (next === s) break;
     s = next;
   }
+
+  // Normalize ALL-CAPS horse names inside blurbs while preserving G1/G2/G3/LR/BM70/NZ/etc.
+  s = normalizeUpstreamAllCaps(s);
 
   // Strip any bare trailing colon and dangling trailing prepositions
   s = trimDanglingTrailingPrepositions(s.replace(/\s*:\s*$/, '').trim());
@@ -660,19 +708,43 @@ function buildCompactAngle(
 }
 
 const VERB_LEAD_RE =
-  /^(?:(?:is|has|was|does|did|wo|ca|could|should|would)n['’]t|(?:was|has|had|is|are|can|will|should|could|may|might|looks|comes|goes|gets|gives|takes|makes|holds|keeps|shows|brings|loves|likes|handles|enjoys|appreciates|suits|boasts|carries|returns|steps|strips|faces|meets|drops|rises|peaks|improves|rates|rolls|maps|kicks|resumes|arrives|draws|sits|settles|races|runs|ran|won|placed|finished|flashed|surged|fought|worked|trialled|backed|easy))\b/i;
+  /^(?:(?:is|has|was|does|did|wo|ca|could|should|would)n['’]t|(?:was|has|had|is|are|can|will|should|could|may|might|looks|comes|goes|gets|gives|takes|makes|holds|keeps|shows|brings|continues|remains|loves|likes|handles|enjoys|appreciates|suits|boasts|carries|returns|steps|strips|faces|meets|drops|rises|peaks|improves|rates|rolls|maps|kicks|resumes|arrives|draws|sits|settles|races|runs|ran|won|placed|finished|flashed|surged|fought|worked|trialled|backed|easy))\b/i;
+
+function stripLeadingConnectorPunct(text: string): string {
+  return text.replace(/^[\s,;:\-–—]+/, '').trim();
+}
 
 function formatRunnerClause(
   leadPhrase: string,
   runner: ScoredRunner,
   angle: string
 ): string {
-  const lower = angle ? `${angle.charAt(0).toLowerCase()}${angle.slice(1)}` : '';
+  const cleanAngle = stripLeadingConnectorPunct(angle);
+  const lower = cleanAngle ? `${cleanAngle.charAt(0).toLowerCase()}${cleanAngle.slice(1)}` : '';
   if (!lower) return `${leadPhrase} #${runner.runner_number} ${runner.name}.`;
-  if (VERB_LEAD_RE.test(angle)) {
+  if (VERB_LEAD_RE.test(cleanAngle)) {
     return `${leadPhrase} #${runner.runner_number} ${runner.name}, who ${lower}.`;
   }
-  return `${leadPhrase} #${runner.runner_number} ${runner.name} — ${lower}.`;
+  return `${leadPhrase} #${runner.runner_number} ${runner.name} — ${lower}.`.replace(/—\s*[,;:]\s*/g, '— ');
+}
+
+function formatTopPickSentence(runner: ScoredRunner, angle: string): string {
+  const cleanAngle = stripLeadingConnectorPunct(angle);
+  if (!cleanAngle) return `#${runner.runner_number} ${runner.name} gets the nod on top.`;
+
+  // "Is a genuine mare..." -> "#7 Bohemian Angel gets the nod on top — a genuine mare..."
+  const isArticleMatch = cleanAngle.match(/^is\s+(a|an|the)\s+(.+)$/i);
+  if (isArticleMatch) {
+    return `#${runner.runner_number} ${runner.name} gets the nod on top — ${isArticleMatch[1].toLowerCase()} ${isArticleMatch[2]}.`;
+  }
+
+  // Bare-verb fragment ("Looks...", "Arrives...", "Continues...", "Remains...", "Makes...", "Maps...") -> join naturally with "and ..."
+  if (VERB_LEAD_RE.test(cleanAngle)) {
+    const lower = `${cleanAngle.charAt(0).toLowerCase()}${cleanAngle.slice(1)}`;
+    return `#${runner.runner_number} ${runner.name} gets the nod on top and ${lower}.`;
+  }
+
+  return `#${runner.runner_number} ${runner.name} gets the nod on top. ${ensureSentenceEnding(capitalizeFirst(cleanAngle))}`;
 }
 
 function extractRaceClassTag(raceName?: string): string {
@@ -698,17 +770,6 @@ function buildVariedRaceOpener(race: RaceDoc, meeting: MeetingDoc, activeCount: 
   const isStrongWind =
     typeof windKmh === 'number' && !Number.isNaN(windKmh) && windKmh >= 25;
 
-  const extremeBits: string[] = [];
-  if (isHeavy) extremeBits.push(`a testing ${cond} surface`);
-  if (isStrongWind) {
-    const dir = weather?.wind_compass ? ` ${weather.wind_compass}` : '';
-    extremeBits.push(`a stiff ${Math.round(windKmh!)} km/h${dir} breeze`);
-  }
-
-  if (extremeBits.length > 0) {
-    return `Conditions will play a big role over ${race.distance}m with ${extremeBits.join(' and ')}.`;
-  }
-
   const classTag = extractRaceClassTag(race.name);
   const distWord =
     race.distance <= 1250
@@ -717,6 +778,33 @@ function buildVariedRaceOpener(race: RaceDoc, meeting: MeetingDoc, activeCount: 
       ? `${race.distance}m staying test`
       : `${race.distance}m contest`;
   const classPrefix = classTag ? `${classTag} ` : '';
+  const seed = hashString(
+    `${race.race_id || `${meeting.meeting_slug}-${race.race_number}`}|${race.distance}|${activeCount}|${classTag}`
+  );
+
+  const extremeBits: string[] = [];
+  if (isHeavy) extremeBits.push(`a testing ${cond} surface`);
+  if (isStrongWind) {
+    const dir = weather?.wind_compass ? ` ${weather.wind_compass}` : '';
+    extremeBits.push(`a stiff ${Math.round(windKmh!)} km/h${dir} breeze`);
+  }
+
+  if (extremeBits.length > 0) {
+    const heavyTemplates = isHeavy
+      ? [
+          `Conditions will play a big role over ${race.distance}m with ${extremeBits.join(' and ')}.`,
+          `Testing ${cond} ground over ${race.distance}m puts wet-track credentials front and centre in this ${classPrefix}${distWord}.`,
+          `Handling the ${cond} surface is half the battle across this ${activeCount}-horse ${classPrefix}${distWord}.`,
+          `Expect a real test of grit over ${race.distance}m with ${extremeBits.join(' and ')}.`,
+          `Wet-track form counts for plenty in this ${activeCount}-runner ${classPrefix}${distWord} on ${cond} ground.`,
+        ]
+      : [
+          `Conditions will play a big role over ${race.distance}m with ${extremeBits.join(' and ')}.`,
+          `A stiff breeze across the ${race.distance}m trip adds a tactical wrinkle to this ${classPrefix}${distWord}.`,
+          `Managing the wind could prove decisive across this ${activeCount}-horse ${classPrefix}${distWord}.`,
+        ];
+    return heavyTemplates[seed % heavyTemplates.length];
+  }
 
   const templates = [
     `An intriguing ${classPrefix}${distWord} of ${activeCount} runners with several genuine winning chances.`,
@@ -724,9 +812,11 @@ function buildVariedRaceOpener(race: RaceDoc, meeting: MeetingDoc, activeCount: 
     `Formlines tie together neatly in this ${classPrefix}${distWord}, setting up an open race.`,
     `Plenty of depth across the ${activeCount}-runner field for this ${classPrefix}${distWord}.`,
     `A well-matched ${activeCount}-horse ${classPrefix}${distWord} where settling position looks key.`,
+    `Key chances line up cleanly in this ${classPrefix}${distWord} of ${activeCount} starters.`,
+    `A competitive ${classPrefix}${distWord} where race shape and timing should decide the finish.`,
+    `Not much separates the leading hopes in this ${activeCount}-horse ${classPrefix}${distWord}.`,
   ];
 
-  const seed = hashString(race.race_id || `${meeting.meeting_slug}-${race.race_number}`);
   return templates[seed % templates.length];
 }
 
@@ -759,13 +849,11 @@ export function buildUnifiedRacePreview(
   // 2. Pace / tempo expectation (no bolded runner names here so Top 4 stand out cleanly once each)
   sentences.push(summarizeExpectedPace(race.scored_runners || []));
 
-  // 3. #1 Top Pick case
+  // 3. #1 Top Pick case (smoothly attaches bare-verb fragments instead of ". Is a ...")
   const p1 = topFour[0];
   if (p1) {
     const p1Angle = buildCompactAngle(p1, cond);
-    sentences.push(
-      `#${p1.runner_number} ${p1.name} gets the nod on top. ${ensureSentenceEnding(capitalizeFirst(p1Angle))}`
-    );
+    sentences.push(formatTopPickSentence(p1, p1Angle));
   }
 
   // 4. #2 Main Danger case (de-duplicated against generic "immediate danger" filler)

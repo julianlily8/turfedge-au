@@ -7,6 +7,8 @@ import {
   formatJumpTimeSydney,
   formatRunnerFlucStrip,
   formatSkipLabel,
+  getRunnerFlucSteps,
+  getRunnerIntermediateFlucSteps,
   getRunnerSingleTag,
 } from '../lib/plainLabels';
 import {
@@ -328,10 +330,11 @@ export function DesktopRaceView({
               Runner ({activeRunners.length}
               {scratchedRunners.length > 0 ? ` · ${scratchedRunners.length} Scr` : ''})
             </span>
-            <div className="flex shrink-0 items-center gap-2 pr-5">
-              <span className="w-[66px] text-center">Open</span>
-              <span className="w-[68px] text-center">Market</span>
-              <span className="w-[68px] text-center">Rated</span>
+            <div className="flex shrink-0 items-center gap-1.5 pr-5 xl:gap-2">
+              <span className="w-[58px] text-center xl:w-[64px]">Open</span>
+              <span className="hidden w-[96px] text-center lg:inline-block xl:w-[138px]">Flucs</span>
+              <span className="w-[64px] text-center xl:w-[68px]">Market</span>
+              <span className="w-[64px] text-center xl:w-[68px]">Rated</span>
             </div>
           </div>
 
@@ -349,7 +352,9 @@ export function DesktopRaceView({
                 race.final_sp_by_runner?.[String(runner.runner_number)] ??
                 race.final_sp_by_runner?.[runner.runner_number as unknown as string];
               const spVal = isResulted && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
-              const inlineFlucStrip = formatRunnerFlucStrip(runner, { maxPoints: 5 });
+              const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 5 });
+              const intermediateFlucs3 = getRunnerIntermediateFlucSteps(runner, 3);
+              const intermediateFlucs2 = intermediateFlucs3.slice(-2);
               const isUnderMinFloor =
                 (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
                 Boolean(isTopPick && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
@@ -492,21 +497,37 @@ export function DesktopRaceView({
                           )}
                         </div>
 
-                        {/* Line 4 (optional): Compact Sportsbet-style inline Flucs strip */}
-                        {inlineFlucStrip && (
+                        {/* Line 4 (Tablet Portrait < 1024px only): Compact colour-coded fluc trail */}
+                        {flucSeries && flucSeries.steps.length >= 2 && (
                           <div
                             data-testid="row-fluc-strip"
-                            className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]/85 tabular-nums"
+                            className="mt-0.5 flex flex-wrap items-center gap-x-1 text-[11px] tabular-nums lg:hidden"
                           >
-                            {inlineFlucStrip}
+                            {flucSeries.steps.map((st, idx) => (
+                              <span key={`${st.price}-${idx}`} className="inline-flex items-center gap-1">
+                                {idx > 0 && <span className="text-[var(--ink-muted)]/60">→</span>}
+                                <span
+                                  data-fluc-dir={st.direction}
+                                  className={
+                                    st.direction === 'firmer'
+                                      ? 'font-semibold text-[var(--pos)]'
+                                      : st.direction === 'drifter'
+                                      ? 'font-semibold text-[var(--neg)]'
+                                      : 'text-[var(--ink-muted)]'
+                                  }
+                                >
+                                  ${st.price.toFixed(2)}
+                                </span>
+                              </span>
+                            ))}
                           </div>
                         )}
                       </div>
                     </div>
 
-                    {/* Right: Open (permanent) | Market | Rated */}
-                    <div className="flex shrink-0 items-start gap-2 tabular-nums">
-                      <div className="flex h-9 w-[66px] items-center justify-center gap-1 text-xs font-semibold text-[var(--ink-muted)]">
+                    {/* Right: Open | Flucs (lg+) | Market | Rated */}
+                    <div className="flex shrink-0 items-start gap-1.5 tabular-nums xl:gap-2">
+                      <div className="flex h-9 w-[58px] items-center justify-center gap-0.5 text-xs font-semibold text-[var(--ink-muted)] xl:w-[64px] xl:gap-1">
                         <span>{runner.opening_win > 1 ? `$${runner.opening_win.toFixed(2)}` : '—'}</span>
                         <MoveArrow
                           direction={runner.market_fluc?.direction}
@@ -514,7 +535,59 @@ export function DesktopRaceView({
                         />
                       </div>
 
-                      <div className="flex w-[68px] flex-col items-center">
+                      {/* Desktop / Laptop Flucs Column (strictly right of OPEN, green shorter / red longer) */}
+                      <div
+                        data-testid="row-fluc-col"
+                        title={formatRunnerFlucStrip(runner) || 'Intermediate price fluctuations'}
+                        className="hidden h-9 w-[96px] items-center justify-center whitespace-nowrap text-[11px] tabular-nums lg:flex xl:w-[138px]"
+                      >
+                        {intermediateFlucs3.length === 0 ? (
+                          <span className="text-[var(--ink-muted)]/55">—</span>
+                        ) : (
+                          <>
+                            <span className="inline-flex items-center gap-0.5 xl:hidden">
+                              {intermediateFlucs2.map((st, idx) => (
+                                <span key={`${st.price}-${idx}`} className="inline-flex items-center gap-0.5">
+                                  {idx > 0 && <span className="text-[var(--ink-muted)]/55">→</span>}
+                                  <span
+                                    data-fluc-dir={st.direction}
+                                    className={
+                                      st.direction === 'firmer'
+                                        ? 'font-semibold text-[var(--pos)]'
+                                        : st.direction === 'drifter'
+                                        ? 'font-semibold text-[var(--neg)]'
+                                        : 'text-[var(--ink-muted)]'
+                                    }
+                                  >
+                                    ${st.price.toFixed(2)}
+                                  </span>
+                                </span>
+                              ))}
+                            </span>
+                            <span className="hidden items-center gap-0.5 xl:inline-flex">
+                              {intermediateFlucs3.map((st, idx) => (
+                                <span key={`${st.price}-${idx}`} className="inline-flex items-center gap-0.5">
+                                  {idx > 0 && <span className="text-[var(--ink-muted)]/55">→</span>}
+                                  <span
+                                    data-fluc-dir={st.direction}
+                                    className={
+                                      st.direction === 'firmer'
+                                        ? 'font-semibold text-[var(--pos)]'
+                                        : st.direction === 'drifter'
+                                        ? 'font-semibold text-[var(--neg)]'
+                                        : 'text-[var(--ink-muted)]'
+                                    }
+                                  >
+                                    ${st.price.toFixed(2)}
+                                  </span>
+                                </span>
+                              ))}
+                            </span>
+                          </>
+                        )}
+                      </div>
+
+                      <div className="flex w-[64px] flex-col items-center xl:w-[68px]">
                         <div
                           className="font-display flex h-9 w-full items-center justify-center rounded bg-[var(--market-pill)] text-base font-bold text-[var(--ink)]"
                           title="Live Market Odds"
@@ -533,7 +606,7 @@ export function DesktopRaceView({
                         )}
                       </div>
 
-                      <div className="flex w-[68px] flex-col items-center">
+                      <div className="flex w-[64px] flex-col items-center xl:w-[68px]">
                         <div
                           className="font-display flex h-9 w-full items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-base font-bold text-[var(--rated-text)]"
                           title={

@@ -430,40 +430,60 @@ export function MobileModelView({
                   Tap Full Audit above to load runner-level factor telemetry.
                 </p>
               ) : (
-                factorHealth.factors.map((f) => (
-                  <div
-                    key={f.key}
-                    className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/55 p-2.5 text-xs tabular-nums"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-[var(--ink)]">{f.label}</span>
-                      {f.isConstant ? (
-                        <span
-                          data-testid="constant-factor-badge"
-                          className="inline-flex items-center gap-1 rounded border border-[var(--brand-coral)]/50 bg-[var(--value-tint)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--brand-coral-text)]"
-                        >
-                          <AlertTriangle className="h-3 w-3" /> Constant
-                        </span>
-                      ) : (
-                        <span className="font-semibold text-[var(--ink)]">
-                          {f.coveragePct.toFixed(0)}%
-                        </span>
-                      )}
-                    </div>
-                    <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
-                      <span>
-                        Mean {f.meanScore !== null ? f.meanScore.toFixed(2) : '—'} ±{' '}
-                        {f.stdDev !== null ? f.stdDev.toFixed(2) : '—'}
-                      </span>
-                      <span>
-                        Hit Δ{' '}
-                        {f.winRateDeltaPp !== null
-                          ? `${f.winRateDeltaPp > 0 ? '+' : ''}${f.winRateDeltaPp.toFixed(1)}pp`
-                          : '—'}
-                      </span>
-                    </div>
+                <>
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-2.5 py-1.5 text-[10.5px] font-semibold text-[var(--ink-muted)]">
+                    <span className="inline-flex items-center gap-1">
+                      <span>Avg Score (Spread)</span>
+                      <InfoPopover
+                        label="About Avg Score and Spread"
+                        iconClassName="h-3 w-3"
+                        content="Average score out of 10 (5.0 = neutral). ± shows the typical spread around the average; SD 0.00 means the factor is stuck at a constant score."
+                      />
+                    </span>
+                    <span className="inline-flex items-center gap-1">
+                      <span>Win Rate Gap</span>
+                      <InfoPopover
+                        label="About Win Rate Gap"
+                        iconClassName="h-3 w-3"
+                        content="Hit = win rate; Δ = difference (high-scoring group minus low-scoring group); pp = percentage points (e.g., +28.7pp = 28.7 percentage points higher win rate, not a relative %). A dash (—) means too few races in either group to compare yet."
+                      />
+                    </span>
                   </div>
-                ))
+                  {factorHealth.factors.map((f) => (
+                    <div
+                      key={f.key}
+                      className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/55 p-2.5 text-xs tabular-nums"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[var(--ink)]">{f.label}</span>
+                        {f.isConstant ? (
+                          <span
+                            data-testid="constant-factor-badge"
+                            className="inline-flex items-center gap-1 rounded border border-[var(--brand-coral)]/50 bg-[var(--value-tint)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--brand-coral-text)]"
+                          >
+                            <AlertTriangle className="h-3 w-3" /> Constant
+                          </span>
+                        ) : (
+                          <span className="font-semibold text-[var(--ink)]">
+                            {f.coveragePct.toFixed(0)}%
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+                        <span>
+                          Avg {f.meanScore !== null ? f.meanScore.toFixed(2) : '—'} ±{' '}
+                          {f.stdDev !== null ? f.stdDev.toFixed(2) : '—'}
+                        </span>
+                        <span>
+                          Gap{' '}
+                          {f.winRateDeltaPp !== null
+                            ? `${f.winRateDeltaPp > 0 ? '+' : ''}${f.winRateDeltaPp.toFixed(1)}pp`
+                            : '—'}
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </>
               )}
             </div>
           )}
