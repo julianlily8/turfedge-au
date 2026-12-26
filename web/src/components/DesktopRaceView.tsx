@@ -3,6 +3,8 @@ import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
 import type { RunnerNoVigEdge } from '../lib/modelMetrics';
 import {
+  classifyRunnerMarketMove,
+  formatFlucStepTooltip,
   formatFormString,
   formatJumpTimeSydney,
   formatRunnerFlucStrip,
@@ -42,32 +44,6 @@ const SORT_OPTIONS: { key: RunnerSortMode; label: string }[] = [
   { key: 'market', label: 'Market' },
   { key: 'edge', label: 'Edge' },
 ];
-
-function MoveArrow({ direction, pct }: { direction?: string; pct?: number }) {
-  if (direction === 'Firmer') {
-    return (
-      <span
-        title={`Firming${pct ? ` (+${pct.toFixed(0)}%)` : ''}`}
-        aria-label="Firming"
-        className="text-[10px] font-bold text-[var(--pos)]"
-      >
-        ▲
-      </span>
-    );
-  }
-  if (direction === 'Drifter') {
-    return (
-      <span
-        title={`Drifting${pct ? ` (${pct.toFixed(0)}%)` : ''}`}
-        aria-label="Drifting"
-        className="text-[10px] font-bold text-[var(--neg)]"
-      >
-        ▼
-      </span>
-    );
-  }
-  return <span className="inline-block w-2.5" aria-hidden="true" />;
-}
 
 function medalBadgeClass(pos: number): string {
   if (pos === 1) return 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]';
@@ -344,6 +320,7 @@ export function DesktopRaceView({
               const isTopPick = Boolean(winSel && winSel.runner_number === runner.runner_number);
               const isFav = favRunnerNumber === runner.runner_number;
               const noVigEdge = noVigEdges.get(runner.runner_number) ?? null;
+              const marketMove = classifyRunnerMarketMove(runner);
               const tag = getRunnerSingleTag(runner, winSel, noVigEdge);
               const formStr = formatFormString(runner.last_twenty_starts);
               const finishPos = finishPosByRunner.get(runner.runner_number);
@@ -452,13 +429,19 @@ export function DesktopRaceView({
                               )}
                             </>
                           ) : (
-                            tag &&
-                            tag.tone !== 'lean' && (
+                            tag && (
                               <span
+                                data-testid={
+                                  tag.tone === 'firming' || tag.tone === 'drifting'
+                                    ? 'runner-move-pill'
+                                    : undefined
+                                }
                                 title={tag.title}
                                 className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
                                   tag.tone === 'firming'
                                     ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                                    : tag.tone === 'drifting'
+                                    ? 'border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
                                     : tag.tone === 'stewards'
                                     ? 'border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] text-[var(--tag-stewards-text)]'
                                     : 'border-[var(--hairline)] bg-[var(--market-pill)] text-[var(--ink-muted)]'
@@ -468,6 +451,23 @@ export function DesktopRaceView({
                               </span>
                             )
                           )}
+                          {/* If a Watch tag took the primary slot on a strong mover, still surface Firming/Drifting cleanly */}
+                          {!fastForm &&
+                            tag &&
+                            tag.tone === 'watch' &&
+                            marketMove.pillLabel && (
+                              <span
+                                data-testid="runner-move-pill"
+                                title={marketMove.tooltip}
+                                className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                                  marketMove.direction === 'firming'
+                                    ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                                    : 'border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
+                                }`}
+                              >
+                                {marketMove.pillLabel}
+                              </span>
+                            )}
                         </div>
 
                         {/* Line 2: W: weight · J: jockey */}
@@ -508,6 +508,7 @@ export function DesktopRaceView({
                                 {idx > 0 && <span className="text-[var(--ink-muted)]/60">→</span>}
                                 <span
                                   data-fluc-dir={st.direction}
+                                  title={formatFlucStepTooltip(st)}
                                   className={
                                     st.direction === 'firmer'
                                       ? 'font-semibold text-[var(--pos)]'
@@ -527,18 +528,16 @@ export function DesktopRaceView({
 
                     {/* Right: Open | Flucs (lg+) | Market | Rated */}
                     <div className="flex shrink-0 items-start gap-1.5 tabular-nums xl:gap-2">
-                      <div className="flex h-9 w-[58px] items-center justify-center gap-0.5 text-xs font-semibold text-[var(--ink-muted)] xl:w-[64px] xl:gap-1">
-                        <span>{runner.opening_win > 1 ? `$${runner.opening_win.toFixed(2)}` : '—'}</span>
-                        <MoveArrow
-                          direction={runner.market_fluc?.direction}
-                          pct={runner.market_fluc?.fluc_pct}
-                        />
+                      <div
+                        data-testid="row-open-cell"
+                        className="flex h-9 w-[58px] items-center justify-center text-xs font-semibold text-[var(--ink-muted)] xl:w-[64px]"
+                      >
+                        {runner.opening_win > 1 ? `$${runner.opening_win.toFixed(2)}` : '—'}
                       </div>
 
                       {/* Desktop / Laptop Flucs Column (strictly right of OPEN, green shorter / red longer) */}
                       <div
                         data-testid="row-fluc-col"
-                        title={formatRunnerFlucStrip(runner) || 'Intermediate price fluctuations'}
                         className="hidden h-9 w-[96px] items-center justify-center whitespace-nowrap text-[11px] tabular-nums lg:flex xl:w-[138px]"
                       >
                         {intermediateFlucs3.length === 0 ? (
@@ -551,6 +550,7 @@ export function DesktopRaceView({
                                   {idx > 0 && <span className="text-[var(--ink-muted)]/55">→</span>}
                                   <span
                                     data-fluc-dir={st.direction}
+                                    title={formatFlucStepTooltip(st)}
                                     className={
                                       st.direction === 'firmer'
                                         ? 'font-semibold text-[var(--pos)]'
@@ -570,6 +570,7 @@ export function DesktopRaceView({
                                   {idx > 0 && <span className="text-[var(--ink-muted)]/55">→</span>}
                                   <span
                                     data-fluc-dir={st.direction}
+                                    title={formatFlucStepTooltip(st)}
                                     className={
                                       st.direction === 'firmer'
                                         ? 'font-semibold text-[var(--pos)]'

@@ -4,7 +4,9 @@ import type { AuditFactor, RaceDoc, ScoredRunner } from '../lib/types';
 import { FACTOR_DEFINITIONS, NEUTRAL_SCORE, NO_DATA_LABEL } from '../lib/localScorer23pt';
 import {
   FORM_GROUP_ORDER,
+  classifyRunnerMarketMove,
   cleanFactorReason,
+  formatFlucStepTooltip,
   formatFormString,
   formatRunnerFlucStrip,
   getFormGroupForFactor,
@@ -83,8 +85,7 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
   const currentPrice = runner.live_win > 1 ? runner.live_win : null;
   const formStr = formatFormString(runner.last_twenty_starts);
 
-  const flucDir = runner.market_fluc?.direction || 'Steady';
-  const flucPct = runner.market_fluc?.fluc_pct ?? 0;
+  const marketMove = classifyRunnerMarketMove(runner);
   const flucChain = formatRunnerFlucStrip(runner);
   const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 6 });
   const isLockedOrResulted = Boolean(
@@ -218,19 +219,22 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
           </div>
 
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
-            <span>
+            <span title={marketMove.tooltip}>
               Market move:{' '}
               <strong
+                data-testid="drawer-market-move"
                 className={
-                  flucDir === 'Firmer'
+                  marketMove.direction === 'firming'
                     ? 'text-[var(--pos)]'
-                    : flucDir === 'Drifter'
+                    : marketMove.direction === 'drifting'
                     ? 'text-[var(--neg)]'
                     : 'text-[var(--ink)]'
                 }
               >
-                {flucDir}
-                {Math.abs(flucPct) >= 1 ? ` (${flucPct > 0 ? '+' : ''}${flucPct.toFixed(0)}%)` : ''}
+                {marketMove.drawerLabel}
+                {Math.abs(marketMove.movePct) >= 1
+                  ? ` (${marketMove.movePct > 0 ? '+' : ''}${marketMove.movePct.toFixed(0)}%)`
+                  : ''}
               </strong>
             </span>
             <span>
@@ -253,6 +257,7 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
                   {idx > 0 && <span className="text-[var(--ink-muted)]/55">→</span>}
                   <span
                     data-fluc-dir={st.direction}
+                    title={formatFlucStepTooltip(st)}
                     className={
                       st.direction === 'firmer'
                         ? 'font-semibold text-[var(--pos)]'

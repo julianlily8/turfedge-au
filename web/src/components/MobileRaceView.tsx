@@ -3,6 +3,8 @@ import { ChevronDown, ChevronUp, Wind } from 'lucide-react';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
 import type { RunnerNoVigEdge } from '../lib/modelMetrics';
 import {
+  classifyRunnerMarketMove,
+  formatFlucStepTooltip,
   formatFormString,
   formatJumpTimeSydney,
   formatRailPosition,
@@ -292,8 +294,7 @@ export function MobileRaceView({
             activeRace.final_sp_by_runner?.[runner.runner_number as unknown as string];
           const spVal = isResulted && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
           const compositeInt = getDisplayCompositeScore(runner);
-          const flucDir = runner.market_fluc?.direction || 'Steady';
-          const flucPct = runner.market_fluc?.fluc_pct ?? 0;
+          const marketMove = classifyRunnerMarketMove(runner);
           const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 4 });
           const inlineFlucStrip = formatRunnerFlucStrip(runner, { maxPoints: 4 });
           const isUnderMinFloor =
@@ -351,6 +352,19 @@ export function MobileRaceView({
                       {isTopPick && winSel?.skipped && (
                         <span className="rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-1 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)]">
                           {formatSkipLabel(winSel.skip_reason, winSel.skip_badge)}
+                        </span>
+                      )}
+                      {marketMove.pillLabel && (
+                        <span
+                          data-testid="runner-move-pill"
+                          title={marketMove.tooltip}
+                          className={`rounded border px-1.5 py-0.5 text-[9.5px] font-semibold leading-none ${
+                            marketMove.direction === 'firming'
+                              ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                              : 'border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
+                          }`}
+                        >
+                          {marketMove.pillLabel}
                         </span>
                       )}
                     </div>
@@ -438,6 +452,7 @@ export function MobileRaceView({
                           {idx > 0 && <span className="text-[var(--ink-muted)]/60">→</span>}
                           <span
                             data-fluc-dir={st.direction}
+                            title={formatFlucStepTooltip(st)}
                             className={
                               st.direction === 'firmer'
                                 ? 'font-semibold text-[var(--pos)]'
@@ -463,16 +478,19 @@ export function MobileRaceView({
                     runner.live_win > 1 &&
                     Math.abs(runner.opening_win - runner.live_win) >= 0.05 && (
                       <span
+                        title={marketMove.tooltip}
                         className={`shrink-0 font-semibold ${
-                          flucDir === 'Firmer'
+                          marketMove.direction === 'firming'
                             ? 'text-[var(--pos)]'
-                            : flucDir === 'Drifter'
+                            : marketMove.direction === 'drifting'
                             ? 'text-[var(--neg)]'
                             : 'text-[var(--ink-muted)]'
                         }`}
                       >
-                        {flucDir}
-                        {Math.abs(flucPct) >= 1 ? ` (${flucPct > 0 ? '+' : ''}${flucPct.toFixed(0)}%)` : ''}
+                        {marketMove.drawerLabel}
+                        {Math.abs(marketMove.movePct) >= 1
+                          ? ` (${marketMove.movePct > 0 ? '+' : ''}${marketMove.movePct.toFixed(0)}%)`
+                          : ''}
                       </span>
                     )}
                 </div>

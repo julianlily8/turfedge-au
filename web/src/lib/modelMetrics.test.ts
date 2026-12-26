@@ -148,9 +148,9 @@ describe('computeRaceNoVigEdges & $151 cap immunity', () => {
     expect(e5.edgePct).toBeLessThan(-40);
     expect(e5.isModelLean).toBe(false);
 
-    // Runner row tag must surface '+14.5% vs. fair' on r1 and NEVER flag the $201 capped longshot
-    expect(getRunnerSingleTag(r1, null, e1)?.label).toBe('+14.5% vs. fair');
-    expect(getRunnerSingleTag(r5, null, e5)).toBeNull();
+    // Runner row tag surfaces 'Firming' on r1 (not swallowed by model lean) and NEVER flags the $201 capped longshot as a model lean
+    expect(getRunnerSingleTag(r1, null, e1)?.label).toBe('Firming');
+    expect(getRunnerSingleTag(r5, null, e5)?.tone).not.toBe('lean');
   });
 
   it('prevents $151 rated_price cap from creating fake overlays in localScorer23pt', () => {

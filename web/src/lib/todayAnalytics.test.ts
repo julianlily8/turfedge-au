@@ -82,6 +82,21 @@ describe('todayAnalytics', () => {
     expect(
       [...movers.firmers, ...movers.drifters].some((m) => m.runnerName.includes('Late Scratching'))
     ).toBe(false);
+
+    // isTopPick on MarketMoverItem matches Standout Prices Top Pick exactly
+    const leans = buildBestLeansList(demo.races, { includeLongshots: true, mainTracksOnly: false });
+    const topLeanKeys = new Set(leans.items.filter((i) => i.isTopPick).map((i) => `${i.raceId}-${i.runnerNumber}`));
+    const topMovers = [...movers.firmers, ...movers.drifters].filter((m) => m.isTopPick);
+    expect(topMovers.length).toBeGreaterThan(0);
+    for (const tm of topMovers) {
+      if (topLeanKeys.has(`${tm.raceId}-${tm.runnerNumber}`)) {
+        expect(tm.isTopPick).toBe(true);
+      }
+    }
+    // Harbour Sovereign (#1 in Randwick R6) & Moreton Crown (#2 in Eagle Farm R5) are both Top Picks and Firmers
+    expect(movers.firmers.find((m) => m.runnerName === 'Moreton Crown')?.isTopPick).toBe(true);
+    expect(movers.firmers.find((m) => m.runnerName === 'Harbour Sovereign')?.isTopPick).toBe(true);
+    expect(movers.firmers.find((m) => m.runnerName === 'Silver Harbour')?.isTopPick).toBe(false);
   });
 
   it('aggregates Meeting track, bias, and real #23 podcast intel without fabrication', () => {

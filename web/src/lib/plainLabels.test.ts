@@ -2,8 +2,10 @@ import { describe, it, expect } from 'vitest';
 import { getDeterministicSilkSpec } from '../components/JockeySilk';
 import {
   classifyFlucStepDirection,
+  classifyRunnerMarketMove,
   cleanFactorReason,
   fixSingularPlural,
+  formatFlucStepTooltip,
   formatPlainBiasSummary,
   formatRailPosition,
   formatRunnerFlucStrip,
@@ -13,6 +15,7 @@ import {
   getPlainFactorLabel,
   getRunnerFlucSteps,
   getRunnerIntermediateFlucSteps,
+  getRunnerSingleTag,
   normalizeAllCapsSireNames,
 } from './plainLabels';
 import type { ScoredRunner } from './types';
@@ -200,6 +203,81 @@ describe('Formline plain-English helpers & deterministic silks', () => {
       '4.20:drifter',
       '3.60:firmer',
     ]);
+    expect(formatFlucStepTooltip(inter[0])).toBe('From $4.40 → $4.00 (firmed)');
+    expect(formatFlucStepTooltip(inter[1])).toBe('From $4.00 → $4.20 (drifted)');
+  });
+
+  it('classifies Firming, Drifting, and Steady consistently across row pills and drawer even on model leans', () => {
+    const narrowOpenings = {
+      runner_number: 2,
+      rank: 1,
+      opening_win: 4.8,
+      live_win: 3.2,
+    } as unknown as ScoredRunner;
+    const rugby = {
+      runner_number: 3,
+      rank: 2,
+      opening_win: 6.0,
+      live_win: 4.0,
+    } as unknown as ScoredRunner;
+    const ambassadors = {
+      runner_number: 6,
+      rank: 4,
+      opening_win: 7.0,
+      live_win: 8.0,
+    } as unknown as ScoredRunner;
+    const californiaGrass = {
+      runner_number: 1,
+      rank: 3,
+      opening_win: 3.8,
+      live_win: 3.8,
+    } as unknown as ScoredRunner;
+
+    expect(classifyRunnerMarketMove(narrowOpenings)).toMatchObject({
+      direction: 'firming',
+      pillLabel: 'Firming',
+      drawerLabel: 'Firming',
+      movePct: 50,
+    });
+    expect(classifyRunnerMarketMove(rugby)).toMatchObject({
+      direction: 'firming',
+      pillLabel: 'Firming',
+      drawerLabel: 'Firming',
+      movePct: 50,
+    });
+    expect(classifyRunnerMarketMove(ambassadors)).toMatchObject({
+      direction: 'drifting',
+      pillLabel: 'Drifting',
+      drawerLabel: 'Drifting',
+      movePct: -12.5,
+    });
+    expect(classifyRunnerMarketMove(californiaGrass)).toMatchObject({
+      direction: 'steady',
+      pillLabel: null,
+      drawerLabel: 'Steady',
+      movePct: 0,
+    });
+
+    // Even when a runner has a positive no-vig model lean, Firming/Drifting pills must NOT be swallowed!
+    const strongLean = {
+      runnerNumber: 2,
+      pNoVig: 0.27,
+      pModel: 0.31,
+      probDiffPp: 4.0,
+      overroundPct: 120.5,
+      isModelLean: true,
+      edgePct: 14.2,
+      fairOdds: 3.6,
+    };
+    expect(getRunnerSingleTag(narrowOpenings, null, strongLean)).toMatchObject({
+      label: 'Firming',
+      tone: 'firming',
+    });
+    expect(getRunnerSingleTag(ambassadors, null, strongLean)).toMatchObject({
+      label: 'Drifting',
+      tone: 'drifting',
+    });
+    expect(getRunnerSingleTag(californiaGrass, null, strongLean)).toBeNull();
   });
 
   it('generates stable, deterministic racing silks for every runner including debutants', () => {

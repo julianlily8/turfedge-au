@@ -311,6 +311,8 @@ export interface MarketMoverItem {
   direction: 'firmer' | 'drifter';
   /** Context vs Formline rated price */
   ratedContext: 'toward_rated' | 'past_rated' | 'above_rated' | 'below_rated';
+  /** True when this runner is Formline's #1 Top Pick in the race (same check as Standout Prices) */
+  isTopPick: boolean;
 }
 
 export interface MarketMoversResult {
@@ -339,6 +341,7 @@ export function buildMarketMovers(
   const drifters: MarketMoverItem[] = [];
 
   for (const race of upcoming) {
+    const top1 = getTopFourRunners(race.scored_runners || [])[0];
     const jumpLabel = formatJumpTimeSydney(race.advertised_start) || 'TBC';
     for (const r of race.scored_runners || []) {
       if (r.is_scratched) continue;
@@ -378,6 +381,7 @@ export function buildMarketMovers(
         movePct,
         direction: isFirmer ? 'firmer' : 'drifter',
         ratedContext,
+        isTopPick: Boolean(top1 && top1.runner_number === r.runner_number),
       };
       if (isFirmer) firmers.push(item);
       else drifters.push(item);

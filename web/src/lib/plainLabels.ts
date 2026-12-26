@@ -543,6 +543,95 @@ export interface FlucStep {
   direction: 'firmer' | 'drifter' | 'flat';
 }
 
+export function formatFlucStepTooltip(step: FlucStep): string {
+  if (step.prevPrice !== null && Number.isFinite(step.prevPrice)) {
+    if (step.direction === 'firmer') {
+      return `From $${step.prevPrice.toFixed(2)} → $${step.price.toFixed(2)} (firmed)`;
+    }
+    if (step.direction === 'drifter') {
+      return `From $${step.prevPrice.toFixed(2)} → $${step.price.toFixed(2)} (drifted)`;
+    }
+    return `Steady at $${step.price.toFixed(2)}`;
+  }
+  return `Opening price $${step.price.toFixed(2)}`;
+}
+
+export const MARKET_MOVE_THRESHOLD_PCT = 10;
+
+export interface RunnerMarketMove {
+  direction: 'firming' | 'drifting' | 'steady';
+  /** Pill text shown beside runner name on Racecards (null when Steady) */
+  pillLabel: 'Firming' | 'Drifting' | null;
+  /** Label shown in RunnerAuditDrawer & mobile footer ("Firming" | "Drifting" | "Steady") */
+  drawerLabel: 'Firming' | 'Drifting' | 'Steady';
+  /** Signed implied-probability % shift: positive = firming, negative = drifting */
+  movePct: number;
+  /** Plain-English explanation tooltip */
+  tooltip: string;
+}
+
+/**
+ * Single source of truth for OPEN -> MARKET movement used by Racecard row pills
+ * (Desktop, Tablet & Mobile) AND RunnerAuditDrawer `Market move:` readouts.
+ * Uses consistent >= +10% (Firming) / <= -10% (Drifting) implied-probability shift.
+ */
+export function classifyRunnerMarketMove(
+  runner: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'market_fluc'>
+): RunnerMarketMove {
+  const openVal =
+    typeof runner.opening_win === 'number' && Number.isFinite(runner.opening_win) && runner.opening_win > 1.0
+      ? runner.opening_win
+      : typeof runner.market_fluc?.opening_win === 'number' && runner.market_fluc.opening_win > 1.0
+      ? runner.market_fluc.opening_win
+      : null;
+  const liveVal =
+    typeof runner.live_win === 'number' && Number.isFinite(runner.live_win) && runner.live_win > 1.0
+      ? runner.live_win
+      : typeof runner.market_fluc?.live_win === 'number' && runner.market_fluc.live_win > 1.0
+      ? runner.market_fluc.live_win
+      : null;
+
+  let movePct = 0;
+  if (openVal !== null && liveVal !== null) {
+    movePct = Math.round(((openVal / liveVal) - 1) * 1000) / 10;
+  } else if (typeof runner.market_fluc?.fluc_pct === 'number' && Number.isFinite(runner.market_fluc.fluc_pct)) {
+    movePct = Math.round(runner.market_fluc.fluc_pct * 10) / 10;
+  }
+
+  const pricePair =
+    openVal !== null && liveVal !== null ? `$${openVal.toFixed(2)} to $${liveVal.toFixed(2)}` : '';
+
+  if (movePct >= MARKET_MOVE_THRESHOLD_PCT) {
+    return {
+      direction: 'firming',
+      pillLabel: 'Firming',
+      drawerLabel: 'Firming',
+      movePct,
+      tooltip: pricePair
+        ? `Implied win chance rose ${Math.abs(Math.round(movePct))}% as odds shortened from ${pricePair}`
+        : `Firming (+${Math.round(movePct)}%)`,
+    };
+  }
+  if (movePct <= -MARKET_MOVE_THRESHOLD_PCT) {
+    return {
+      direction: 'drifting',
+      pillLabel: 'Drifting',
+      drawerLabel: 'Drifting',
+      movePct,
+      tooltip: pricePair
+        ? `Implied win chance fell ${Math.abs(Math.round(movePct))}% as odds drifted from ${pricePair}`
+        : `Drifting (${Math.round(movePct)}%)`,
+    };
+  }
+  return {
+    direction: 'steady',
+    pillLabel: null,
+    drawerLabel: 'Steady',
+    movePct,
+    tooltip: pricePair ? `Steady in betting (${pricePair})` : 'Steady in betting',
+  };
+}
+
 export interface RunnerFlucSeries {
   steps: FlucStep[];
   hasExplicitOpen: boolean;
@@ -677,18 +766,19 @@ export function formatRunnerFlucStrip(
 
 export interface RunnerSingleTag {
   label: string;
-  tone: 'lean' | 'firming' | 'stewards' | 'watch';
+  tone: 'lean' | 'firming' | 'drifting' | 'stewards' | 'watch';
   title?: string;
 }
 
 /**
- * Returns at most ONE quiet plain-English tag per runner row on Racecards:
- *   Over $15 · Watch  |  +X.X% vs. fair (model lean)  |  Firming  |  Stewards
+ * Returns at most ONE quiet plain-English non-market tag per runner row on Racecards
+ * (Watch / Stewards), while Firming/Drifting market-move pills are driven consistently
+ * by `classifyRunnerMarketMove()` so model leans never swallow Firming/Drifting badges.
  */
 export function getRunnerSingleTag(
   runner: ScoredRunner,
   winSel?: WinSelection | null,
-  noVigEdge?: RunnerNoVigEdge | null
+  _noVigEdge?: RunnerNoVigEdge | null
 ): RunnerSingleTag | null {
   const isTopSelection = Boolean(winSel && winSel.runner_number === runner.runner_number);
   if (isTopSelection && winSel?.skipped) {
@@ -700,15 +790,12 @@ export function getRunnerSingleTag(
   if (runner.live_win > 15 && runner.rank === 1) {
     return { label: 'Over $15 · Watch', tone: 'watch' };
   }
-  if (noVigEdge?.isModelLean) {
-    return {
-      label: `+${noVigEdge.edgePct.toFixed(1)}% vs. fair`,
-      tone: 'lean',
-      title: `Model lean vs. 100% no-vig market (fair $${noVigEdge.fairOdds.toFixed(2)}) — not a retail +EV bet`,
-    };
+  const move = classifyRunnerMarketMove(runner);
+  if (move.pillLabel === 'Firming') {
+    return { label: 'Firming', tone: 'firming', title: move.tooltip };
   }
-  if (runner.market_fluc?.direction === 'Firmer' && (runner.market_fluc.fluc_pct ?? 0) >= 12) {
-    return { label: 'Firming', tone: 'firming' };
+  if (move.pillLabel === 'Drifting') {
+    return { label: 'Drifting', tone: 'drifting', title: move.tooltip };
   }
   const aud: AuditFactor[] = runner.locked_audit_23pt || runner.audit_23pt || [];
   const stewards = aud.find((a) => a.key === 'stewards_comments');

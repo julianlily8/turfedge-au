@@ -698,8 +698,18 @@ export function DesktopTodayView({
                                 size={30}
                               />
                               <div className="min-w-0">
-                                <div className="truncate text-xs font-bold leading-tight text-[var(--ink)]">
-                                  #{m.runnerNumber} {m.runnerName}
+                                <div className="flex items-center gap-1.5 leading-tight">
+                                  <span className="truncate text-xs font-bold text-[var(--ink)]">
+                                    #{m.runnerNumber} {m.runnerName}
+                                  </span>
+                                  {m.isTopPick && (
+                                    <span
+                                      data-testid="mover-top-pick-pill"
+                                      className="shrink-0 rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-white"
+                                    >
+                                      Top Pick
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="mt-0.5 truncate text-[11px] leading-tight text-[var(--ink-muted)]">
                                   {m.meetingName} R{m.raceNumber}
