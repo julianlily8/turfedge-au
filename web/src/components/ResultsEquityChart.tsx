@@ -10,7 +10,11 @@ import {
   CartesianGrid,
   ReferenceLine,
 } from 'recharts';
-import type { EquityPoint } from '../lib/resultsAnalytics';
+import {
+  computeEquityXAxisTicks,
+  computeNiceDollarAxis,
+  type EquityPoint,
+} from '../lib/resultsAnalytics';
 
 interface Props {
   points: EquityPoint[];
@@ -145,10 +149,15 @@ export function ResultsEquityChart({
   }
   const minVal = Math.min(...values);
   const maxVal = Math.max(...values);
-  const pad = Math.max(10, Math.ceil((maxVal - minVal) * 0.14));
+  const yAxis = computeNiceDollarAxis(minVal, maxVal);
 
-  const xTickInterval =
-    points.length <= 6 ? 0 : Math.max(0, Math.floor(points.length / (compact ? 4 : 6)) - 1);
+  const maxXTicks = compact ? 4 : 6;
+  const xTicks = computeEquityXAxisTicks(points, maxXTicks);
+  const labelByIndex = new Map<number, string>();
+  for (const p of points) {
+    labelByIndex.set(p.index, p.shortLabel);
+  }
+  const xDomainMax = Math.max(1, points[points.length - 1]?.index ?? 1);
 
   return (
     <div className="w-full min-w-0" style={{ height }} data-testid="results-equity-chart">
@@ -157,7 +166,7 @@ export function ResultsEquityChart({
           data={points}
           margin={{
             top: 8,
-            right: compact ? 8 : 12,
+            right: compact ? 22 : 24,
             left: compact ? 2 : 4,
             bottom: 2,
           }}
@@ -170,15 +179,20 @@ export function ResultsEquityChart({
           </defs>
           <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={gridStroke} />
           <XAxis
-            dataKey="shortLabel"
+            dataKey="index"
+            type="number"
+            domain={[1, xDomainMax]}
+            ticks={xTicks}
+            tickFormatter={(val: number) => labelByIndex.get(val) ?? ''}
             tick={{ fontSize: 10, fill: tickColor }}
             axisLine={false}
             tickLine={false}
-            interval={xTickInterval}
-            minTickGap={compact ? 30 : 36}
+            interval="preserveStartEnd"
+            padding={{ left: 6, right: 12 }}
           />
           <YAxis
-            domain={[Math.floor(minVal - pad), Math.ceil(maxVal + pad)]}
+            domain={yAxis.domain}
+            ticks={yAxis.ticks}
             tickFormatter={fmtAxisDollar}
             tick={{ fontSize: 10, fill: tickColor }}
             axisLine={false}

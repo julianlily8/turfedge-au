@@ -201,11 +201,14 @@ export function computeClvAndCalibration(
       brierSum += br;
       calibrationSampleCount += 1;
 
-      // 3. Paired Legacy (shadow_v1_0) comparison when viewing v1.2 / v1.1
+      // 3. Paired Legacy (shadow_v1_0) comparison when viewing v1.2 / v1.1.
+      // Proper binary scoring rules (Log-Loss / Brier) are only apples-to-apples on the SAME horse/event;
+      // comparing different horses penalizes whichever model picks more mid-priced winners (y=1 at p<0.5).
       if (compareShadow && getSettlementModelVersion(s) !== 'v1.0') {
         const shW = s.shadow_v1_0?.win_all;
         if (
           shW &&
+          shW.runner_number === w.runner_number &&
           !shW.void &&
           !shW.scratched &&
           !shW.skipped &&

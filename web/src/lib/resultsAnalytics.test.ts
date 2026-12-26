@@ -5,6 +5,8 @@ import {
   classifyOddsBand,
   computeDailyPnlEntries,
   computeDimensionBreakdowns,
+  computeEquityXAxisTicks,
+  computeNiceDollarAxis,
   computeReconciledSummary,
   filterSettlementsByTimeframe,
   filterTicketRows,
@@ -214,8 +216,32 @@ describe('resultsAnalytics', () => {
     const summary = computeReconciledSummary([], {});
     expect(summary.potPct).toBe(0);
     expect(summary.strikeRatePct).toBe(0);
+    expect(summary.avgWinOdds).toBeNull();
     expect(buildEquityCurveSeries([], {}, true).points).toEqual([]);
     expect(computeDimensionBreakdowns([], stateLookup, {}).state).toEqual([]);
     expect(computeDailyPnlEntries([], {})).toEqual([]);
+  });
+
+  it('computes nice round $0-anchored Y-axis ticks and unique-date X-axis transition ticks', () => {
+    const negAxis = computeNiceDollarAxis(-145, 0);
+    expect(negAxis.ticks).toContain(0);
+    expect(negAxis.ticks).toEqual([-150, -100, -50, 0]);
+
+    const mixedAxis = computeNiceDollarAxis(-65, 219.5);
+    expect(mixedAxis.ticks).toContain(0);
+    expect(mixedAxis.step % 50).toBe(0);
+
+    // 4 races on 23 Dec + 3 races on 26 Dec -> only 2 date transition ticks (index 1 and index 5)
+    const docs: SettlementDoc[] = [
+      ...Array.from({ length: 4 }, (_, i) =>
+        makeRace({ settlement_id: `d1-${i}`, date: '2026-12-23', race_number: i + 1 })
+      ),
+      ...Array.from({ length: 3 }, (_, i) =>
+        makeRace({ settlement_id: `d2-${i}`, date: '2026-12-26', race_number: i + 1 })
+      ),
+    ];
+    const eq = buildEquityCurveSeries(docs, {}, false);
+    const xTicks = computeEquityXAxisTicks(eq.points, 6);
+    expect(xTicks).toEqual([1, 5]);
   });
 });

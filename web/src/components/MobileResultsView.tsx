@@ -204,47 +204,30 @@ export function MobileResultsView({
 
       {/* Compact Hero P/L + Equity Chart Card */}
       <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
-        <div className="flex items-baseline justify-between gap-2">
-          <div>
-            <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-              Top Picks · $10 Flat
-            </div>
-            <div className="mt-0.5 flex items-baseline gap-2">
-              <span
-                data-testid="hero-net-pnl"
-                className={`font-display text-2xl font-bold tracking-tight tabular-nums ${
-                  summary.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
-                }`}
-              >
-                {fmtSigned(summary.netProfit)}
-              </span>
-              <span
-                data-testid="hero-pot"
-                className={`rounded border px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
-                  summary.potPct >= 0
-                    ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
-                    : 'border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
-                }`}
-              >
-                {fmtSignedPot(summary.potPct)}
-              </span>
-            </div>
+        <div>
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            Top Picks · $10 Flat
           </div>
-
-          {equitySeries.hasLegacySeries && (
-            <button
-              type="button"
-              onClick={onToggleLegacyOverlay}
-              aria-pressed={showLegacyOverlay}
-              className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold ${
-                showLegacyOverlay
-                  ? 'border-[#0D3B4C] bg-[var(--rated-bg)] text-[var(--rated-text)]'
-                  : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
+          <div className="mt-0.5 flex flex-wrap items-baseline gap-2">
+            <span
+              data-testid="hero-net-pnl"
+              className={`font-display text-2xl font-bold tracking-tight tabular-nums ${
+                summary.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
               }`}
             >
-              vs. Legacy
-            </button>
-          )}
+              {fmtSigned(summary.netProfit)}
+            </span>
+            <span
+              data-testid="hero-pot"
+              className={`rounded border px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                summary.potPct >= 0
+                  ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                  : 'border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
+              }`}
+            >
+              {fmtSignedPot(summary.potPct)} POT
+            </span>
+          </div>
         </div>
 
         <p
@@ -270,30 +253,48 @@ export function MobileResultsView({
           </div>
         )}
 
-        {/* Horizontal Timeframe Pills */}
+        {/* Horizontal Chart Control Row: Timeframe Pills + inline vs. Legacy Toggle */}
         <div className="no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto">
-          {TIMEFRAME_PILLS.map((tf) => {
-            const count = timeframeCounts[tf.key];
-            const active = timeframe === tf.key;
-            const disabled = tf.key !== 'all' && count === 0;
-            return (
-              <button
-                key={tf.key}
-                type="button"
-                disabled={disabled}
-                onClick={() => onTimeframeChange(tf.key)}
-                className={`min-h-[40px] flex-1 rounded-md border text-xs font-semibold transition ${
-                  active
-                    ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
-                    : disabled
-                    ? 'cursor-not-allowed border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]/40'
-                    : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
-                }`}
-              >
-                {tf.label}
-              </button>
-            );
-          })}
+          <div className="flex flex-1 items-center gap-1" role="group" aria-label="Timeframe">
+            {TIMEFRAME_PILLS.map((tf) => {
+              const count = timeframeCounts[tf.key];
+              const active = timeframe === tf.key;
+              const disabled = tf.key !== 'all' && count === 0;
+              return (
+                <button
+                  key={tf.key}
+                  type="button"
+                  disabled={disabled}
+                  onClick={() => onTimeframeChange(tf.key)}
+                  className={`min-h-[40px] flex-1 rounded-md border px-2 text-xs font-semibold transition ${
+                    active
+                      ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
+                      : disabled
+                      ? 'cursor-not-allowed border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]/40'
+                      : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {tf.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {equitySeries.hasLegacySeries && subTab === 'overview' && (
+            <button
+              type="button"
+              onClick={onToggleLegacyOverlay}
+              aria-pressed={showLegacyOverlay}
+              className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold transition ${
+                showLegacyOverlay
+                  ? 'border-[#0D3B4C] bg-[var(--rated-bg)] text-[var(--rated-text)]'
+                  : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
+              }`}
+            >
+              <span className="inline-block h-0.5 w-2.5 border-t-2 border-dashed border-current" />
+              Legacy
+            </button>
+          )}
         </div>
       </section>
 
@@ -396,6 +397,20 @@ export function MobileResultsView({
                     {clvCal.logLoss !== null ? clvCal.logLoss.toFixed(3) : '—'} ·{' '}
                     {clvCal.brier !== null ? clvCal.brier.toFixed(3) : '—'}
                   </div>
+                  {clvCal.logLossDelta !== null && clvCal.pairedShadowCount > 0 && (
+                    <div
+                      title={`Same-pick calibration delta across ${clvCal.pairedShadowCount} shared-pick races (negative = better)`}
+                      className={`mt-0.5 text-[10px] font-semibold ${
+                        clvCal.logLossDelta <= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                      }`}
+                    >
+                      vs. Legacy {clvCal.logLossDelta > 0 ? '+' : ''}
+                      {clvCal.logLossDelta.toFixed(3)}{' '}
+                      <span className="font-normal text-[var(--ink-muted)]">
+                        ({clvCal.pairedShadowCount} shared)
+                      </span>
+                    </div>
+                  )}
                 </div>
                 {summary.bspSampleCount > 0 && summary.bspPotPct !== null && (
                   <div className="border-t border-[var(--hairline)] pt-1 text-[10px] text-[var(--ink-muted)]">

@@ -183,6 +183,10 @@ export function DesktopResultsView({
   const activeDimRows = breakdowns[activeDimension];
   const visibleDaily = showAllDays ? dailyEntries : dailyEntries.slice(0, 9);
   const overrideCount = Object.keys(overrides).length;
+  const bestDay = useMemo(() => {
+    if (dailyEntries.length === 0) return null;
+    return dailyEntries.reduce((best, cur) => (cur.netProfit > best.netProfit ? cur : best), dailyEntries[0]);
+  }, [dailyEntries]);
 
   const toggleSort = (col: SortCol) => {
     if (sortCol === col) {
@@ -482,12 +486,25 @@ export function DesktopResultsView({
               </div>
             </div>
 
-            <div className="mt-2.5 flex items-center justify-between border-t border-[var(--hairline)] pt-2 text-xs text-[var(--ink-muted)] tabular-nums">
-              <span>Staked Bets</span>
-              <span className="font-semibold text-[var(--ink)]">
-                {summary.stakedBets}
-                {summary.skippedCount > 0 ? ` · ${summary.skippedCount} skipped` : ''}
+            <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--hairline)] pt-2 text-xs text-[var(--ink-muted)] tabular-nums">
+              <span>
+                Avg Win Odds{' '}
+                <strong className="font-semibold text-[var(--ink)]">
+                  {summary.avgWinOdds !== null ? `$${summary.avgWinOdds.toFixed(2)}` : '—'}
+                </strong>
               </span>
+              {bestDay && (
+                <span>
+                  Best Day{' '}
+                  <strong
+                    className={`font-semibold ${
+                      bestDay.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                    }`}
+                  >
+                    {fmtSigned(bestDay.netProfit)}
+                  </strong>
+                </span>
+              )}
             </div>
           </section>
 
@@ -546,12 +563,16 @@ export function DesktopResultsView({
                   </div>
                   {clvCal.logLossDelta !== null && clvCal.pairedShadowCount > 0 && (
                     <div
+                      title={`Same-pick calibration delta across ${clvCal.pairedShadowCount} shared-pick races (negative = better)`}
                       className={`text-[11px] font-semibold ${
                         clvCal.logLossDelta <= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
                       }`}
                     >
                       vs. Legacy {clvCal.logLossDelta > 0 ? '+' : ''}
-                      {clvCal.logLossDelta.toFixed(3)}
+                      {clvCal.logLossDelta.toFixed(3)}{' '}
+                      <span className="font-normal text-[var(--ink-muted)]">
+                        ({clvCal.pairedShadowCount} shared)
+                      </span>
                     </div>
                   )}
                 </div>
@@ -623,7 +644,7 @@ export function DesktopResultsView({
                 Performance Breakdown
               </h2>
               <p className="text-[11px] text-[var(--ink-muted)]">
-                Click any row to filter the settled ledger below
+                Click any row to filter ledger · Bars = POT %
               </p>
             </div>
             <div

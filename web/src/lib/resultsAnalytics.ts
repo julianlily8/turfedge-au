@@ -24,6 +24,8 @@ export interface ReconciledReturnsSummary {
   netProfit: number;
   potPct: number;
   strikeRatePct: number;
+  /** Mean settled odds across winning staked bets (null when 0 wins) */
+  avgWinOdds: number | null;
   /** Strictly computed from real betfair_bsp > 1.0 records only; 0 when unavailable */
   bspSampleCount: number;
   bspNetProfit: number | null;
@@ -224,6 +226,8 @@ export function computeReconciledSummary(
   let voidCount = 0;
   let totalStaked = 0;
   let totalReturn = 0;
+  let winOddsSum = 0;
+  let winOddsCount = 0;
 
   let bspSampleCount = 0;
   let bspStaked = 0;
@@ -245,8 +249,15 @@ export function computeReconciledSummary(
 
     const eff = getEffectiveWinOutcome(s, w, overrides);
     stakedBets += 1;
-    if (w.won) wins += 1;
-    else losses += 1;
+    if (w.won) {
+      wins += 1;
+      if (eff.odds > 1.0) {
+        winOddsSum += eff.odds;
+        winOddsCount += 1;
+      }
+    } else {
+      losses += 1;
+    }
     totalStaked += eff.stake;
     totalReturn += eff.ret;
 
@@ -260,6 +271,7 @@ export function computeReconciledSummary(
   const netProfit = round2(totalReturn - totalStaked);
   const potPct = totalStaked > 0 ? round1((netProfit / totalStaked) * 100) : 0;
   const strikeRatePct = stakedBets > 0 ? round1((wins / stakedBets) * 100) : 0;
+  const avgWinOdds = winOddsCount > 0 ? round2(winOddsSum / winOddsCount) : null;
 
   const bspNetProfit = bspSampleCount > 0 ? round2(bspRet - bspStaked) : null;
   const bspPotPct =
@@ -279,6 +291,7 @@ export function computeReconciledSummary(
     netProfit,
     potPct,
     strikeRatePct,
+    avgWinOdds,
     bspSampleCount,
     bspNetProfit,
     bspPotPct,
@@ -384,6 +397,96 @@ export function buildEquityCurveSeries(
     legacyPotPct,
     recentForm: formAll.slice(-12),
   };
+}
+
+export interface NiceDollarAxis {
+  domain: [number, number];
+  ticks: number[];
+  step: number;
+}
+
+const NICE_DOLLAR_STEPS = [10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000];
+
+/**
+ * Produces clean round Y-axis ticks always anchored on $0 (e.g. $0, -$50, -$100, -$150, -$200).
+ */
+export function computeNiceDollarAxis(minVal: number, maxVal: number): NiceDollarAxis {
+  const rawMin = Math.min(0, minVal);
+  const rawMax = Math.max(0, maxVal);
+  const span = Math.max(20, rawMax - rawMin);
+  const targetSteps = 4;
+
+  let step = NICE_DOLLAR_STEPS[NICE_DOLLAR_STEPS.length - 1];
+  for (const candidate of NICE_DOLLAR_STEPS) {
+    if (span / candidate <= targetSteps + 1) {
+      step = candidate;
+      break;
+    }
+  }
+
+  // Add subtle headroom only when a value sits right on a tick boundary (except exact $0 flatline)
+  const padMin = rawMin < 0 ? rawMin - step * 0.08 : 0;
+  const padMax = rawMax > 0 ? rawMax + step * 0.08 : 0;
+
+  let lo = Math.floor(padMin / step) * step;
+  let hi = Math.ceil(padMax / step) * step;
+  if (lo === 0 && hi === 0) {
+    lo = -step;
+    hi = step;
+  }
+
+  const ticks: number[] = [];
+  for (let v = lo; v <= hi + 1e-6; v += step) {
+    ticks.push(Math.round(v));
+  }
+  return { domain: [lo, hi], ticks, step };
+}
+
+/**
+ * Selects unique-date transition indices for the equity curve X-axis so multi-race days
+ * never spam repeated dates (`23 Dec  23 Dec  23 Dec`), while single-day views show race ticks.
+ */
+export function computeEquityXAxisTicks(points: EquityPoint[], maxTicks: number = 6): number[] {
+  if (points.length === 0) return [];
+  if (points.length === 1) return [points[0].index];
+
+  const dateTransitions: number[] = [];
+  let prevDate = '';
+  for (const p of points) {
+    if (p.date !== prevDate) {
+      dateTransitions.push(p.index);
+      prevDate = p.date;
+    }
+  }
+
+  // Single-day series: show evenly spaced race ticks (including first & last)
+  if (dateTransitions.length <= 1) {
+    if (points.length <= maxTicks) {
+      return points.map((p) => p.index);
+    }
+    const ticks: number[] = [];
+    const count = Math.max(2, maxTicks);
+    for (let i = 0; i < count; i++) {
+      const idx = Math.round((i * (points.length - 1)) / (count - 1));
+      const val = points[idx].index;
+      if (ticks[ticks.length - 1] !== val) ticks.push(val);
+    }
+    return ticks;
+  }
+
+  // Multi-day series: show each unique date once at its first race; subsample cleanly if > maxTicks
+  if (dateTransitions.length <= maxTicks) {
+    return dateTransitions;
+  }
+
+  const sampled: number[] = [];
+  const count = Math.max(2, maxTicks);
+  for (let i = 0; i < count; i++) {
+    const pos = Math.round((i * (dateTransitions.length - 1)) / (count - 1));
+    const val = dateTransitions[pos];
+    if (sampled[sampled.length - 1] !== val) sampled.push(val);
+  }
+  return sampled;
 }
 
 interface RawDimBucket {

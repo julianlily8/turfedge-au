@@ -1,8 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" width="180" height="180">
-  <rect x="2" y="2" width="176" height="176" rx="28" fill="#FFFFFF" stroke="#C7D3DC" stroke-width="4" />
-  <!-- Bold condensed FL monogram -->
-  <path d="M32 38 H92 V58 H55 V78 H84 V98 H55 V128 H32 Z" fill="#0D3B4C" />
-  <path d="M100 38 H123 V108 H152 V128 H100 Z" fill="#E05A2B" />
-  <!-- Integrated finishing-line rail -->
-  <polygon points="32,140 144,140 152,152 32,152" fill="#E05A2B" />
+  <rect x="0" y="0" width="180" height="180" rx="32" fill="#0D3B4C" />
+  <!-- Minimal italic split FL monogram matching Option B wordmark (white F + coral L, no rail) -->
+  <g transform="skewX(-10) translate(16, 0)">
+    <path d="M28 40 H94 V62 H54 V82 H86 V103 H54 V142 H28 Z" fill="#FFFFFF" />
+    <path d="M102 40 H128 V120 H158 V142 H102 Z" fill="#F06E3E" />
+  </g>
 </svg>

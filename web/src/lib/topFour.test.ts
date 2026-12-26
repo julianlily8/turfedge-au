@@ -282,4 +282,35 @@ describe('buildRaceContextNote', () => {
     expect(preview).toContain('#2 Moonan Quartz');
     expect(preview).toContain('#4 Astern Effort');
   });
+
+  it('connects contraction/verb-led #2 danger blurbs with ", who ..." instead of awkward em-dash fragments', () => {
+    const meeting = {
+      display_name: 'Royal Randwick',
+      track_condition: 'Good4',
+      rail_position: 'True',
+    } as unknown as MeetingDoc;
+
+    const top4 = [
+      makeRunner({ runner_number: 1, name: 'Top Runner', barrier: 4, rated_price: 2.6, live_win: 2.5 }),
+      makeRunner({
+        runner_number: 7,
+        name: 'Zoubaby',
+        barrier: 1,
+        rated_price: 4.0,
+        live_win: 4.2,
+        form_comment: "ZOUBABY (7) isn't doing much wrong this preparation and draws to get every chance.",
+      }),
+    ];
+
+    const race = {
+      distance: 1200,
+      track_condition: 'Good4',
+      rail_position: 'True',
+      scored_runners: top4,
+    } as unknown as RaceDoc;
+
+    const preview = buildUnifiedRacePreview(race, meeting, top4);
+    expect(preview).toContain("Main danger is #7 Zoubaby (barrier 1, rated $4.00), who isn't doing much wrong");
+    expect(preview).not.toContain("— isn't");
+  });
 });

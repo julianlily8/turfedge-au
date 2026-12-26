@@ -535,13 +535,13 @@ export function buildDemoPreviewData(targetDate?: string): {
         ? undefined
         : {
             model_version: 'v1.0',
-            top_runner_number: s.num,
-            top_runner_name: s.horse,
+            top_runner_number: s.won === Boolean(s.shadowWon) ? s.num : (s.num % 10) + 1,
+            top_runner_name: s.won === Boolean(s.shadowWon) ? s.horse : `${s.horse} Alt`,
             rank_changed: Boolean(s.won !== Boolean(s.shadowWon)),
             win_all: {
               category: 'win_all',
-              runner_number: s.num,
-              runner_name: s.horse,
+              runner_number: s.won === Boolean(s.shadowWon) ? s.num : (s.num % 10) + 1,
+              runner_name: s.won === Boolean(s.shadowWon) ? s.horse : `${s.horse} Alt`,
               stake: 10,
               won: Boolean(s.shadowWon),
               finish_position: s.shadowWon ? 1 : 3,

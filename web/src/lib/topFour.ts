@@ -625,7 +625,10 @@ export function buildUnifiedRacePreview(
   if (p2) {
     const p2Angle = buildCompactAngle(p2, cond);
     const lowerP2 = `${p2Angle.charAt(0).toLowerCase()}${p2Angle.slice(1)}`;
-    const startsWithVerb = /^(was|has|is|rolls|maps|kicks|resumes|arrives|draws|backed|easy|can)\b/i.test(p2Angle);
+    const startsWithVerb =
+      /^(?:(?:is|has|was|does|did|wo|ca|could|should|would)n['’]t|(?:was|has|had|is|are|can|will|should|could|may|might|looks|comes|goes|gets|gives|takes|makes|holds|keeps|shows|brings|loves|likes|handles|enjoys|appreciates|suits|boasts|carries|returns|steps|strips|faces|meets|drops|rises|peaks|improves|rates|rolls|maps|kicks|resumes|arrives|draws|sits|settles|races|runs|ran|won|placed|finished|flashed|surged|fought|worked|trialled|backed|easy))\b/i.test(
+        p2Angle
+      );
     sentences.push(
       startsWithVerb
         ? `Main danger is #${p2.runner_number} ${p2.name} (barrier ${p2.barrier}, rated $${p2.rated_price.toFixed(2)}), who ${lowerP2}.`

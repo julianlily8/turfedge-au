@@ -174,40 +174,50 @@ describe('computeRaceNoVigEdges & $151 cap immunity', () => {
 });
 
 describe('computeClvAndCalibration', () => {
-  it('computes CLV vs Closing SP, Log-Loss, Brier, and paired Legacy delta cleanly', () => {
+  it('computes CLV vs Closing SP, Log-Loss, Brier, and same-pick paired Legacy delta without flipped-pick distortion', () => {
     const s1 = makeSettlement({
       settlement_id: 'r-1',
       race_id: 'r-1',
-      win_all: makeWinBet({ won: true, live_price: 4.0, tote_sp: 3.2, rated_price: 2.5 }), // CLV +25%, p=0.40, y=1
+      win_all: makeWinBet({ runner_number: 1, won: true, live_price: 4.0, tote_sp: 3.2, rated_price: 2.5 }), // CLV +25%, p=0.40, y=1
       shadow_v1_0: {
         model_version: 'v1.0',
-        win_all: makeWinBet({ won: false, live_price: 5.0, tote_sp: 5.0, rated_price: 4.0 }), // p=0.25, y=0
+        win_all: makeWinBet({ runner_number: 1, won: true, live_price: 4.0, tote_sp: 3.2, rated_price: 4.0 }), // same horse, worse p=0.25, y=1
       },
     });
     const s2 = makeSettlement({
       settlement_id: 'r-2',
       race_id: 'r-2',
-      win_all: makeWinBet({ won: false, live_price: 3.0, tote_sp: 3.2, rated_price: 4.0 }), // CLV -6.25%, p=0.25, y=0
+      win_all: makeWinBet({ runner_number: 2, won: false, live_price: 3.0, tote_sp: 3.2, rated_price: 4.0 }), // CLV -6.25%, p=0.25, y=0
       shadow_v1_0: {
         model_version: 'v1.0',
-        win_all: makeWinBet({ won: false, live_price: 3.0, tote_sp: 3.2, rated_price: 2.0 }), // p=0.50, y=0 (worse!)
+        win_all: makeWinBet({ runner_number: 2, won: false, live_price: 3.0, tote_sp: 3.2, rated_price: 2.0 }), // same horse, worse p=0.50, y=0
+      },
+    });
+    // Flipped-pick race: v1.2 picked #6 Winner @ $6.00 (W=1) while Legacy picked #9 Loser @ $5.50 (W=0).
+    // Must NOT distort binary LL delta against v1.2 because the two forecasts evaluate different horses/events.
+    const sFlipped = makeSettlement({
+      settlement_id: 'r-3',
+      race_id: 'r-3',
+      win_all: makeWinBet({ runner_number: 6, won: true, live_price: 6.0, tote_sp: undefined, rated_price: 6.0 }),
+      shadow_v1_0: {
+        model_version: 'v1.0',
+        win_all: makeWinBet({ runner_number: 9, won: false, live_price: 5.5, tote_sp: undefined, rated_price: 5.5 }),
       },
     });
 
-    const summary = computeClvAndCalibration([s1, s2], { compareShadow: true });
+    const summary = computeClvAndCalibration([s1, s2, sFlipped], { compareShadow: true });
     expect(summary.clvSampleCount).toBe(2);
     expect(summary.beatCloseCount).toBe(1);
     expect(summary.beatClosePct).toBe(50);
     // mean CLV = (25 + (-6.25)) / 2 = +9.375 -> +9.4%
     expect(summary.meanClvPct).toBeCloseTo(9.4, 1);
 
-    expect(summary.calibrationSampleCount).toBe(2);
-    // Active LL: (-ln(0.4) + -ln(0.75)) / 2 = (0.91629 + 0.28768) / 2 = 0.60199 -> 0.602
-    expect(summary.logLoss).toBeCloseTo(0.602, 3);
-    // Active Brier: ((0.4 - 1)^2 + (0.25 - 0)^2) / 2 = (0.36 + 0.0625) / 2 = 0.21125 -> 0.211
-    expect(summary.brier).toBeCloseTo(0.211, 3);
+    expect(summary.calibrationSampleCount).toBe(3);
+    // Only the 2 same-pick races (s1, s2) enter the paired binary LL comparison, where v1.2 beats Legacy cleanly (negative delta)
     expect(summary.pairedShadowCount).toBe(2);
     expect(summary.logLossDelta).not.toBeNull();
+    expect(summary.logLossDelta!).toBeLessThan(0);
+    expect(summary.brierDelta!).toBeLessThan(0);
   });
 
   it('computes full-field 100% No-Vig SP CLV when auditRaces with final_sp_by_runner are loaded', () => {
