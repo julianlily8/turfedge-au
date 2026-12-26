@@ -1,0 +1,702 @@
+import type { RaceDoc, SettlementDoc, SettledWinBet } from './types';
+import {
+  formatOrdinal,
+  getSettlementModelVersion,
+  overrideKey,
+  resolveSettlementState,
+  type OddsOverrideMap,
+} from './profitability';
+import { formatSkipLabel, formatTrackCondition } from './plainLabels';
+
+export type ResultsTimeframe = 'today' | '7d' | '30d' | 'all';
+export type BreakdownDimension = 'state' | 'odds' | 'condition' | 'distance';
+export type ResultOutcomeFilter = 'all' | 'won' | 'lost' | 'skipped';
+
+export interface ReconciledReturnsSummary {
+  resultedRaces: number;
+  stakedBets: number;
+  wins: number;
+  losses: number;
+  skippedCount: number;
+  voidCount: number;
+  totalStaked: number;
+  totalReturn: number;
+  netProfit: number;
+  potPct: number;
+  strikeRatePct: number;
+  /** Strictly computed from real betfair_bsp > 1.0 records only; 0 when unavailable */
+  bspSampleCount: number;
+  bspNetProfit: number | null;
+  bspPotPct: number | null;
+}
+
+export interface EquityPoint {
+  index: number;
+  settlementId: string;
+  date: string;
+  shortLabel: string;
+  raceLabel: string;
+  pickLabel: string;
+  odds: number;
+  outcome: 'W' | 'L' | 'S' | 'V';
+  raceProfit: number;
+  cumProfit: number;
+  legacyRaceProfit: number | null;
+  legacyCumProfit: number | null;
+}
+
+export interface RecentFormPill {
+  id: string;
+  outcome: 'W' | 'L' | 'S';
+  label: string;
+  net: number;
+}
+
+export interface EquitySeriesResult {
+  points: EquityPoint[];
+  hasLegacySeries: boolean;
+  legacyPairedCount: number;
+  legacyNetProfit: number;
+  legacyPotPct: number;
+  recentForm: RecentFormPill[];
+}
+
+export interface DimensionRow {
+  key: string;
+  label: string;
+  bets: number;
+  wins: number;
+  strikeRatePct: number;
+  staked: number;
+  returned: number;
+  netProfit: number;
+  potPct: number;
+  isSmallSample: boolean;
+  /** 0..100 proportional bar fill magnitude relative to strongest slice in this dimension */
+  barPct: number;
+}
+
+export interface AllDimensionBreakdowns {
+  state: DimensionRow[];
+  odds: DimensionRow[];
+  condition: DimensionRow[];
+  distance: DimensionRow[];
+}
+
+export interface DailyPnlEntry {
+  date: string;
+  shortDate: string;
+  weekday: string;
+  bets: number;
+  wins: number;
+  skipped: number;
+  netProfit: number;
+  potPct: number;
+}
+
+export interface SettledTicketRow {
+  settlement: SettlementDoc;
+  settlementId: string;
+  date: string;
+  meetingName: string;
+  raceNumber: number;
+  state: string;
+  trackCondition: string;
+  conditionBand: string;
+  distanceBand: string;
+  oddsBand: string | null;
+  runnerNumber: number | null;
+  runnerName: string;
+  silkUrl?: string;
+  outcome: 'W' | 'L' | 'SKIPPED' | 'VOID';
+  finishLabel: string;
+  skipLabel: string | null;
+  livePrice: number | null;
+  spPrice: number | null;
+  ratedPrice: number | null;
+  settledOdds: number | null;
+  stake: number;
+  effectiveReturn: number;
+  netProfit: number;
+  overrideKey: string;
+  hasOverride: boolean;
+  overrideValue?: number;
+}
+
+function round2(n: number): number {
+  const s = n < 0 ? -1 : 1;
+  return (s * Math.round(Math.abs(n) * 100)) / 100 || 0;
+}
+
+function round1(n: number): number {
+  const s = n < 0 ? -1 : 1;
+  return (s * Math.round(Math.abs(n) * 10)) / 10 || 0;
+}
+
+function addDaysIso(iso: string, deltaDays: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+export function getTimeframeCutoffDate(timeframe: ResultsTimeframe, todayIso: string): string | null {
+  if (timeframe === 'all') return null;
+  if (timeframe === 'today') return todayIso;
+  if (timeframe === '7d') return addDaysIso(todayIso, -6);
+  return addDaysIso(todayIso, -29);
+}
+
+export function filterSettlementsByTimeframe(
+  settlements: SettlementDoc[],
+  timeframe: ResultsTimeframe,
+  todayIso: string
+): SettlementDoc[] {
+  const cutoff = getTimeframeCutoffDate(timeframe, todayIso);
+  if (!cutoff) return settlements;
+  if (timeframe === 'today') {
+    return settlements.filter((s) => s.date === todayIso);
+  }
+  return settlements.filter((s) => Boolean(s.date && s.date >= cutoff));
+}
+
+export function getTimeframeCounts(
+  settlements: SettlementDoc[],
+  todayIso: string
+): Record<ResultsTimeframe, number> {
+  const races = settlements.filter((s) => s.kind === 'race');
+  const cut7 = addDaysIso(todayIso, -6);
+  const cut30 = addDaysIso(todayIso, -29);
+  return {
+    today: races.filter((s) => s.date === todayIso).length,
+    '7d': races.filter((s) => s.date >= cut7).length,
+    '30d': races.filter((s) => s.date >= cut30).length,
+    all: races.length,
+  };
+}
+
+function isWinBetVoid(w?: SettledWinBet | null): boolean {
+  return Boolean(w && (w.void || w.scratched));
+}
+
+function isWinBetStaked(w?: SettledWinBet | null): w is SettledWinBet {
+  return Boolean(w && !w.void && !w.scratched && !w.skipped && w.stake > 0);
+}
+
+function getEffectiveWinOutcome(
+  s: SettlementDoc,
+  w: SettledWinBet,
+  overrides: OddsOverrideMap
+): { stake: number; ret: number; profit: number; odds: number; hasOverride: boolean; oKey: string } {
+  const oKey = overrideKey(s.settlement_id, 'win_all');
+  const ov = overrides[oKey];
+  const stake = w.stake;
+  const odds = ov && ov > 0 ? ov : w.settled_odds || w.tote_sp || w.live_price || 0;
+  const ret = w.won ? (ov && ov > 0 ? round2(stake * ov) : w.return) : 0;
+  const profit = round2(ret - stake);
+  return { stake, ret, profit, odds, hasOverride: ov !== undefined, oKey };
+}
+
+export function classifyOddsBand(odds?: number | null): string | null {
+  if (typeof odds !== 'number' || !Number.isFinite(odds) || odds <= 1.0) return null;
+  if (odds < 2.5) return '$1.50–$2.50';
+  if (odds < 5.0) return '$2.50–$5.00';
+  if (odds < 10.0) return '$5.00–$10.00';
+  return '$10.00+';
+}
+
+const ODDS_BAND_ORDER = ['$1.50–$2.50', '$2.50–$5.00', '$5.00–$10.00', '$10.00+'];
+const CONDITION_ORDER = ['Good', 'Soft', 'Heavy', 'Synthetic', 'Firm'];
+const DISTANCE_ORDER = ['Sprint', 'Middle', 'Staying'];
+
+/**
+ * Reconciles resulted races vs. staked bets vs. skipped/void races cleanly so
+ * e.g. `33 resulted races · 32 staked bets (1 skipped)` is 100% transparent.
+ */
+export function computeReconciledSummary(
+  settlements: SettlementDoc[],
+  overrides: OddsOverrideMap
+): ReconciledReturnsSummary {
+  let resultedRaces = 0;
+  let stakedBets = 0;
+  let wins = 0;
+  let losses = 0;
+  let skippedCount = 0;
+  let voidCount = 0;
+  let totalStaked = 0;
+  let totalReturn = 0;
+
+  let bspSampleCount = 0;
+  let bspStaked = 0;
+  let bspRet = 0;
+
+  for (const s of settlements) {
+    if (s.kind !== 'race') continue;
+    resultedRaces += 1;
+
+    const w = s.win_all;
+    if (!w || w.skipped) {
+      skippedCount += 1;
+      continue;
+    }
+    if (isWinBetVoid(w) || w.stake <= 0) {
+      voidCount += 1;
+      continue;
+    }
+
+    const eff = getEffectiveWinOutcome(s, w, overrides);
+    stakedBets += 1;
+    if (w.won) wins += 1;
+    else losses += 1;
+    totalStaked += eff.stake;
+    totalReturn += eff.ret;
+
+    if (typeof w.betfair_bsp === 'number' && w.betfair_bsp > 1.0) {
+      bspSampleCount += 1;
+      bspStaked += eff.stake;
+      bspRet += w.won ? round2(eff.stake * w.betfair_bsp) : 0;
+    }
+  }
+
+  const netProfit = round2(totalReturn - totalStaked);
+  const potPct = totalStaked > 0 ? round1((netProfit / totalStaked) * 100) : 0;
+  const strikeRatePct = stakedBets > 0 ? round1((wins / stakedBets) * 100) : 0;
+
+  const bspNetProfit = bspSampleCount > 0 ? round2(bspRet - bspStaked) : null;
+  const bspPotPct =
+    bspSampleCount > 0 && bspStaked > 0 && bspNetProfit !== null
+      ? round1((bspNetProfit / bspStaked) * 100)
+      : null;
+
+  return {
+    resultedRaces,
+    stakedBets,
+    wins,
+    losses,
+    skippedCount,
+    voidCount,
+    totalStaked: round2(totalStaked),
+    totalReturn: round2(totalReturn),
+    netProfit,
+    potPct,
+    strikeRatePct,
+    bspSampleCount,
+    bspNetProfit,
+    bspPotPct,
+  };
+}
+
+/**
+ * Builds chronological equity curve points for the Hero Chart with optional paired
+ * `shadow_v1_0` Legacy overlay curve and last-12 recent form strip.
+ */
+export function buildEquityCurveSeries(
+  settlements: SettlementDoc[],
+  overrides: OddsOverrideMap,
+  allowLegacyComparison: boolean
+): EquitySeriesResult {
+  const ordered = settlements
+    .filter((s) => s.kind === 'race')
+    .sort(
+      (a, b) =>
+        (a.date || '').localeCompare(b.date || '') ||
+        (a.meeting_slug || '').localeCompare(b.meeting_slug || '') ||
+        (a.race_number || 0) - (b.race_number || 0)
+    );
+
+  const points: EquityPoint[] = [];
+  const formAll: RecentFormPill[] = [];
+
+  let cumProfit = 0;
+  let legacyCumProfit = 0;
+  let legacyStaked = 0;
+  let legacyPairedCount = 0;
+
+  const uniqueDates = new Set(ordered.map((s) => s.date).filter(Boolean));
+  const multiDay = uniqueDates.size > 1;
+
+  for (const s of ordered) {
+    const w = s.win_all;
+    const raceLabel = `${s.meeting_name} R${s.race_number ?? ''}`.trim();
+    const shortLabel = multiDay
+      ? formatShortCalendarDate(s.date).shortDate
+      : `R${s.race_number ?? ''}`;
+
+    // Paired shadow_v1_0 profit if comparing v1.2 / v1.1 against frozen Legacy
+    let legacyRaceProfit: number | null = null;
+    if (allowLegacyComparison && getSettlementModelVersion(s) !== 'v1.0') {
+      const shW = s.shadow_v1_0?.win_all;
+      if (isWinBetStaked(shW)) {
+        legacyRaceProfit = round2(shW.profit);
+        legacyCumProfit = round2(legacyCumProfit + legacyRaceProfit);
+        legacyStaked += shW.stake;
+        legacyPairedCount += 1;
+      }
+    }
+
+    if (!w || w.skipped) {
+      formAll.push({
+        id: s.settlement_id,
+        outcome: 'S',
+        label: `${raceLabel} · Skipped`,
+        net: 0,
+      });
+      continue;
+    }
+
+    if (isWinBetVoid(w) || w.stake <= 0) {
+      continue;
+    }
+
+    const eff = getEffectiveWinOutcome(s, w, overrides);
+    cumProfit = round2(cumProfit + eff.profit);
+    const outcome: 'W' | 'L' = w.won ? 'W' : 'L';
+
+    points.push({
+      index: points.length + 1,
+      settlementId: s.settlement_id,
+      date: s.date,
+      shortLabel,
+      raceLabel,
+      pickLabel: `#${w.runner_number} ${w.runner_name}`,
+      odds: eff.odds,
+      outcome,
+      raceProfit: eff.profit,
+      cumProfit,
+      legacyRaceProfit,
+      legacyCumProfit: legacyPairedCount > 0 ? legacyCumProfit : null,
+    });
+
+    formAll.push({
+      id: s.settlement_id,
+      outcome,
+      label: `${raceLabel} · #${w.runner_number} ${w.runner_name} (${outcome === 'W' ? `+$${eff.profit.toFixed(2)}` : `-$${Math.abs(eff.profit).toFixed(2)}`})`,
+      net: eff.profit,
+    });
+  }
+
+  const legacyPotPct = legacyStaked > 0 ? round1((legacyCumProfit / legacyStaked) * 100) : 0;
+
+  return {
+    points,
+    hasLegacySeries: allowLegacyComparison && legacyPairedCount > 0,
+    legacyPairedCount,
+    legacyNetProfit: round2(legacyCumProfit),
+    legacyPotPct,
+    recentForm: formAll.slice(-12),
+  };
+}
+
+interface RawDimBucket {
+  key: string;
+  label: string;
+  bets: number;
+  wins: number;
+  staked: number;
+  returned: number;
+}
+
+function finalizeDimensionBuckets(
+  buckets: Map<string, RawDimBucket>,
+  fixedOrder?: string[]
+): DimensionRow[] {
+  const rows = Array.from(buckets.values())
+    .filter((b) => b.bets > 0)
+    .map((b) => {
+      const netProfit = round2(b.returned - b.staked);
+      const potPct = b.staked > 0 ? round1((netProfit / b.staked) * 100) : 0;
+      const strikeRatePct = b.bets > 0 ? round1((b.wins / b.bets) * 100) : 0;
+      return {
+        key: b.key,
+        label: b.label,
+        bets: b.bets,
+        wins: b.wins,
+        strikeRatePct,
+        staked: round2(b.staked),
+        returned: round2(b.returned),
+        netProfit,
+        potPct,
+        isSmallSample: b.bets < 10,
+        barPct: 0,
+      };
+    });
+
+  if (fixedOrder) {
+    rows.sort((a, b) => {
+      const ia = fixedOrder.indexOf(a.key);
+      const ib = fixedOrder.indexOf(b.key);
+      if (ia !== -1 && ib !== -1) return ia - ib;
+      if (ia !== -1) return -1;
+      if (ib !== -1) return 1;
+      return b.bets - a.bets;
+    });
+  } else {
+    rows.sort((a, b) => b.bets - a.bets || b.potPct - a.potPct);
+  }
+
+  const maxAbsPot = rows.reduce((m, r) => Math.max(m, Math.abs(r.potPct)), 0);
+  const scaleMax = Math.max(maxAbsPot, 25);
+  return rows.map((r) => ({
+    ...r,
+    barPct: Math.min(100, Math.max(6, Math.round((Math.abs(r.potPct) / scaleMax) * 100))),
+  }));
+}
+
+/**
+ * Multi-dimension breakdowns computed strictly from settled race records:
+ * By State, By Odds Band, By Track Condition, By Distance.
+ */
+export function computeDimensionBreakdowns(
+  settlements: SettlementDoc[],
+  stateLookup: Map<string, string>,
+  overrides: OddsOverrideMap
+): AllDimensionBreakdowns {
+  const stateMap = new Map<string, RawDimBucket>();
+  const oddsMap = new Map<string, RawDimBucket>();
+  const condMap = new Map<string, RawDimBucket>();
+  const distMap = new Map<string, RawDimBucket>();
+
+  const push = (map: Map<string, RawDimBucket>, key: string, label: string, stake: number, won: boolean, ret: number) => {
+    let b = map.get(key);
+    if (!b) {
+      b = { key, label, bets: 0, wins: 0, staked: 0, returned: 0 };
+      map.set(key, b);
+    }
+    b.bets += 1;
+    if (won) b.wins += 1;
+    b.staked += stake;
+    b.returned += ret;
+  };
+
+  for (const s of settlements) {
+    if (s.kind !== 'race') continue;
+    const w = s.win_all;
+    if (!isWinBetStaked(w)) continue;
+
+    const eff = getEffectiveWinOutcome(s, w, overrides);
+    const st = resolveSettlementState(s, stateLookup);
+    push(stateMap, st, st, eff.stake, w.won, eff.ret);
+
+    const oddsBand = classifyOddsBand(w.live_price || w.settled_odds);
+    if (oddsBand) {
+      push(oddsMap, oddsBand, oddsBand, eff.stake, w.won, eff.ret);
+    }
+
+    const cond = (s.track_condition_band || 'Good').trim();
+    push(condMap, cond, cond, eff.stake, w.won, eff.ret);
+
+    const dist = (s.distance_band || 'Sprint').trim();
+    const distLabel =
+      dist === 'Sprint'
+        ? 'Sprint (≤1200m)'
+        : dist === 'Middle'
+        ? 'Middle (1201–1600m)'
+        : dist === 'Staying'
+        ? 'Staying (>1600m)'
+        : dist;
+    push(distMap, dist, distLabel, eff.stake, w.won, eff.ret);
+  }
+
+  return {
+    state: finalizeDimensionBuckets(stateMap),
+    odds: finalizeDimensionBuckets(oddsMap, ODDS_BAND_ORDER),
+    condition: finalizeDimensionBuckets(condMap, CONDITION_ORDER),
+    distance: finalizeDimensionBuckets(distMap, DISTANCE_ORDER),
+  };
+}
+
+function formatShortCalendarDate(iso: string): { shortDate: string; weekday: string } {
+  const [y, m, d] = iso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d));
+  if (Number.isNaN(dt.getTime())) return { shortDate: iso, weekday: '' };
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  return {
+    shortDate: `${d} ${months[dt.getUTCMonth()]}`,
+    weekday: days[dt.getUTCDay()],
+  };
+}
+
+/**
+ * Compact Pikkit-inspired Daily P/L strip/calendar entries (newest-first, clickable to filter by date).
+ */
+export function computeDailyPnlEntries(
+  settlements: SettlementDoc[],
+  overrides: OddsOverrideMap
+): DailyPnlEntry[] {
+  const map = new Map<
+    string,
+    { bets: number; wins: number; skipped: number; staked: number; ret: number }
+  >();
+
+  for (const s of settlements) {
+    if (s.kind !== 'race' || !s.date) continue;
+    let entry = map.get(s.date);
+    if (!entry) {
+      entry = { bets: 0, wins: 0, skipped: 0, staked: 0, ret: 0 };
+      map.set(s.date, entry);
+    }
+    const w = s.win_all;
+    if (!w || w.skipped) {
+      entry.skipped += 1;
+      continue;
+    }
+    if (isWinBetVoid(w) || w.stake <= 0) continue;
+
+    const eff = getEffectiveWinOutcome(s, w, overrides);
+    entry.bets += 1;
+    if (w.won) entry.wins += 1;
+    entry.staked += eff.stake;
+    entry.ret += eff.ret;
+  }
+
+  return Array.from(map.entries())
+    .sort((a, b) => b[0].localeCompare(a[0]))
+    .map(([date, v]) => {
+      const { shortDate, weekday } = formatShortCalendarDate(date);
+      const netProfit = round2(v.ret - v.staked);
+      const potPct = v.staked > 0 ? round1((netProfit / v.staked) * 100) : 0;
+      return {
+        date,
+        shortDate,
+        weekday,
+        bets: v.bets,
+        wins: v.wins,
+        skipped: v.skipped,
+        netProfit,
+        potPct,
+      };
+    });
+}
+
+/**
+ * Builds unified settled ticket rows for Desktop sortable ledger & Mobile/Tablet Sportsbet-style cards.
+ */
+export function buildSettledTicketRows(
+  settlements: SettlementDoc[],
+  stateLookup: Map<string, string>,
+  overrides: OddsOverrideMap,
+  auditRaces: RaceDoc[] = []
+): SettledTicketRow[] {
+  const silkByRaceRunner = new Map<string, string>();
+  for (const r of auditRaces) {
+    if (!r.race_id) continue;
+    for (const sr of r.scored_runners || []) {
+      if (sr.silk_url) {
+        silkByRaceRunner.set(`${r.race_id}::${sr.runner_number}`, sr.silk_url);
+      }
+    }
+  }
+
+  const rows: SettledTicketRow[] = [];
+  for (const s of settlements) {
+    if (s.kind !== 'race') continue;
+    const state = resolveSettlementState(s, stateLookup);
+    const w = s.win_all;
+    const oKey = overrideKey(s.settlement_id, 'win_all');
+
+    if (!w || w.skipped) {
+      rows.push({
+        settlement: s,
+        settlementId: s.settlement_id,
+        date: s.date,
+        meetingName: s.meeting_name,
+        raceNumber: s.race_number || 0,
+        state,
+        trackCondition: formatTrackCondition(s.track_condition),
+        conditionBand: s.track_condition_band || 'Good',
+        distanceBand: s.distance_band || 'Sprint',
+        oddsBand: null,
+        runnerNumber: w?.runner_number ?? null,
+        runnerName: w?.runner_name || 'Skipped Race',
+        outcome: 'SKIPPED',
+        finishLabel: 'Skipped',
+        skipLabel: formatSkipLabel(s.win_skipped_reason || w?.skip_reason),
+        livePrice: w?.live_price ?? null,
+        spPrice: w?.tote_sp ?? null,
+        ratedPrice: w?.rated_price ?? null,
+        settledOdds: null,
+        stake: 0,
+        effectiveReturn: 0,
+        netProfit: 0,
+        overrideKey: oKey,
+        hasOverride: false,
+      });
+      continue;
+    }
+
+    const isVoid = isWinBetVoid(w) || w.stake <= 0;
+    const eff = isVoid
+      ? { stake: 0, ret: 0, profit: 0, odds: w.settled_odds || 0, hasOverride: false, oKey }
+      : getEffectiveWinOutcome(s, w, overrides);
+
+    const silkUrl =
+      s.race_id ? silkByRaceRunner.get(`${s.race_id}::${w.runner_number}`) : undefined;
+
+    rows.push({
+      settlement: s,
+      settlementId: s.settlement_id,
+      date: s.date,
+      meetingName: s.meeting_name,
+      raceNumber: s.race_number || 0,
+      state,
+      trackCondition: formatTrackCondition(s.track_condition),
+      conditionBand: s.track_condition_band || 'Good',
+      distanceBand: s.distance_band || 'Sprint',
+      oddsBand: classifyOddsBand(w.live_price || w.settled_odds),
+      runnerNumber: w.runner_number,
+      runnerName: w.runner_name,
+      silkUrl,
+      outcome: isVoid ? 'VOID' : w.won ? 'W' : 'L',
+      finishLabel: w.won
+        ? '1st'
+        : formatOrdinal(w.finish_position, w.void, w.scratched),
+      skipLabel: null,
+      livePrice: typeof w.live_price === 'number' && w.live_price > 1 ? w.live_price : null,
+      spPrice: typeof w.tote_sp === 'number' && w.tote_sp > 1 ? w.tote_sp : null,
+      ratedPrice: typeof w.rated_price === 'number' && w.rated_price > 1 ? w.rated_price : null,
+      settledOdds: eff.odds > 0 ? eff.odds : null,
+      stake: eff.stake,
+      effectiveReturn: eff.ret,
+      netProfit: eff.profit,
+      overrideKey: eff.oKey,
+      hasOverride: eff.hasOverride,
+      overrideValue: overrides[eff.oKey],
+    });
+  }
+
+  return rows;
+}
+
+export interface TicketFilterState {
+  outcome: ResultOutcomeFilter;
+  state?: string | null;
+  oddsBand?: string | null;
+  conditionBand?: string | null;
+  distanceBand?: string | null;
+  date?: string | null;
+  query?: string;
+}
+
+export function filterTicketRows(
+  rows: SettledTicketRow[],
+  filter: TicketFilterState
+): SettledTicketRow[] {
+  const q = (filter.query || '').trim().toLowerCase();
+  return rows.filter((r) => {
+    if (filter.outcome === 'won' && r.outcome !== 'W') return false;
+    if (filter.outcome === 'lost' && r.outcome !== 'L') return false;
+    if (filter.outcome === 'skipped' && r.outcome !== 'SKIPPED' && r.outcome !== 'VOID') {
+      return false;
+    }
+    if (filter.state && r.state !== filter.state) return false;
+    if (filter.oddsBand && r.oddsBand !== filter.oddsBand) return false;
+    if (filter.conditionBand && r.conditionBand !== filter.conditionBand) return false;
+    if (filter.distanceBand && r.distanceBand !== filter.distanceBand) return false;
+    if (filter.date && r.date !== filter.date) return false;
+    if (q) {
+      const hay = `${r.meetingName} R${r.raceNumber} ${r.runnerName} ${r.date} ${r.state}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}

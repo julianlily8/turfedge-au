@@ -7,32 +7,33 @@
   --brand-petrol-btn: #0D3B4C;
   --brand-petrol-hover: #0A2E3B;
   --brand-coral: #E05A2B;
-  --brand-coral-text: #C2461B;
-  --value-tint: #FFF2EC;
-  --canvas: #F2F5F7;
+  --brand-coral-text: #B83E16;
+  --value-tint: #FFF0E8;
+  --canvas: #DCE4EA;
   --surface: #FFFFFF;
-  --surface-subtle: #F7FAFC;
-  --surface-band: #F5F8FA;
-  --hairline: #DDE4E9;
-  --market-pill: #EEF2F4;
+  --surface-subtle: #E5ECF1;
+  --surface-band: #ECF1F5;
+  --hairline: #C7D3DC;
+  --market-pill: #E4ECF1;
   --ink: #112027;
-  --ink-muted: #52646D;
-  --pos: #147D55;
-  --pos-bg: #ECFDF5;
-  --pos-border: rgba(20, 125, 85, 0.3);
-  --neg: #C0392B;
-  --neg-bg: #FEF2F2;
-  --neg-border: rgba(192, 57, 43, 0.3);
+  --ink-muted: #465963;
+  --pos: #12734E;
+  --pos-bg: #E6F7F0;
+  --pos-border: rgba(18, 115, 78, 0.34);
+  --neg: #B93225;
+  --neg-bg: #FCECEB;
+  --neg-border: rgba(185, 50, 37, 0.34);
   --rated-border: #0D3B4C;
   --rated-text: #0D3B4C;
   --rated-bg: #FFFFFF;
   --silk-bg: #FFFFFF;
-  --silk-border: #CBD5DC;
-  --tag-stewards-bg: #F2F5F7;
-  --tag-stewards-border: rgba(13, 59, 76, 0.25);
+  --silk-border: #BCC9D3;
+  --tag-stewards-bg: #E5EEF3;
+  --tag-stewards-border: rgba(13, 59, 76, 0.28);
   --tag-stewards-text: #0D3B4C;
   --accent-bar: #0D3B4C;
   --input-bg: #FFFFFF;
+  --card-shadow: 0 1px 2px rgba(13, 59, 76, 0.06), 0 1px 3px rgba(13, 59, 76, 0.04);
 }
 
 html.dark {
@@ -67,6 +68,7 @@ html.dark {
   --tag-stewards-text: #B8D5E3;
   --accent-bar: #5E98B0;
   --input-bg: #0F2029;
+  --card-shadow: none;
 }
 
 @layer base {
@@ -92,4 +94,16 @@ html.dark {
 
 .tabular-nums {
   font-variant-numeric: tabular-nums;
+}
+
+.card-lift {
+  box-shadow: var(--card-shadow);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
 }

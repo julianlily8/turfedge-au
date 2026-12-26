@@ -552,10 +552,13 @@ function summarizeExpectedPace(runners: ScoredRunner[]): string {
 function buildCompactAngle(runner: ScoredRunner, trackCondition?: string): string {
   const full = buildRunnerSelectionBlurb(runner, { trackCondition });
   let lead = firstSentenceOf(full, 130).replace(/\.$/, '');
-  // Remove redundant "on a Good 4 track" since sentence 1 already states surface, and flatten inner parens
+  // Remove redundant "on a Good 4 track" since sentence 1 already states surface, and flatten inner parens cleanly
   lead = lead
     .replace(/\s+on\s+a\s+[A-Za-z]+\s*\d*\s+track\b/gi, '')
-    .replace(/\(([^()]+)\)/g, '$1')
+    .replace(/\s*\((\d+\s+win[^()]*)\)/gi, ' with $1')
+    .replace(/\s*\((barrier\s+\d+)\)/gi, ', $1')
+    .replace(/\(([^()]+)\)/g, ', $1')
+    .replace(/\s+,/g, ',')
     .replace(/\s+/g, ' ')
     .trim();
   return lead;

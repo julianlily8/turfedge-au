@@ -207,7 +207,7 @@ export function DesktopRaceView({
       <div className="min-w-0 space-y-4">
         {/* Final Race Results Podium Card */}
         {isResulted && podiumData.podium.length > 0 && (
-          <section className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+          <section className="card-lift overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-band)] px-4 py-2.5">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="h-3.5 w-1 rounded-full bg-[var(--pos)]" aria-hidden="true" />
@@ -266,7 +266,7 @@ export function DesktopRaceView({
         )}
 
         {/* Race Card Table */}
-        <section className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+        <section className="card-lift overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
           {/* Compact Control Strip */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-band)] px-4 py-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -643,7 +643,7 @@ export function DesktopRaceView({
           !isResulted ? 'order-first' : ''
         }`}
       >
-        <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+        <div className="card-lift overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
           {/* Header: Formline Top 4 + Selections: X-Y-Z-W beneath */}
           <div className="border-b border-[var(--hairline)] bg-[var(--surface-band)] px-4 py-3">
             <div className="flex items-center gap-2">

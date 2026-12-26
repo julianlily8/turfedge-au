@@ -1,12 +1,27 @@
 import { scoreManualRace } from './localScorer23pt';
 import type { MeetingDoc, RaceDoc, SettlementDoc } from './types';
 
-const todayIso = new Date().toISOString().slice(0, 10);
-const prevDateIso = (() => {
-  const d = new Date();
-  d.setDate(d.getDate() - 1);
-  return d.toISOString().slice(0, 10);
-})();
+function getSydneyTodayIso(): string {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Australia/Sydney',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    }).format(new Date());
+  } catch {
+    return new Date().toISOString().slice(0, 10);
+  }
+}
+
+function offsetIsoDate(baseIso: string, deltaDays: number): string {
+  const [y, m, d] = baseIso.split('-').map(Number);
+  const dt = new Date(Date.UTC(y, m - 1, d + deltaDays));
+  return dt.toISOString().slice(0, 10);
+}
+
+const todayIso = getSydneyTodayIso();
+const prevDateIso = offsetIsoDate(todayIso, -1);
 
 export const SAMPLE_CSV_TEMPLATE = `runner_number,name,barrier,weight,claim_kg,jockey,trainer,opening_win,live_win,speedmap,last_five,gear,sire,days_since_run,stewards_comment,trial_note,vet_note,trainer_comment
 1,Harbour Sovereign,3,58.5,0,James McDonald,Chris Waller,4.6,3.5,On-Pace,x2112,Blinkers First Time,I Am Invincible,14,"Held up at 300m last start before hitting the line strongly","Won Rosehill 900m trial by 1.5L",,"Stable reports sharp work Tuesday"
@@ -342,140 +357,208 @@ export function buildDemoPreviewData(targetDate?: string): {
     race_count: 1,
   };
 
-  const demoSettlements: SettlementDoc[] = [
-    {
-      settlement_id: 'demo-settle-1',
-      kind: 'race',
-      model_version: 'v1.2',
-      race_id: sandownR1.race_id,
-      date: todayIso,
-      meeting_slug: 'sandown',
-      meeting_name: 'Sandown',
-      tier: 'Metro',
-      race_number: 1,
-      race_name: 'Sportsbet Jockey Watch Hcp (BM70)',
-      track_condition: 'Good4',
-      track_condition_band: 'Good',
-      distance: 1000,
-      distance_band: 'Sprint',
-      fluc_direction: 'Firmer',
-      top4_order: [2, 5, 6, 4],
-      win_all: {
-        category: 'win_all',
-        runner_number: 2,
-        runner_name: 'Stars Of Dom',
-        stake: 10,
-        won: true,
-        finish_position: 1,
-        settled_odds: 2.35,
-        tote_sp: 2.35,
-        betfair_bsp: 2.52,
-        return: 23.5,
-        profit: 13.5,
-        is_value_overlay: false,
-        rated_price: 2.46,
-        live_price: 2.4,
-        fluc_direction: 'Firmer',
-        fluc_pct: 18.2,
-      },
-      win_overlay: null,
-      exacta: {
-        category: 'exacta',
-        display: '2 / 5,6',
-        combinations: 2,
-        flexi_pct: 500,
-        stake: 10,
-        won: true,
-        dividend: 11.4,
-        return: 57,
-        profit: 47,
-      },
-      shadow_v1_0: {
-        model_version: 'v1.0',
-        top_runner_number: 6,
-        top_runner_name: 'Haruhi',
-        rank_changed: true,
-        win_all: {
-          category: 'win_all',
-          runner_number: 6,
-          runner_name: 'Haruhi',
-          stake: 10,
-          won: false,
-          finish_position: 3,
-          settled_odds: 3.7,
-          tote_sp: 3.7,
-          return: 0,
-          profit: -10,
-          is_value_overlay: false,
-          rated_price: 3.4,
-          live_price: 3.9,
-          fluc_direction: 'Steady',
-          fluc_pct: 0,
-        },
-      },
-      bsp_reconciled: true,
-    },
-    {
-      settlement_id: 'demo-settle-2',
-      kind: 'race',
-      model_version: 'v1.2',
-      race_id: randwickR1.race_id,
-      date: todayIso,
-      meeting_slug: 'royal-randwick',
-      meeting_name: 'Royal Randwick',
-      tier: 'Metro',
-      race_number: 1,
-      race_name: 'Boxing Day Sprint (BM78)',
-      track_condition: 'Good4',
-      track_condition_band: 'Good',
-      distance: 1100,
-      distance_band: 'Sprint',
-      fluc_direction: 'Firmer',
-      top4_order: [2, 1, 3, 4],
-      win_all: {
-        category: 'win_all',
-        runner_number: 1,
-        runner_name: 'River Of Rome',
-        stake: 10,
-        won: false,
-        finish_position: 2,
-        settled_odds: 2.15,
-        tote_sp: 2.15,
-        return: 0,
-        profit: -10,
-        is_value_overlay: false,
-        rated_price: 2.5,
-        live_price: 2.3,
-        fluc_direction: 'Firmer',
-        fluc_pct: 12.1,
-      },
-      win_overlay: null,
-      shadow_v1_0: {
-        model_version: 'v1.0',
-        top_runner_number: 1,
-        top_runner_name: 'River Of Rome',
-        rank_changed: false,
-        win_all: {
-          category: 'win_all',
-          runner_number: 1,
-          runner_name: 'River Of Rome',
-          stake: 10,
-          won: false,
-          finish_position: 2,
-          settled_odds: 2.15,
-          tote_sp: 2.15,
-          return: 0,
-          profit: -10,
-          is_value_overlay: false,
-          rated_price: 2.1,
-          live_price: 2.3,
-          fluc_direction: 'Firmer',
-          fluc_pct: 12.1,
-        },
-      },
-      bsp_reconciled: false,
-    },
+  // 34 deterministic settled races across VIC/NSW/QLD/WA/SA (+ 1 non-Core TAS for All Tracks toggle):
+  // In Main Tracks (Core 5): 33 resulted races · 32 staked bets (1 skipped odds-on Ipswich R4),
+  // spanning Today, 7D, 30D, and >30D, Good/Soft/Heavy, Sprint/Middle/Staying, $1.65–$14.00,
+  // partial SP coverage (~72%), real-only Betfair BSP on selected races, and paired shadow_v1_0.
+  type DemoSeed = {
+    dayOffset: number;
+    slug: string;
+    venue: string;
+    state: string;
+    tier: 'Metro' | 'Provincial';
+    raceNum: number;
+    raceName: string;
+    cond: string;
+    condBand: 'Good' | 'Soft' | 'Heavy';
+    dist: number;
+    distBand: 'Sprint' | 'Middle' | 'Staying';
+    num: number;
+    horse: string;
+    live: number;
+    sp?: number;
+    rated: number;
+    won: boolean;
+    finish: number;
+    skipped?: boolean;
+    skipReason?: string;
+    bsp?: number;
+    shadowWon?: boolean;
+    shadowOdds?: number;
+    shadowRated?: number;
+    exactaWon?: boolean;
+    exactaDiv?: number;
+  };
+
+  const seeds: DemoSeed[] = [
+    // Today (4 Core races: 2W, 2L)
+    { dayOffset: 0, slug: 'sandown', venue: 'Sandown', state: 'VIC', tier: 'Metro', raceNum: 1, raceName: 'Jockey Watch Hcp (BM70)', cond: 'Good4', condBand: 'Good', dist: 1000, distBand: 'Sprint', num: 2, horse: 'Stars Of Dom', live: 2.4, sp: 2.35, rated: 2.25, won: true, finish: 1, bsp: 2.52, shadowWon: false, shadowOdds: 3.7, shadowRated: 3.4, exactaWon: true, exactaDiv: 11.4 },
+    { dayOffset: 0, slug: 'royal-randwick', venue: 'Royal Randwick', state: 'NSW', tier: 'Metro', raceNum: 1, raceName: 'Boxing Day Sprint (BM78)', cond: 'Good4', condBand: 'Good', dist: 1100, distBand: 'Sprint', num: 1, horse: 'River Of Rome', live: 2.3, sp: 2.15, rated: 2.45, won: false, finish: 2, shadowWon: false, shadowOdds: 2.15, shadowRated: 2.1 },
+    { dayOffset: 0, slug: 'eagle-farm', venue: 'Eagle Farm', state: 'QLD', tier: 'Metro', raceNum: 2, raceName: 'Summer Mile (BM75)', cond: 'Soft5', condBand: 'Soft', dist: 1400, distBand: 'Middle', num: 4, horse: 'Moreton Bay', live: 4.4, sp: 4.1, rated: 3.9, won: true, finish: 1, bsp: 4.5, shadowWon: false, shadowOdds: 5.5, shadowRated: 4.8 },
+    { dayOffset: 0, slug: 'morphettville', venue: 'Morphettville', state: 'SA', tier: 'Metro', raceNum: 3, raceName: 'Adelaide Cup Prep (BM72)', cond: 'Good4', condBand: 'Good', dist: 1800, distBand: 'Staying', num: 7, horse: 'Barossa Gold', live: 6.5, sp: 6.0, rated: 5.8, won: false, finish: 3, shadowWon: false, shadowOdds: 6.0, shadowRated: 5.9 },
+
+    // -1 day (5 Core races incl. 1 skipped Ipswich R4 < $1.50)
+    { dayOffset: -1, slug: 'caulfield', venue: 'Caulfield', state: 'VIC', tier: 'Metro', raceNum: 4, raceName: 'Heath Sprint (BM84)', cond: 'Good3', condBand: 'Good', dist: 1200, distBand: 'Sprint', num: 3, horse: 'Yarra Express', live: 3.6, sp: 3.3, rated: 3.2, won: true, finish: 1, bsp: 3.65, shadowWon: true, shadowOdds: 3.3, shadowRated: 3.5, exactaWon: false },
+    { dayOffset: -1, slug: 'rosehill', venue: 'Rosehill Gardens', state: 'NSW', tier: 'Metro', raceNum: 5, raceName: 'Parramatta Stakes (BM88)', cond: 'Soft6', condBand: 'Soft', dist: 1500, distBand: 'Middle', num: 5, horse: 'Harbour Tide', live: 5.2, sp: 4.8, rated: 4.6, won: false, finish: 2, shadowWon: false, shadowOdds: 4.8, shadowRated: 5.0 },
+    { dayOffset: -1, slug: 'ipswich', venue: 'Ipswich', state: 'QLD', tier: 'Provincial', raceNum: 4, raceName: 'Provincial Class 2', cond: 'Good4', condBand: 'Good', dist: 1200, distBand: 'Sprint', num: 7, horse: 'Mystical', live: 1.4, sp: 1.38, rated: 1.42, won: true, finish: 1, skipped: true, skipReason: 'Odds-on below $1.50 minimum floor' },
+    { dayOffset: -1, slug: 'ascot', venue: 'Ascot', state: 'WA', tier: 'Metro', raceNum: 6, raceName: 'Swan River Classic', cond: 'Good4', condBand: 'Good', dist: 1600, distBand: 'Middle', num: 6, horse: 'Fremantle Star', live: 7.5, sp: 6.8, rated: 6.4, won: true, finish: 1, bsp: 7.8, shadowWon: false, shadowOdds: 4.2, shadowRated: 4.0 },
+    { dayOffset: -1, slug: 'ascot', venue: 'Ascot', state: 'WA', tier: 'Metro', raceNum: 7, raceName: 'Perth Stayers Hcp', cond: 'Good4', condBand: 'Good', dist: 2100, distBand: 'Staying', num: 9, horse: 'Rottnest Reef', live: 11.0, rated: 9.8, won: false, finish: 5, shadowWon: false, shadowOdds: 11.0, shadowRated: 10.5 },
+
+    // -3 days (5 Core races: losing skid day)
+    { dayOffset: -3, slug: 'flemington', venue: 'Flemington', state: 'VIC', tier: 'Metro', raceNum: 2, raceName: 'Straight Six Heat', cond: 'Good4', condBand: 'Good', dist: 1200, distBand: 'Sprint', num: 4, horse: 'Maribyrnong', live: 3.1, sp: 2.95, rated: 2.85, won: false, finish: 2, shadowWon: false, shadowOdds: 2.95, shadowRated: 3.1 },
+    { dayOffset: -3, slug: 'warwick-farm', venue: 'Warwick Farm', state: 'NSW', tier: 'Metro', raceNum: 3, raceName: 'Midweek Mile (BM72)', cond: 'Heavy8', condBand: 'Heavy', dist: 1600, distBand: 'Middle', num: 2, horse: 'Georges River', live: 4.8, sp: 4.5, rated: 4.4, won: false, finish: 4, shadowWon: false, shadowOdds: 4.5, shadowRated: 4.7 },
+    { dayOffset: -3, slug: 'doomben', venue: 'Doomben', state: 'QLD', tier: 'Metro', raceNum: 4, raceName: 'Brisbane Dash', cond: 'Soft5', condBand: 'Soft', dist: 1050, distBand: 'Sprint', num: 1, horse: 'Story Bridge', live: 2.2, sp: 2.1, rated: 2.15, won: true, finish: 1, bsp: 2.28, shadowWon: true, shadowOdds: 2.1, shadowRated: 2.2 },
+    { dayOffset: -3, slug: 'morphettville', venue: 'Morphettville', state: 'SA', tier: 'Metro', raceNum: 5, raceName: 'Torrens Fillies Hcp', cond: 'Good4', condBand: 'Good', dist: 1400, distBand: 'Middle', num: 8, horse: 'Glenelg Breeze', live: 8.5, rated: 7.9, won: false, finish: 6, shadowWon: false, shadowOdds: 8.5, shadowRated: 8.2 },
+    { dayOffset: -3, slug: 'belmont', venue: 'Belmont', state: 'WA', tier: 'Metro', raceNum: 6, raceName: 'Westspeed Sprint', cond: 'Good4', condBand: 'Good', dist: 1200, distBand: 'Sprint', num: 3, horse: 'Cottesloe Sun', live: 3.9, sp: 3.8, rated: 3.6, won: false, finish: 3, shadowWon: false, shadowOdds: 3.8, shadowRated: 4.1 },
+
+    // -5 days (5 Core races: strong Saturday)
+    { dayOffset: -5, slug: 'moonee-valley', venue: 'Moonee Valley', state: 'VIC', tier: 'Metro', raceNum: 5, raceName: 'Valley 1200m Dash', cond: 'Good4', condBand: 'Good', dist: 1200, distBand: 'Sprint', num: 5, horse: 'Essendon Flyer', live: 3.8, sp: 3.5, rated: 3.3, won: true, finish: 1, bsp: 3.85, shadowWon: true, shadowOdds: 3.5, shadowRated: 3.6, exactaWon: true, exactaDiv: 14.2 },
+    { dayOffset: -5, slug: 'royal-randwick', venue: 'Royal Randwick', state: 'NSW', tier: 'Metro', raceNum: 6, raceName: 'Villiers Lead-Up (BM88)', cond: 'Soft5', condBand: 'Soft', dist: 1400, distBand: 'Middle', num: 6, horse: 'Coogee Crown', live: 6.0, sp: 5.4, rated: 5.1, won: true, finish: 1, bsp: 6.2, shadowWon: false, shadowOdds: 3.9, shadowRated: 3.8 },
+    { dayOffset: -5, slug: 'eagle-farm', venue: 'Eagle Farm', state: 'QLD', tier: 'Metro', raceNum: 7, raceName: 'Hamilton Mile', cond: 'Good4', condBand: 'Good', dist: 1600, distBand: 'Middle', num: 3, horse: 'Stradbroke Jet', live: 2.9, sp: 2.75, rated: 2.7, won: false, finish: 2, shadowWon: false, shadowOdds: 2.75, shadowRated: 2.9 },
+    { dayOffset: -5, slug: 'ascot', venue: 'Ascot', state: 'WA', tier: 'Metro', raceNum: 8, raceName: 'Railway Consolation', cond: 'Good4', condBand: 'Good', dist: 1800, distBand: 'Staying', num: 10, horse: 'Kimberley Crest', live: 12.0, sp: 11.0, rated: 10.2, won: true, finish: 1, shadowWon: false, shadowOdds: 5.5, shadowRated: 5.2 },
+    { dayOffset: -5, slug: 'morphettville', venue: 'Morphettville', state: 'SA', tier: 'Metro', raceNum: 4, raceName: 'Fleurieu Sprint', cond: 'Soft5', condBand: 'Soft', dist: 1100, distBand: 'Sprint', num: 2, horse: 'McLaren Vale', live: 4.2, rated: 4.0, won: false, finish: 5, shadowWon: false, shadowOdds: 4.2, shadowRated: 4.5 },
+
+    // -9 days (5 Core races — inside 30D, outside 7D)
+    { dayOffset: -9, slug: 'sandown', venue: 'Sandown', state: 'VIC', tier: 'Metro', raceNum: 6, raceName: 'Lakeside Stayers (BM78)', cond: 'Good4', condBand: 'Good', dist: 2100, distBand: 'Staying', num: 4, horse: 'Dandenong Peak', live: 4.5, sp: 4.2, rated: 4.0, won: true, finish: 1, shadowWon: true, shadowOdds: 4.2, shadowRated: 4.4 },
+    { dayOffset: -9, slug: 'canterbury', venue: 'Canterbury Park', state: 'NSW', tier: 'Metro', raceNum: 5, raceName: 'Evening Sprint (BM72)', cond: 'Heavy8', condBand: 'Heavy', dist: 1100, distBand: 'Sprint', num: 1, horse: 'Cooks River', live: 2.7, sp: 2.6, rated: 2.55, won: false, finish: 3, shadowWon: false, shadowOdds: 2.6, shadowRated: 2.7 },
+    { dayOffset: -9, slug: 'sunshine-coast', venue: 'Sunshine Coast', state: 'QLD', tier: 'Provincial', raceNum: 6, raceName: 'Caloundra Cup Heat', cond: 'Soft6', condBand: 'Soft', dist: 1800, distBand: 'Staying', num: 7, horse: 'Noosa Heads', live: 5.8, rated: 5.3, won: false, finish: 4, shadowWon: false, shadowOdds: 5.8, shadowRated: 5.9 },
+    { dayOffset: -9, slug: 'morphettville', venue: 'Morphettville', state: 'SA', tier: 'Metro', raceNum: 7, raceName: 'Port Adelaide Classic', cond: 'Good4', condBand: 'Good', dist: 1400, distBand: 'Middle', num: 3, horse: 'Semaphore Bay', live: 3.4, sp: 3.1, rated: 3.0, won: true, finish: 1, shadowWon: false, shadowOdds: 4.6, shadowRated: 4.3 },
+    { dayOffset: -9, slug: 'ascot', venue: 'Ascot', state: 'WA', tier: 'Metro', raceNum: 5, raceName: 'Guildford Mile', cond: 'Good4', condBand: 'Good', dist: 1600, distBand: 'Middle', num: 8, horse: 'Subiaco Spirit', live: 9.0, rated: 8.2, won: false, finish: 7, shadowWon: false, shadowOdds: 9.0, shadowRated: 8.8 },
+
+    // -16 days (5 Core races — inside 30D)
+    { dayOffset: -16, slug: 'caulfield', venue: 'Caulfield', state: 'VIC', tier: 'Metro', raceNum: 7, raceName: 'Bletchingly Warmup', cond: 'Soft5', condBand: 'Soft', dist: 1200, distBand: 'Sprint', num: 2, horse: 'Brighton Pier', live: 2.1, sp: 1.95, rated: 1.9, won: true, finish: 1, shadowWon: true, shadowOdds: 1.95, shadowRated: 2.0 },
+    { dayOffset: -16, slug: 'rosehill', venue: 'Rosehill Gardens', state: 'NSW', tier: 'Metro', raceNum: 8, raceName: 'Civic Stakes (BM94)', cond: 'Good4', condBand: 'Good', dist: 1400, distBand: 'Middle', num: 6, horse: 'Balmain Tiger', live: 5.5, sp: 5.0, rated: 4.8, won: false, finish: 2, shadowWon: false, shadowOdds: 5.0, shadowRated: 5.3 },
+    { dayOffset: -16, slug: 'doomben', venue: 'Doomben', state: 'QLD', tier: 'Metro', raceNum: 6, raceName: 'Tattersalls Mile', cond: 'Heavy9', condBand: 'Heavy', dist: 1600, distBand: 'Middle', num: 5, horse: 'Teneriffe Mist', live: 7.0, sp: 6.5, rated: 6.1, won: false, finish: 5, shadowWon: false, shadowOdds: 6.5, shadowRated: 6.8 },
+    { dayOffset: -16, slug: 'morphettville', venue: 'Morphettville', state: 'SA', tier: 'Metro', raceNum: 6, raceName: 'Clare Valley Stayers', cond: 'Good4', condBand: 'Good', dist: 2000, distBand: 'Staying', num: 4, horse: 'Victor Harbor', live: 3.8, rated: 3.6, won: false, finish: 3, shadowWon: false, shadowOdds: 3.8, shadowRated: 3.9 },
+    { dayOffset: -16, slug: 'ascot', venue: 'Ascot', state: 'WA', tier: 'Metro', raceNum: 7, raceName: 'Scarborough Sprint', cond: 'Good4', condBand: 'Good', dist: 1000, distBand: 'Sprint', num: 1, horse: 'Mandurah Flash', live: 2.6, sp: 2.45, rated: 2.4, won: true, finish: 1, shadowWon: true, shadowOdds: 2.45, shadowRated: 2.55 },
+
+    // -35 days (4 Core races — outside 30D, visible in All)
+    { dayOffset: -35, slug: 'flemington', venue: 'Flemington', state: 'VIC', tier: 'Metro', raceNum: 7, raceName: 'Spring Finale (BM90)', cond: 'Good4', condBand: 'Good', dist: 1600, distBand: 'Middle', num: 3, horse: 'St Kilda Road', live: 4.0, sp: 3.7, rated: 3.6, won: true, finish: 1, shadowWon: false, shadowOdds: 4.8, shadowRated: 4.5 },
+    { dayOffset: -35, slug: 'royal-randwick', venue: 'Royal Randwick', state: 'NSW', tier: 'Metro', raceNum: 8, raceName: 'Kensington Mile', cond: 'Soft6', condBand: 'Soft', dist: 1600, distBand: 'Middle', num: 7, horse: 'Bronte Swell', live: 8.0, rated: 7.4, won: false, finish: 4, shadowWon: false, shadowOdds: 8.0, shadowRated: 8.1 },
+    { dayOffset: -35, slug: 'eagle-farm', venue: 'Eagle Farm', state: 'QLD', tier: 'Metro', raceNum: 5, raceName: 'Newstead Sprint', cond: 'Good4', condBand: 'Good', dist: 1200, distBand: 'Sprint', num: 2, horse: 'Kangaroo Point', live: 3.2, sp: 3.0, rated: 2.95, won: false, finish: 2, shadowWon: false, shadowOdds: 3.0, shadowRated: 3.2 },
+    { dayOffset: -35, slug: 'ascot', venue: 'Ascot', state: 'WA', tier: 'Metro', raceNum: 6, raceName: 'Karrakatta Warmup', cond: 'Good4', condBand: 'Good', dist: 1200, distBand: 'Sprint', num: 5, horse: 'Broome Pearl', live: 13.5, sp: 12.0, rated: 11.4, won: false, finish: 6, shadowWon: false, shadowOdds: 12.0, shadowRated: 11.9 },
+
+    // Non-Core TAS race (only visible when user toggles "All Tracks")
+    { dayOffset: -2, slug: 'hobart', venue: 'Hobart', state: 'TAS', tier: 'Provincial', raceNum: 5, raceName: 'Derwent Valley Hcp', cond: 'Soft5', condBand: 'Soft', dist: 1400, distBand: 'Middle', num: 4, horse: 'Tamar Spirit', live: 4.6, sp: 4.4, rated: 4.2, won: true, finish: 1, shadowWon: true, shadowOdds: 4.4, shadowRated: 4.5 },
   ];
+
+  const demoSettlements: SettlementDoc[] = seeds.map((s, idx) => {
+    const raceDate = offsetIsoDate(todayIso, s.dayOffset);
+    const settledOdds = s.sp ?? s.live;
+    const ret = s.skipped ? 0 : s.won ? Math.round(10 * settledOdds * 100) / 100 : 0;
+    const profit = s.skipped ? 0 : Math.round((ret - 10) * 100) / 100;
+    const shOdds = s.shadowOdds ?? settledOdds;
+    const shRet = s.shadowWon ? Math.round(10 * shOdds * 100) / 100 : 0;
+    const shProfit = Math.round((shRet - 10) * 100) / 100;
+
+    return {
+      settlement_id: `demo-settle-${idx + 1}`,
+      kind: 'race',
+      model_version: 'v1.2',
+      race_id:
+        idx === 0
+          ? sandownR1.race_id
+          : idx === 1
+          ? randwickR1.race_id
+          : `demo-${s.slug}-r${s.raceNum}-${raceDate}`,
+      date: raceDate,
+      meeting_slug: s.slug,
+      meeting_name: s.venue,
+      state: s.state,
+      tier: s.tier,
+      race_number: s.raceNum,
+      race_name: s.raceName,
+      track_condition: s.cond,
+      track_condition_band: s.condBand,
+      distance: s.dist,
+      distance_band: s.distBand,
+      fluc_direction: s.sp && s.sp < s.live ? 'Firmer' : 'Steady',
+      top4_order: [s.won ? s.num : 1, s.won ? 5 : s.num, 6, 4],
+      win_skipped_reason: s.skipped ? s.skipReason : undefined,
+      win_all: s.skipped
+        ? {
+            category: 'win_all',
+            runner_number: s.num,
+            runner_name: s.horse,
+            stake: 0,
+            won: false,
+            skipped: true,
+            skip_reason: s.skipReason,
+            finish_position: s.finish,
+            settled_odds: settledOdds,
+            tote_sp: s.sp,
+            return: 0,
+            profit: 0,
+            is_value_overlay: false,
+            rated_price: s.rated,
+            live_price: s.live,
+            fluc_direction: 'Firmer',
+            fluc_pct: 5.0,
+          }
+        : {
+            category: 'win_all',
+            runner_number: s.num,
+            runner_name: s.horse,
+            stake: 10,
+            won: s.won,
+            finish_position: s.finish,
+            settled_odds: settledOdds,
+            tote_sp: s.sp,
+            betfair_bsp: s.bsp,
+            return: ret,
+            profit,
+            is_value_overlay: false,
+            rated_price: s.rated,
+            live_price: s.live,
+            fluc_direction: s.sp && s.sp < s.live ? 'Firmer' : 'Steady',
+            fluc_pct: s.sp && s.sp < s.live ? 10.5 : 0,
+          },
+      win_overlay: null,
+      exacta:
+        s.exactaWon !== undefined
+          ? {
+              category: 'exacta',
+              display: `${s.num} / 5,6`,
+              combinations: 2,
+              flexi_pct: 500,
+              stake: 10,
+              won: s.exactaWon,
+              dividend: s.exactaDiv ?? 0,
+              return: s.exactaWon && s.exactaDiv ? Math.round(s.exactaDiv * 5 * 100) / 100 : 0,
+              profit:
+                s.exactaWon && s.exactaDiv
+                  ? Math.round((s.exactaDiv * 5 - 10) * 100) / 100
+                  : -10,
+            }
+          : undefined,
+      shadow_v1_0: s.skipped
+        ? undefined
+        : {
+            model_version: 'v1.0',
+            top_runner_number: s.num,
+            top_runner_name: s.horse,
+            rank_changed: Boolean(s.won !== Boolean(s.shadowWon)),
+            win_all: {
+              category: 'win_all',
+              runner_number: s.num,
+              runner_name: s.horse,
+              stake: 10,
+              won: Boolean(s.shadowWon),
+              finish_position: s.shadowWon ? 1 : 3,
+              settled_odds: shOdds,
+              tote_sp: s.sp,
+              return: shRet,
+              profit: shProfit,
+              is_value_overlay: false,
+              rated_price: s.shadowRated ?? s.rated + 0.25,
+              live_price: s.live,
+              fluc_direction: 'Steady',
+              fluc_pct: 0,
+            },
+          },
+      bsp_reconciled: Boolean(s.bsp),
+    };
+  });
 
   // Default Royal Randwick R6 (Upcoming 12-runner race) first, R1 (Resulted full-field race) alongside!
   return {

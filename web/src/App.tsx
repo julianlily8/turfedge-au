@@ -392,7 +392,7 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className="mx-auto max-w-[1440px] px-3 py-3 sm:px-4 sm:py-5">
+      <main className="mx-auto max-w-[1440px] px-3 py-3 sm:px-4 sm:py-3.5">
         {activeTab === 'upcoming' && (
           <div key="tab-upcoming">
             <TabUpcoming

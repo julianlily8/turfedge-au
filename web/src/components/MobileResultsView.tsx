@@ -1,0 +1,853 @@
+import { useMemo, useState } from 'react';
+import { Calendar, ChevronDown, ChevronUp, RotateCcw, Search, X } from 'lucide-react';
+import type { ModelVersionView, OddsOverrideMap } from '../lib/profitability';
+import type { ClvAndCalibrationSummary } from '../lib/modelMetrics';
+import type {
+  AllDimensionBreakdowns,
+  BreakdownDimension,
+  DailyPnlEntry,
+  EquitySeriesResult,
+  ReconciledReturnsSummary,
+  ResultOutcomeFilter,
+  ResultsTimeframe,
+  SettledTicketRow,
+} from '../lib/resultsAnalytics';
+import type { ActiveSliceFilter, PassiveExoticSummaryItem } from './DesktopResultsView';
+import { VERSION_HISTORY_OPTIONS } from '../lib/plainLabels';
+import { JockeySilk } from './JockeySilk';
+import { ResultsEquityChart } from './ResultsEquityChart';
+
+type MobileSubTab = 'overview' | 'breakdowns' | 'settled';
+
+interface Props {
+  modelView: ModelVersionView;
+  onSelectModelView: (v: ModelVersionView) => void;
+  coreOnly: boolean;
+  onToggleCoreOnly: (enable: boolean) => void;
+  timeframe: ResultsTimeframe;
+  onTimeframeChange: (tf: ResultsTimeframe) => void;
+  timeframeCounts: Record<ResultsTimeframe, number>;
+  showLegacyOverlay: boolean;
+  onToggleLegacyOverlay: () => void;
+  showTrackedExotics: boolean;
+  onToggleTrackedExotics: () => void;
+  passiveExotics: PassiveExoticSummaryItem[];
+  summary: ReconciledReturnsSummary;
+  clvCal: ClvAndCalibrationSummary;
+  equitySeries: EquitySeriesResult;
+  breakdowns: AllDimensionBreakdowns;
+  dailyEntries: DailyPnlEntry[];
+  ticketRows: SettledTicketRow[];
+  totalRaceCountInScope: number;
+  outcomeFilter: ResultOutcomeFilter;
+  onOutcomeFilterChange: (f: ResultOutcomeFilter) => void;
+  sliceFilter: ActiveSliceFilter;
+  onToggleSlice: (dim: BreakdownDimension | 'date', value: string) => void;
+  onClearAllFilters: () => void;
+  searchQuery: string;
+  onSearchQueryChange: (q: string) => void;
+  overrides: OddsOverrideMap;
+  onUpdateOverride: (oKey: string, val: string) => void;
+  onResetOverrides: () => void;
+  isDark: boolean;
+  onOpenRatingsHelp?: () => void;
+}
+
+const TIMEFRAME_PILLS: { key: ResultsTimeframe; label: string }[] = [
+  { key: 'today', label: 'Today' },
+  { key: '7d', label: '7D' },
+  { key: '30d', label: '30D' },
+  { key: 'all', label: 'All' },
+];
+
+const DIMENSION_TABS: { key: BreakdownDimension; label: string }[] = [
+  { key: 'state', label: 'State' },
+  { key: 'odds', label: 'Odds' },
+  { key: 'condition', label: 'Cond' },
+  { key: 'distance', label: 'Dist' },
+];
+
+const OUTCOME_PILLS: { key: ResultOutcomeFilter; label: string }[] = [
+  { key: 'all', label: 'All' },
+  { key: 'won', label: 'Won' },
+  { key: 'lost', label: 'Lost' },
+  { key: 'skipped', label: 'Skipped' },
+];
+
+function fmtSigned(val: number): string {
+  const abs = Math.abs(val).toFixed(2);
+  if (val > 0) return `+$${abs}`;
+  if (val < 0) return `-$${abs}`;
+  return '$0.00';
+}
+
+function fmtSignedPot(val: number): string {
+  const sign = val > 0 ? '+' : '';
+  return `${sign}${val.toFixed(1)}%`;
+}
+
+function fmtWholeOrDec(val: number): string {
+  return Math.abs(val - Math.round(val)) < 1e-6 ? `$${Math.round(val)}` : `$${val.toFixed(2)}`;
+}
+
+export function MobileResultsView({
+  modelView,
+  onSelectModelView,
+  coreOnly,
+  onToggleCoreOnly,
+  timeframe,
+  onTimeframeChange,
+  timeframeCounts,
+  showLegacyOverlay,
+  onToggleLegacyOverlay,
+  showTrackedExotics,
+  onToggleTrackedExotics,
+  passiveExotics,
+  summary,
+  clvCal,
+  equitySeries,
+  breakdowns,
+  dailyEntries,
+  ticketRows,
+  totalRaceCountInScope,
+  outcomeFilter,
+  onOutcomeFilterChange,
+  sliceFilter,
+  onToggleSlice,
+  onClearAllFilters,
+  searchQuery,
+  onSearchQueryChange,
+  overrides,
+  onUpdateOverride,
+  onResetOverrides,
+  isDark,
+  onOpenRatingsHelp,
+}: Props) {
+  const [subTab, setSubTab] = useState<MobileSubTab>('overview');
+  const [activeDimension, setActiveDimension] = useState<BreakdownDimension>('state');
+  const [expandedId, setExpandedId] = useState<string | null>(null);
+
+  const activeFilterChips = useMemo(() => {
+    const chips: { dim: BreakdownDimension | 'date'; label: string; value: string }[] = [];
+    if (sliceFilter.state) chips.push({ dim: 'state', label: sliceFilter.state, value: sliceFilter.state });
+    if (sliceFilter.oddsBand) chips.push({ dim: 'odds', label: sliceFilter.oddsBand, value: sliceFilter.oddsBand });
+    if (sliceFilter.conditionBand) chips.push({ dim: 'condition', label: sliceFilter.conditionBand, value: sliceFilter.conditionBand });
+    if (sliceFilter.distanceBand) chips.push({ dim: 'distance', label: sliceFilter.distanceBand, value: sliceFilter.distanceBand });
+    if (sliceFilter.date) chips.push({ dim: 'date', label: sliceFilter.date, value: sliceFilter.date });
+    return chips;
+  }, [sliceFilter]);
+
+  const hasAnyActiveFilter =
+    activeFilterChips.length > 0 || outcomeFilter !== 'all' || searchQuery.trim().length > 0;
+
+  const overrideCount = Object.keys(overrides).length;
+  const activeDimRows = breakdowns[activeDimension];
+
+  const handleTapSlice = (dim: BreakdownDimension | 'date', value: string) => {
+    onToggleSlice(dim, value);
+    setSubTab('settled');
+  };
+
+  const sortedTickets = useMemo(
+    () =>
+      [...ticketRows].sort(
+        (a, b) =>
+          b.date.localeCompare(a.date) ||
+          a.meetingName.localeCompare(b.meetingName) ||
+          b.raceNumber - a.raceNumber
+      ),
+    [ticketRows]
+  );
+
+  return (
+    <div className="space-y-3" data-testid="mobile-results-view">
+      {/* Compact Scope + History Bar */}
+      <div className="flex items-center justify-between gap-2">
+        <div
+          className="inline-flex rounded-md border border-[var(--hairline)] bg-[var(--surface)] p-0.5"
+          role="group"
+          aria-label="Track scope"
+        >
+          <button
+            type="button"
+            onClick={() => onToggleCoreOnly(true)}
+            className={`min-h-[40px] rounded px-2.5 text-xs font-semibold transition ${
+              coreOnly ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+            }`}
+          >
+            Main Tracks
+          </button>
+          <button
+            type="button"
+            onClick={() => onToggleCoreOnly(false)}
+            className={`min-h-[40px] rounded px-2.5 text-xs font-semibold transition ${
+              !coreOnly ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+            }`}
+          >
+            All Tracks
+          </button>
+        </div>
+
+        <select
+          aria-label="Model history version"
+          value={modelView}
+          onChange={(e) => onSelectModelView(e.target.value as ModelVersionView)}
+          className="min-h-[40px] rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-xs font-semibold text-[var(--ink)] focus:border-[#0D3B4C] focus:outline-none"
+        >
+          {VERSION_HISTORY_OPTIONS.map((opt) => (
+            <option key={opt.key} value={opt.key}>
+              {opt.label}
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Compact Hero P/L + Equity Chart Card */}
+      <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
+        <div className="flex items-baseline justify-between gap-2">
+          <div>
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+              Top Picks · $10 Flat
+            </div>
+            <div className="mt-0.5 flex items-baseline gap-2">
+              <span
+                data-testid="hero-net-pnl"
+                className={`font-display text-2xl font-bold tracking-tight tabular-nums ${
+                  summary.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                }`}
+              >
+                {fmtSigned(summary.netProfit)}
+              </span>
+              <span
+                data-testid="hero-pot"
+                className={`rounded border px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                  summary.potPct >= 0
+                    ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                    : 'border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
+                }`}
+              >
+                {fmtSignedPot(summary.potPct)}
+              </span>
+            </div>
+          </div>
+
+          {equitySeries.hasLegacySeries && (
+            <button
+              type="button"
+              onClick={onToggleLegacyOverlay}
+              aria-pressed={showLegacyOverlay}
+              className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold ${
+                showLegacyOverlay
+                  ? 'border-[#0D3B4C] bg-[var(--rated-bg)] text-[var(--rated-text)]'
+                  : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
+              }`}
+            >
+              vs. Legacy
+            </button>
+          )}
+        </div>
+
+        <p
+          data-testid="reconciled-count"
+          className="mt-1 text-[11px] tabular-nums text-[var(--ink-muted)]"
+        >
+          {summary.resultedRaces} resulted · {summary.stakedBets} staked
+          {summary.skippedCount > 0 ? ` (${summary.skippedCount} skipped)` : ''}
+        </p>
+
+        {/* Touch-Friendly Equity Curve (shown prominently on Overview; collapses on Breakdowns/Settled for immediate above-the-fold content) */}
+        {subTab === 'overview' && (
+          <div className="mt-2.5">
+            <ResultsEquityChart
+              points={equitySeries.points}
+              netProfit={summary.netProfit}
+              showLegacy={showLegacyOverlay}
+              hasLegacySeries={equitySeries.hasLegacySeries}
+              isDark={isDark}
+              height={172}
+              compact
+            />
+          </div>
+        )}
+
+        {/* Horizontal Timeframe Pills */}
+        <div className="no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto">
+          {TIMEFRAME_PILLS.map((tf) => {
+            const count = timeframeCounts[tf.key];
+            const active = timeframe === tf.key;
+            const disabled = tf.key !== 'all' && count === 0;
+            return (
+              <button
+                key={tf.key}
+                type="button"
+                disabled={disabled}
+                onClick={() => onTimeframeChange(tf.key)}
+                className={`min-h-[40px] flex-1 rounded-md border text-xs font-semibold transition ${
+                  active
+                    ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
+                    : disabled
+                    ? 'cursor-not-allowed border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]/40'
+                    : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                }`}
+              >
+                {tf.label}
+              </button>
+            );
+          })}
+        </div>
+      </section>
+
+      {/* 3-Way Segmented Sub-Tabs: Overview | Breakdowns | Settled */}
+      <div
+        className="grid grid-cols-3 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-1"
+        role="tablist"
+        aria-label="Results sections"
+      >
+        {(
+          [
+            { key: 'overview', label: 'Overview' },
+            { key: 'breakdowns', label: 'Breakdowns' },
+            { key: 'settled', label: `Settled (${sortedTickets.length})` },
+          ] as { key: MobileSubTab; label: string }[]
+        ).map((tab) => {
+          const active = subTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={active}
+              onClick={() => setSubTab(tab.key)}
+              className={`min-h-[42px] rounded-md text-xs font-semibold transition ${
+                active
+                  ? 'bg-[#0D3B4C] text-white shadow-xs'
+                  : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+              }`}
+            >
+              {tab.label}
+            </button>
+          );
+        })}
+      </div>
+
+      {/* SUB-TAB 1: OVERVIEW */}
+      {subTab === 'overview' && (
+        <div className="space-y-3">
+          {/* 2-Up Returns (Variance) & Model Health (Edge) Cards */}
+          <div className="grid grid-cols-2 gap-2.5">
+            <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3">
+              <div className="flex items-center justify-between gap-1">
+                <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
+                  Returns
+                </h2>
+                <span className="text-[9px] font-semibold uppercase text-[var(--ink-muted)]">
+                  Variance
+                </span>
+              </div>
+              <div className="mt-2 space-y-1.5 text-xs tabular-nums">
+                <div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">Strike Rate</div>
+                  <div className="font-bold text-[var(--ink)]">
+                    {summary.strikeRatePct.toFixed(1)}%{' '}
+                    <span className="font-normal text-[var(--ink-muted)]">
+                      ({summary.wins}/{summary.stakedBets})
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">Staked / Ret</div>
+                  <div className="font-semibold text-[var(--ink)]">
+                    {fmtWholeOrDec(summary.totalStaked)} / {fmtWholeOrDec(summary.totalReturn)}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3">
+              <div className="flex items-center justify-between gap-1">
+                <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
+                  Model Health
+                </h2>
+                <span className="text-[9px] font-semibold uppercase text-[var(--rated-text)]">
+                  Edge
+                </span>
+              </div>
+              <div className="mt-2 space-y-1.5 text-xs tabular-nums">
+                <div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">CLV vs. SP</div>
+                  <div
+                    className={`font-bold ${
+                      clvCal.meanClvPct === null
+                        ? 'text-[var(--ink-muted)]'
+                        : clvCal.meanClvPct >= 0
+                        ? 'text-[var(--pos)]'
+                        : 'text-[var(--neg)]'
+                    }`}
+                  >
+                    {clvCal.meanClvPct === null ? '—' : fmtSignedPot(clvCal.meanClvPct)}{' '}
+                    <span className="text-[10px] font-normal text-[var(--ink-muted)]">
+                      ({clvCal.clvSampleCount}/{summary.stakedBets})
+                    </span>
+                  </div>
+                </div>
+                <div>
+                  <div className="text-[10px] text-[var(--ink-muted)]">Log-Loss · Brier</div>
+                  <div className="font-semibold text-[var(--ink)]">
+                    {clvCal.logLoss !== null ? clvCal.logLoss.toFixed(3) : '—'} ·{' '}
+                    {clvCal.brier !== null ? clvCal.brier.toFixed(3) : '—'}
+                  </div>
+                </div>
+                {summary.bspSampleCount > 0 && summary.bspPotPct !== null && (
+                  <div className="border-t border-[var(--hairline)] pt-1 text-[10px] text-[var(--ink-muted)]">
+                    BSP ({summary.bspSampleCount}):{' '}
+                    <span
+                      className={`font-semibold ${
+                        summary.bspPotPct >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                      }`}
+                    >
+                      {fmtSignedPot(summary.bspPotPct)}
+                    </span>
+                  </div>
+                )}
+              </div>
+            </section>
+          </div>
+
+          {/* Recent Form Strip */}
+          {equitySeries.recentForm.length > 0 && (
+            <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3 py-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]">
+                  Recent Form
+                </span>
+                <div className="flex items-center gap-1">
+                  {equitySeries.recentForm.slice(-10).map((pill) => (
+                    <span
+                      key={pill.id}
+                      className={`inline-flex h-5 w-5 items-center justify-center rounded text-[10px] font-bold ${
+                        pill.outcome === 'W'
+                          ? 'border border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                          : pill.outcome === 'L'
+                          ? 'border border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
+                          : 'border border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      {pill.outcome}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            </section>
+          )}
+
+          {/* Compact Daily P/L Grid */}
+          <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5">
+                <Calendar className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
+                  Daily P/L
+                </h2>
+              </div>
+              <span className="text-[11px] text-[var(--ink-muted)]">Tap day for tickets</span>
+            </div>
+
+            {dailyEntries.length === 0 ? (
+              <p className="mt-2 text-xs text-[var(--ink-muted)]">No daily results yet.</p>
+            ) : (
+              <div className="mt-2.5 grid grid-cols-3 gap-2" data-testid="daily-pnl-grid">
+                {dailyEntries.slice(0, 9).map((d) => {
+                  const selected = sliceFilter.date === d.date;
+                  const isPos = d.netProfit > 0;
+                  const isNeg = d.netProfit < 0;
+                  return (
+                    <button
+                      key={d.date}
+                      type="button"
+                      onClick={() => handleTapSlice('date', d.date)}
+                      className={`min-h-[62px] rounded-md border p-2 text-left ${
+                        selected
+                          ? 'border-[var(--brand-coral)] ring-2 ring-[var(--brand-coral)]/35'
+                          : isPos
+                          ? 'border-[var(--pos-border)] bg-[var(--pos-bg)]/70'
+                          : isNeg
+                          ? 'border-[var(--neg-border)] bg-[var(--neg-bg)]/70'
+                          : 'border-[var(--hairline)] bg-[var(--surface-band)]/70'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[10px] font-semibold text-[var(--ink-muted)]">
+                        <span>{d.shortDate}</span>
+                        <span>{d.weekday}</span>
+                      </div>
+                      <div
+                        className={`mt-1 text-xs font-bold tabular-nums ${
+                          isPos
+                            ? 'text-[var(--pos)]'
+                            : isNeg
+                            ? 'text-[var(--neg)]'
+                            : 'text-[var(--ink-muted)]'
+                        }`}
+                      >
+                        {fmtSigned(d.netProfit)}
+                      </div>
+                      <div className="text-[10px] tabular-nums text-[var(--ink-muted)]">
+                        {d.wins}W/{d.bets}B
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </section>
+
+          {/* Quiet Exotics Toggle + Help */}
+          <div className="flex items-center justify-between gap-2 px-1">
+            <button
+              type="button"
+              onClick={onToggleTrackedExotics}
+              aria-pressed={showTrackedExotics}
+              className={`min-h-[40px] rounded-md border px-3 text-xs font-semibold ${
+                showTrackedExotics
+                  ? 'border-[var(--brand-coral)] bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
+                  : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
+              }`}
+            >
+              Tracked Exotics {showTrackedExotics ? 'On' : 'Off'}
+            </button>
+            {onOpenRatingsHelp && (
+              <button
+                type="button"
+                onClick={onOpenRatingsHelp}
+                className="min-h-[40px] px-2 text-xs font-medium text-[var(--ink-muted)] underline-offset-2 hover:underline"
+              >
+                How ratings work
+              </button>
+            )}
+          </div>
+
+          {showTrackedExotics && passiveExotics.length > 0 && (
+            <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3">
+              <div className="text-[11px] font-bold uppercase tracking-wide text-[var(--ink)]">
+                Tracked Exotics (Passive)
+              </div>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                {passiveExotics.map((item) => (
+                  <div
+                    key={item.key}
+                    className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/70 p-2 text-xs tabular-nums"
+                  >
+                    <div className="font-semibold text-[var(--ink)]">{item.label}</div>
+                    <div
+                      className={`mt-0.5 font-bold ${
+                        item.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                      }`}
+                    >
+                      {fmtSigned(item.netProfit)} ({item.wins}/{item.bets})
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      )}
+
+      {/* SUB-TAB 2: BREAKDOWNS */}
+      {subTab === 'breakdowns' && (
+        <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
+          <div className="grid grid-cols-4 gap-1 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5">
+            {DIMENSION_TABS.map((dim) => {
+              const active = activeDimension === dim.key;
+              return (
+                <button
+                  key={dim.key}
+                  type="button"
+                  onClick={() => setActiveDimension(dim.key)}
+                  className={`min-h-[40px] rounded text-xs font-semibold transition ${
+                    active ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {dim.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <p className="mt-2 text-[11px] text-[var(--ink-muted)]">
+            Tap any row to view its settled tickets
+          </p>
+
+          <div className="mt-2.5 space-y-2" data-testid="breakdown-rows">
+            {activeDimRows.length === 0 ? (
+              <div className="rounded-md border border-dashed border-[var(--hairline)] py-6 text-center text-xs text-[var(--ink-muted)]">
+                No staked bets in this dimension.
+              </div>
+            ) : (
+              activeDimRows.map((row) => {
+                const isPos = row.potPct >= 0;
+                return (
+                  <button
+                    key={row.key}
+                    type="button"
+                    onClick={() => handleTapSlice(activeDimension, row.key)}
+                    className="relative flex min-h-[48px] w-full items-center justify-between gap-2 overflow-hidden rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-2 text-left"
+                  >
+                    <span
+                      aria-hidden="true"
+                      style={{ width: `${row.barPct}%` }}
+                      className={`pointer-events-none absolute inset-y-0 left-0 opacity-[0.09] ${
+                        isPos ? 'bg-[#15803D]' : 'bg-[#B91C1C]'
+                      }`}
+                    />
+                    <div className="relative min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-bold text-[var(--ink)]">
+                          {row.label}
+                        </span>
+                        {row.isSmallSample && (
+                          <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1 text-[10px] text-[var(--ink-muted)]">
+                            n={row.bets}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
+                        {row.wins}/{row.bets} wins · {row.strikeRatePct.toFixed(0)}% SR
+                      </div>
+                    </div>
+
+                    <div className="relative shrink-0 text-right tabular-nums">
+                      <div
+                        className={`text-xs font-bold ${
+                          isPos ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                        }`}
+                      >
+                        {fmtSigned(row.netProfit)}
+                      </div>
+                      <div
+                        className={`text-[11px] font-semibold ${
+                          isPos ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                        }`}
+                      >
+                        {fmtSignedPot(row.potPct)}
+                      </div>
+                    </div>
+                  </button>
+                );
+              })
+            )}
+          </div>
+        </section>
+      )}
+
+      {/* SUB-TAB 3: SETTLED TICKETS (Sportsbet My Bets style) */}
+      {subTab === 'settled' && (
+        <div className="space-y-2.5">
+          {/* Outcome Filter Pills */}
+          <div className="no-scrollbar flex items-center gap-1.5 overflow-x-auto">
+            {OUTCOME_PILLS.map((pill) => {
+              const active = outcomeFilter === pill.key;
+              return (
+                <button
+                  key={pill.key}
+                  type="button"
+                  onClick={() => onOutcomeFilterChange(pill.key)}
+                  className={`min-h-[40px] shrink-0 rounded-md border px-3 text-xs font-semibold ${
+                    active
+                      ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
+                      : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {pill.label}
+                </button>
+              );
+            })}
+          </div>
+
+          {/* Search + Active Chips */}
+          <div className="flex items-center gap-2">
+            <div className="relative flex-1">
+              <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-[var(--ink-muted)]" />
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => onSearchQueryChange(e.target.value)}
+                placeholder="Search track or horse…"
+                aria-label="Filter settled tickets"
+                className="min-h-[40px] w-full rounded-md border border-[var(--hairline)] bg-[var(--surface)] py-1 pr-3 pl-8 text-xs text-[var(--ink)] placeholder:text-[var(--ink-muted)] focus:border-[#0D3B4C] focus:outline-none"
+              />
+            </div>
+            {overrideCount > 0 && (
+              <button
+                type="button"
+                onClick={onResetOverrides}
+                className="inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-xs font-semibold text-[var(--ink-muted)]"
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Reset ({overrideCount})
+              </button>
+            )}
+          </div>
+
+          {hasAnyActiveFilter && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {activeFilterChips.map((chip) => (
+                <button
+                  key={`${chip.dim}-${chip.value}`}
+                  type="button"
+                  onClick={() => onToggleSlice(chip.dim, chip.value)}
+                  className="inline-flex min-h-[32px] items-center gap-1 rounded-full border border-[var(--brand-coral)]/50 bg-[var(--value-tint)] px-2.5 text-[11px] font-semibold text-[var(--brand-coral-text)]"
+                >
+                  {chip.label}
+                  <X className="h-3 w-3" />
+                </button>
+              ))}
+              <button
+                type="button"
+                onClick={onClearAllFilters}
+                className="ml-auto min-h-[32px] px-1 text-xs font-semibold text-[var(--brand-coral-text)]"
+              >
+                Clear Filters
+              </button>
+            </div>
+          )}
+
+          {/* Ticket Cards List */}
+          {sortedTickets.length === 0 ? (
+            <div className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-4 py-8 text-center">
+              <p className="text-sm font-semibold text-[var(--ink)]">No matching settled tickets</p>
+              <p className="mt-1 text-xs text-[var(--ink-muted)]">
+                Showing 0 of {totalRaceCountInScope} resulted races.
+              </p>
+              {hasAnyActiveFilter && (
+                <button
+                  type="button"
+                  onClick={onClearAllFilters}
+                  className="mt-3 min-h-[40px] rounded-md bg-[#0D3B4C] px-4 text-xs font-semibold text-white"
+                >
+                  Clear Filters
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-2" data-testid="mobile-ticket-list">
+              {sortedTickets.map((row) => {
+                const isExpanded = expandedId === row.settlementId;
+                return (
+                  <div
+                    key={row.settlementId}
+                    className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)]"
+                  >
+                    <button
+                      type="button"
+                      onClick={() => setExpandedId(isExpanded ? null : row.settlementId)}
+                      className="flex min-h-[76px] w-full items-start justify-between gap-2.5 p-3 text-left"
+                    >
+                      <div className="flex min-w-0 items-start gap-2.5">
+                        {row.runnerNumber !== null && (
+                          <JockeySilk
+                            runnerName={row.runnerName}
+                            runnerNumber={row.runnerNumber}
+                            silkUrl={row.silkUrl}
+                            size={30}
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="truncate text-xs font-bold text-[var(--ink)]">
+                              {row.runnerNumber !== null ? `#${row.runnerNumber} ` : ''}
+                              {row.runnerName}
+                            </span>
+                            <span
+                              className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                                row.outcome === 'W'
+                                  ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                                  : row.outcome === 'L'
+                                  ? 'border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
+                                  : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                              }`}
+                            >
+                              {row.outcome === 'W'
+                                ? 'WON'
+                                : row.outcome === 'L'
+                                ? `LOST · ${row.finishLabel}`
+                                : row.outcome === 'VOID'
+                                ? 'VOID'
+                                : 'SKIPPED'}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                            {row.meetingName} R{row.raceNumber} · {row.date} · {row.state}
+                          </div>
+                          <div className="mt-1 text-[11px] tabular-nums text-[var(--ink-muted)]">
+                            {row.livePrice ? `Live $${row.livePrice.toFixed(2)}` : ''}
+                            {row.spPrice ? ` · SP $${row.spPrice.toFixed(2)}` : ''}
+                            {row.ratedPrice ? ` · Rated $${row.ratedPrice.toFixed(2)}` : ''}
+                            {row.skipLabel ? ` · ${row.skipLabel}` : ''}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 flex-col items-end tabular-nums">
+                        <span
+                          className={`text-sm font-bold ${
+                            row.outcome === 'SKIPPED' || row.outcome === 'VOID'
+                              ? 'text-[var(--ink-muted)]'
+                              : row.netProfit >= 0
+                              ? 'text-[var(--pos)]'
+                              : 'text-[var(--neg)]'
+                          }`}
+                        >
+                          {row.outcome === 'SKIPPED' || row.outcome === 'VOID'
+                            ? '—'
+                            : fmtSigned(row.netProfit)}
+                        </span>
+                        <span className="mt-0.5 inline-flex items-center gap-0.5 text-[10px] text-[var(--ink-muted)]">
+                          {row.settledOdds ? `@ $${row.settledOdds.toFixed(2)}` : ''}
+                          {isExpanded ? (
+                            <ChevronUp className="h-3 w-3" />
+                          ) : (
+                            <ChevronDown className="h-3 w-3" />
+                          )}
+                        </span>
+                      </div>
+                    </button>
+
+                    {isExpanded && (
+                      <div className="border-t border-[var(--hairline)] bg-[var(--surface-band)]/65 px-3 py-2.5 text-xs">
+                        <div className="text-[11px] text-[var(--ink-muted)]">
+                          {row.trackCondition} · {row.distanceBand} · Stake {fmtWholeOrDec(row.stake)} · Ret{' '}
+                          {fmtWholeOrDec(row.effectiveReturn)}
+                        </div>
+                        {row.settlement.top4_order?.length ? (
+                          <div className="mt-1 text-[11px] tabular-nums text-[var(--ink-muted)]">
+                            Top 4: {row.settlement.top4_order.map((n) => `#${n}`).join(' - ')}
+                          </div>
+                        ) : null}
+                        {row.outcome !== 'SKIPPED' && row.outcome !== 'VOID' && (
+                          <div className="mt-2 flex items-center justify-between gap-2">
+                            <label className="text-[11px] font-medium text-[var(--ink-muted)]">
+                              Dividend override ($)
+                            </label>
+                            <input
+                              type="number"
+                              step="0.05"
+                              min="1.01"
+                              placeholder={row.settledOdds ? row.settledOdds.toFixed(2) : '2.50'}
+                              value={row.overrideValue ?? ''}
+                              onChange={(e) => onUpdateOverride(row.overrideKey, e.target.value)}
+                              className="min-h-[40px] w-24 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2 text-xs tabular-nums text-[var(--ink)]"
+                            />
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}

@@ -149,7 +149,6 @@ export function MobileRaceView({
         <div className="grid grid-cols-4 gap-1.5 p-2">
           {topFourRunners.map((runner, idx) => {
             const isFirst = idx === 0;
-            const edge = noVigEdges.get(runner.runner_number) ?? null;
             const finishPos = finishPosByRunner.get(runner.runner_number);
             return (
               <button
@@ -164,7 +163,7 @@ export function MobileRaceView({
                   <span className="font-display text-xs font-bold leading-none text-[var(--ink)] tabular-nums">
                     #{runner.runner_number}
                   </span>
-                  {finishPos && finishPos <= 4 ? (
+                  {finishPos && finishPos <= 4 && (
                     <span
                       className={`rounded px-1 py-0.5 text-[8.5px] font-bold leading-none tabular-nums ${medalClass(
                         finishPos
@@ -172,12 +171,7 @@ export function MobileRaceView({
                     >
                       {formatPositionMedal(finishPos)}
                     </span>
-                  ) : edge?.isModelLean ? (
-                    <span
-                      className="h-1.5 w-1.5 rounded-full bg-[#E05A2B]"
-                      title={`+${edge.edgePct.toFixed(1)}% vs. fair`}
-                    />
-                  ) : null}
+                  )}
                 </div>
 
                 <div className="my-1.5">
@@ -619,9 +613,9 @@ export function MobileRaceView({
           </button>
         </div>
 
-        {/* Horizontally Scrollable R1..R10 Pill Strip */}
+        {/* Horizontally Scrollable R1..R10 Pill Strip (hidden scrollbar) */}
         {meetingRaces.length > 0 && (
-          <div className="overflow-x-auto bg-[var(--surface-band)] px-2 py-2">
+          <div className="no-scrollbar overflow-x-auto bg-[var(--surface-band)] px-2 py-2">
             <div className="flex min-w-max items-center gap-1.5" role="tablist" aria-label="Races">
               {meetingRaces.map((r) => {
                 const isSelected = activeRace?.race_id === r.race_id;
@@ -865,7 +859,7 @@ export function MobileRaceView({
             /* UPCOMING MOBILE VIEW: Toggle Chips + 4-Up Top 4 Tile Card + Card-Per-Runner List */
             <div className="space-y-3">
               {/* Scrollable Rounded Toggle-Chip Row (fits all 4 cleanly even at 360px) */}
-              <div className="overflow-x-auto">
+              <div className="no-scrollbar overflow-x-auto">
                 <div className="flex min-w-max items-center gap-1 pb-0.5 min-[390px]:gap-1.5">
                   {[
                     { label: 'Top 4', active: showTop4, toggle: () => setShowTop4((v) => !v) },

@@ -2,47 +2,50 @@ interface FormlineLogoProps {
   variant?: 'onPetrol' | 'onSurface';
 }
 
+/**
+ * Unified inline FORMLINE wordmark (no detached icon):
+ * bold italic condensed FORM + Coral LINE with integrated finishing-line rail stroke.
+ */
 export function FormlineLogo({ variant = 'onPetrol' }: FormlineLogoProps) {
-  const isLightText = variant === 'onPetrol';
+  const isOnPetrol = variant === 'onPetrol';
+  const formFill = isOnPetrol ? '#FFFFFF' : 'var(--ink)';
+  const lineFill = isOnPetrol ? '#F06E3E' : '#E05A2B';
+  const railStroke = isOnPetrol ? '#F06E3E' : '#E05A2B';
+
   return (
-    <div className="inline-flex items-center gap-2.5 select-none">
-      {/* Minimal geometric Track Coral running-rail mark */}
+    <span className="inline-flex items-center select-none" aria-label="Formline">
       <svg
-        width="30"
-        height="26"
-        viewBox="0 0 30 26"
+        viewBox="0 0 156 32"
+        width="136"
+        height="28"
         fill="none"
         xmlns="http://www.w3.org/2000/svg"
-        aria-hidden="true"
-        className="shrink-0"
+        className="block h-7 w-auto shrink-0"
+        role="img"
+        aria-label="FORMLINE"
       >
-        <path d="M3 7.5H27" stroke="#E05A2B" strokeWidth="2.8" strokeLinecap="round" />
+        <text
+          x="1"
+          y="22"
+          fontFamily="'Barlow Condensed', 'DM Sans', ui-sans-serif, sans-serif"
+          fontSize="26"
+          fontWeight="800"
+          fontStyle="italic"
+          letterSpacing="1.2"
+          fill={formFill}
+        >
+          FORM
+          <tspan fill={lineFill}>LINE</tspan>
+        </text>
+        {/* Integrated finishing-line rail accent */}
         <path
-          d="M3 16.5H22.5"
-          stroke={isLightText ? '#FFFFFF' : 'currentColor'}
+          d="M2 28.5 H114 L120 26.2 H152"
+          stroke={railStroke}
           strokeWidth="2.4"
           strokeLinecap="round"
-          className={isLightText ? '' : 'text-[var(--ink)]'}
+          strokeLinejoin="round"
         />
-        <path
-          d="M8.5 7.5V22.5M18.5 7.5V22.5"
-          stroke={isLightText ? 'rgba(255,255,255,0.55)' : 'currentColor'}
-          strokeOpacity={isLightText ? undefined : 0.45}
-          strokeWidth="2"
-          strokeLinecap="round"
-          className={isLightText ? '' : 'text-[var(--ink-muted)]'}
-        />
-        <circle cx="25.5" cy="16.5" r="2.2" fill="#E05A2B" />
       </svg>
-      <div className="flex flex-col leading-none">
-        <span
-          className={`font-display text-[23px] font-extrabold uppercase tracking-[0.06em] ${
-            isLightText ? 'text-white' : 'text-[var(--ink)]'
-          }`}
-        >
-          FORMLINE
-        </span>
-      </div>
-    </div>
+    </span>
   );
 }

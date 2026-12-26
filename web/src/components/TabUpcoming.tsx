@@ -21,7 +21,6 @@ function useIsMdUp(): boolean {
 import {
   formatJumpTimeSydney,
   formatRailPosition,
-  formatSkipLabel,
   formatTrackCondition,
 } from '../lib/plainLabels';
 import { computeRaceNoVigEdges } from '../lib/modelMetrics';
@@ -213,10 +212,10 @@ export function TabUpcoming({
       </div>
       ) : (
       /* DESKTOP / LAPTOP / TABLET VIEW (>= 768px) */
-      <div className="space-y-4">
+      <div className="space-y-3">
         {/* Top Date & Meeting Filter Bar */}
-        <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
-          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--hairline)] px-4 py-2.5">
+        <div className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] px-4 py-2">
             <div className="flex flex-wrap items-center gap-3">
               <div className="flex items-center gap-1.5">
                 <label htmlFor="racecard-date" className="text-xs font-semibold text-[var(--ink-muted)]">
@@ -271,7 +270,7 @@ export function TabUpcoming({
 
           {/* Clean Meeting Selector Strip */}
           {filteredMeetings.length > 0 && (
-            <div className="flex flex-wrap items-center gap-1.5 px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5 px-4 py-2">
               {filteredMeetings.map((m) => {
                 const isSelected = activeMeeting?.meeting_slug === m.meeting_slug;
                 const rCount = Math.max(
@@ -343,10 +342,10 @@ export function TabUpcoming({
             </p>
           </div>
         ) : (
-          <div className="space-y-4">
+          <div className="space-y-3">
             {/* Meeting + R1..R10 Tabs + Active Race Header Card */}
-            <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
-              <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-[var(--hairline)] px-4 py-3">
+            <div className="card-lift overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] px-4 py-2.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <h1 className="font-display text-2xl font-extrabold uppercase tracking-wide text-[var(--ink)]">
                     {activeMeeting.display_name}
@@ -371,11 +370,6 @@ export function TabUpcoming({
                     const statusLower = (r.status || '').toLowerCase();
                     const isAbandoned = statusLower === 'abandoned';
                     const isSettled = Boolean(r.settled || (r.results && r.results.length > 0));
-                    const isSkipped = Boolean(r.win_selection?.skipped);
-                    const raceTopEdge = r.win_selection
-                      ? computeRaceNoVigEdges(r.scored_runners || []).get(r.win_selection.runner_number) ?? null
-                      : null;
-                    const hasTopPickLean = Boolean(raceTopEdge?.isModelLean && !isSkipped);
 
                     let dotColor = '';
                     let dotTitle = '';
@@ -385,12 +379,6 @@ export function TabUpcoming({
                     } else if (isSettled) {
                       dotColor = 'bg-[var(--pos)]';
                       dotTitle = 'Resulted';
-                    } else if (isSkipped) {
-                      dotColor = 'bg-[var(--ink-muted)]';
-                      dotTitle = formatSkipLabel(r.win_selection?.skip_reason, r.win_selection?.skip_badge);
-                    } else if (hasTopPickLean && raceTopEdge) {
-                      dotColor = 'bg-[#E05A2B]';
-                      dotTitle = `Model Lean (+${raceTopEdge.edgePct.toFixed(1)}% vs. fair)`;
                     }
 
                     return (

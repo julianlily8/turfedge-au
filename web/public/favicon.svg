@@ -1,5 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 180 180" width="180" height="180">
-  <rect x="2" y="2" width="176" height="176" rx="28" fill="#FFFFFF" stroke="#DDE4E9" stroke-width="4" />
-  <path d="M54 34 H128 V57 H80 V78 H118 V100 H80 V128 H54 Z" fill="#0D3B4C" />
-  <polygon points="54,139 124,139 131,154 54,154" fill="#E05A2B" />
+  <rect x="2" y="2" width="176" height="176" rx="28" fill="#FFFFFF" stroke="#C7D3DC" stroke-width="4" />
+  <!-- Bold condensed FL monogram -->
+  <path d="M32 38 H92 V58 H55 V78 H84 V98 H55 V128 H32 Z" fill="#0D3B4C" />
+  <path d="M100 38 H123 V108 H152 V128 H100 Z" fill="#E05A2B" />
+  <!-- Integrated finishing-line rail -->
+  <polygon points="32,140 144,140 152,152 32,152" fill="#E05A2B" />
 </svg>
