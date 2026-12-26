@@ -23,8 +23,10 @@ from pipeline.src.sources.news_rss import (
     NewsRssSource,
     archive_pre_race_intel,
     load_archived_pre_race_intel,
+    load_archived_ra_form,
     load_archived_youtube_sentiments,
 )
+from pipeline.src.sources.racing_australia import normalize_ra_horse_name
 from pipeline.src.sources.youtube import load_configured_youtube_urls
 from pipeline.src.sources.weather import WeatherSource, has_valid_weather_wind
 from pipeline.src.sources.youtube_feed import build_video_metadata_text, format_youtube_sentiments_text
@@ -180,6 +182,9 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
         ]
         archived_rss, archived_yt = load_archived_pre_race_intel(store, date_str, slug, cutoff_utc=rss_cutoff)
         cached_yt_sentiments, _ = load_archived_youtube_sentiments(store, date_str, slug, cutoff_utc=rss_cutoff)
+        ra_cached = load_archived_ra_form(store, date_str, slug) or {}
+        ra_by_rn = ra_cached.get("by_race_and_name") or {}
+        ra_by_name = ra_cached.get("by_name") or {}
         yt_meta_text = "\n\n".join(build_video_metadata_text(v) for v in archived_yt if build_video_metadata_text(v))
         yt_sentiment_text = format_youtube_sentiments_text(cached_yt_sentiments)
         yt_transcript = "\n\n".join(part for part in (yt_sentiment_text, yt_meta_text) if part)
@@ -224,6 +229,10 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             "stewards_trial_notes",
             "blog_notes",
             "nsw_freefields_checked",
+            "last_run_date",
+            "days_since_last_run",
+            "career_starts",
+            "is_debutant",
         )
         for race in sorted(pending_races, key=lambda x: int(x.get("race_number") or 0)):
             race_id = race["race_id"]
@@ -274,8 +283,19 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 elif runner["opening_win"] <= 1.0 and runner["live_win"] > 1.0:
                     runner["opening_win"] = runner["live_win"]
                 for ek in enrichment_keys:
-                    if prior.get(ek) and not runner.get(ek):
+                    if prior.get(ek) is not None and runner.get(ek) in (None, "", []):
                         runner[ek] = prior[ek]
+                # Fallback to cached pre_race_intel RA Form.aspx extract (0 extra HTTP calls; also heals
+                # morning-ingested races created before runner-level days_since_last_run persistence)
+                if ra_by_rn or ra_by_name:
+                    norm_n = normalize_ra_horse_name(runner.get("name") or "")
+                    ra_rec = ra_by_rn.get((curr_num, norm_n)) or ra_by_name.get(norm_n)
+                    if isinstance(ra_rec, dict):
+                        if ra_rec.get("past_runs") and not runner.get("past_performances"):
+                            runner["past_performances"] = list(ra_rec["past_runs"])
+                        for rk in ("last_run_date", "days_since_last_run", "career_starts", "is_debutant"):
+                            if ra_rec.get(rk) is not None and runner.get(rk) is None:
+                                runner[rk] = ra_rec[rk]
 
             live_ev["date"] = date_str
             live_ev["meeting_slug"] = slug

@@ -936,10 +936,12 @@ def _days_between_iso(older_iso: Optional[str], race_date_str: str) -> Optional[
         return None
 
 
-def _days_since_last_run(past_perfs: List[Dict[str, Any]], race_date_str: str) -> Optional[int]:
+def _last_run_info(past_perfs: List[Dict[str, Any]], race_date_str: str) -> Tuple[Optional[int], Optional[str]]:
+    """Return (days_since_last_run, last_run_iso_date) from official non-trial pre-race runs."""
     if not past_perfs:
-        return None
+        return None, None
     min_delta: Optional[int] = None
+    best_date: Optional[str] = None
     for pp in past_perfs:
         if not isinstance(pp, dict):
             continue
@@ -951,7 +953,12 @@ def _days_since_last_run(past_perfs: List[Dict[str, Any]], race_date_str: str) -
         delta = _days_between_iso(rd, race_date_str)
         if delta is not None and (min_delta is None or delta < min_delta):
             min_delta = delta
-    return min_delta
+            best_date = rd
+    return min_delta, best_date
+
+
+def _days_since_last_run(past_perfs: List[Dict[str, Any]], race_date_str: str) -> Optional[int]:
+    return _last_run_info(past_perfs, race_date_str)[0]
 
 
 def _days_since_last_trial(trials: List[Dict[str, Any]], race_date_str: str) -> Optional[int]:
@@ -1622,24 +1629,65 @@ def score_race_23pt(
                 sm_reason = f"Maps {r.get('speedmap_label')}."
         audit["speedmap_pace"] = {"score": clamp(sm_score), "has_data": bool(sm_label), "reason": sm_reason}
 
-        # 10. Days Since Last Run / Trial (strictly pre-race structured runs < race_date; first-starter trial recency fallback)
-        days_since = _days_since_last_run(structured_runs or past_perfs, race_date)
+        # 10. Days Since Last Run / Trial (strictly pre-race structured runs < race_date; first-starter / resuming trial fallback)
+        days_since, last_run_date = _last_run_info(structured_runs or past_perfs, race_date)
+        if days_since is None:
+            stored_lrd = str(r.get("last_run_date") or "").strip()[:10]
+            if stored_lrd:
+                stored_delta = _days_between_iso(stored_lrd, race_date)
+                if stored_delta is not None and stored_delta > 0:
+                    days_since = stored_delta
+                    last_run_date = stored_lrd
+        if days_since is None and r.get("days_since_last_run") is not None:
+            try:
+                stored_ds = int(r["days_since_last_run"])
+                if stored_ds > 0:
+                    days_since = stored_ds
+            except (TypeError, ValueError):
+                pass
+        if not last_run_date and r.get("last_run_date"):
+            last_run_date = str(r.get("last_run_date") or "").strip()[:10] or None
+
+        career_starts_raw = r.get("career_starts")
+        career_starts_val: Optional[int] = None
+        if career_starts_raw is not None:
+            try:
+                career_starts_val = int(career_starts_raw)
+            except (TypeError, ValueError):
+                career_starts_val = None
+        if isinstance(r.get("is_debutant"), bool):
+            is_debutant_flag = bool(r["is_debutant"])
+        elif career_starts_val is not None:
+            is_debutant_flag = career_starts_val == 0
+        else:
+            is_debutant_flag = (days_since is None) and (not bool(re.search(r"[0-9]", last_twenty)))
+
         days_since_trial = _days_since_last_trial(trials, race_date)
         starts_last_45d = _count_recent_starts_in_window(structured_runs or past_perfs, race_date, window_days=45)
         trailing_runs = _trailing_runs_since_spell(last_twenty)
-        if days_since is None:
-            if days_since_trial is not None:
-                ds_has = True
-                ds_populated = True
-                if 7 <= days_since_trial <= 21:
-                    ds_score, ds_reason = 7.0, f"Peak trial recency ({days_since_trial} days since last pre-race trial)."
-                elif 1 <= days_since_trial < 7:
-                    ds_score, ds_reason = 6.0, f"Quick {days_since_trial}-day turnaround off pre-race trial."
-                elif 22 <= days_since_trial <= 42:
-                    ds_score, ds_reason = 5.8, f"Fresh {days_since_trial}-day spacing off pre-race trial."
-                else:
-                    ds_score, ds_reason = 5.2, f"{days_since_trial} days since last pre-race trial."
-            elif last_twenty.lower().endswith("x"):
+
+        # Allow trial-recency scoring ONLY for genuine debutants OR resuming-from-spell horses whose
+        # trial is strictly newer than their last official race date (never overwrite raced horses like '31x27'!).
+        use_trial_recency = False
+        if days_since_trial is not None:
+            if days_since is None and is_debutant_flag:
+                use_trial_recency = True
+            elif days_since is not None and (days_since > 90 or last_twenty.lower().endswith("x")) and days_since_trial < days_since:
+                use_trial_recency = True
+
+        if use_trial_recency and days_since_trial is not None:
+            ds_has = True
+            ds_populated = True
+            if 7 <= days_since_trial <= 21:
+                ds_score, ds_reason = 7.0, f"Peak trial recency ({days_since_trial} days since last pre-race trial)."
+            elif 1 <= days_since_trial < 7:
+                ds_score, ds_reason = 6.0, f"Quick {days_since_trial}-day turnaround off pre-race trial."
+            elif 22 <= days_since_trial <= 42:
+                ds_score, ds_reason = 5.8, f"Fresh {days_since_trial}-day spacing off pre-race trial."
+            else:
+                ds_score, ds_reason = 5.2, f"{days_since_trial} days since last pre-race trial."
+        elif days_since is None:
+            if last_twenty.lower().endswith("x"):
                 ds_score, ds_reason = 5.8, "Resuming fresh from spell."
                 ds_has, ds_populated = True, True
             elif len(last_twenty) >= 2 and last_twenty[-2].lower() == "x":
@@ -2031,6 +2079,10 @@ def score_race_23pt(
         enriched["last_twenty_starts"] = last_twenty
         enriched["market_fluc"] = fluc
         enriched["top_fluc"] = extract_pre_jump_top_fluc(enriched)
+        enriched["last_run_date"] = last_run_date
+        enriched["days_since_last_run"] = days_since
+        enriched["career_starts"] = career_starts_val
+        enriched["is_debutant"] = is_debutant_flag
         enriched["audit_23pt"] = audit_list
         enriched["composite_score"] = composite_100
         # Drop heavyweight raw arrays before persisting to Firestore (keeps docs lean on Spark tier!)

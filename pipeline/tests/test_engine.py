@@ -3890,6 +3890,390 @@ def test_v1_2_benter_scale_parity_max_odds_cap_retire_srms_and_shadow_isolation(
     assert len(sh["srm"]) > 0
 
 
+def test_days_since_run_trial_guard_and_pre_jump_preservation(tmp_path):
+    """
+    Verify #10 days_since_run hotfix:
+      1) Raced horse '31x27' (Jundah) with 14d-ago race + 49d-old JumpOut persists last_run_date/days_since_last_run
+         and keeps 7.2 Peak spacing even after past_performances is popped (pre_jump_analyze re-scoring).
+      2) Raced horse '31x27' missing dated past runs NEVER falls back to an older JumpOut.
+      3) Genuine debutant with trial gets trial recency; debutant with 0 trials stays neutral/unpopulated.
+      4) First-up horse off a 120d spell uses spell spacing without a trial, or trial recency if trial is strictly newer.
+      5) pre_race_intel ra_form_cache preserves last_run_date, days_since_last_run, career_starts, is_debutant, past_runs.
+    """
+    import copy
+    from datetime import datetime, timezone
+    from pipeline.src.firestore_client import FirestoreStore
+    from pipeline.src.sources.news_rss import archive_pre_race_intel, load_archived_ra_form
+
+    track_meta = {"name": "Sandown", "home_straight_m": 491, "turning": "Anti-clockwise", "tier": "Metro"}
+    weather = {"source": "Open-Meteo", "headwind_kmh": 0.0, "wind_speed_kmh": 8.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+
+    race = _sample_race(field_size=6)
+    race["date"] = "2026-12-23"
+    race["meeting_name"] = "Sandown"
+    race["tier"] = "Metro"
+
+    # R1: Jundah (31x27) — raced 14d ago + 49d-old PAKM JumpOut
+    r1 = race["runners"][0]
+    r1["name"] = "Jundah"
+    r1["last_twenty_starts"] = "31x27"
+    r1["career_starts"] = 4
+    r1["is_debutant"] = False
+    r1["past_performances"] = [{"start_date": "2026-12-09", "venue": "SANL", "position": 7}]
+    r1["trial_runs"] = [{"date": "2026-11-04", "venue": "PAKM", "position": 2, "kind": "JumpOut"}]
+
+    # R2: Raced horse '31x27' with NO dated past run and NO days_since_last_run, only 49d-old JumpOut
+    r2 = race["runners"][1]
+    r2["name"] = "Missing Date Raced"
+    r2["last_twenty_starts"] = "31x27"
+    r2["past_performances"] = []
+    r2["trial_runs"] = [{"date": "2026-11-04", "venue": "PAKM", "position": 2, "kind": "JumpOut"}]
+
+    # R3: Genuine debutant WITH 14d-old trial
+    r3 = race["runners"][2]
+    r3["name"] = "Debutant With Trial"
+    r3["last_twenty_starts"] = ""
+    r3["career_starts"] = 0
+    r3["is_debutant"] = True
+    r3["past_performances"] = []
+    r3["trial_runs"] = [{"date": "2026-12-09", "venue": "MRPK", "position": 1, "kind": "Barrier Trial"}]
+
+    # R4: Genuine debutant with 0 trials
+    r4 = race["runners"][3]
+    r4["name"] = "Debutant No Trial"
+    r4["last_twenty_starts"] = ""
+    r4["career_starts"] = 0
+    r4["is_debutant"] = True
+    r4["past_performances"] = []
+    r4["trial_runs"] = []
+
+    # R5: First-up off 120d spell, NO trial
+    r5 = race["runners"][4]
+    r5["name"] = "First Up No Trial"
+    r5["last_twenty_starts"] = "421x"
+    r5["career_starts"] = 3
+    r5["is_debutant"] = False
+    r5["past_performances"] = [{"start_date": "2026-08-25", "venue": "CAUL", "position": 1}]
+    r5["trial_runs"] = []
+
+    # R6: First-up off 120d spell WITH strictly newer 14d-old trial
+    r6 = race["runners"][5]
+    r6["name"] = "First Up With Trial"
+    r6["last_twenty_starts"] = "421x"
+    r6["career_starts"] = 3
+    r6["is_debutant"] = False
+    r6["past_performances"] = [{"start_date": "2026-08-25", "venue": "CAUL", "position": 1}]
+    r6["trial_runs"] = [{"date": "2026-12-09", "venue": "CRAN", "position": 1, "kind": "Barrier Trial"}]
+
+    scored = score_race_23pt(race, track_meta, weather)
+    by_num = {sr["runner_number"]: sr for sr in scored}
+    aud = {n: {a["key"]: a for a in sr["audit_23pt"]} for n, sr in by_num.items()}
+
+    # 1) Jundah uses actual 14d race spacing & persists fields after past_performances is popped
+    assert "past_performances" not in by_num[1]
+    assert by_num[1]["last_run_date"] == "2026-12-09"
+    assert by_num[1]["days_since_last_run"] == 14
+    assert by_num[1]["career_starts"] == 4
+    assert by_num[1]["is_debutant"] is False
+    assert aud[1]["days_since_run"]["score"] == 7.2
+    assert "14 days since last run" in aud[1]["days_since_run"]["reason"]
+
+    # Simulate pre_jump_analyze re-scoring using ONLY persisted runner fields (empty past_performances)
+    re_race = copy.deepcopy(race)
+    re_race["runners"] = []
+    for rn in range(1, 7):
+        fresh = copy.deepcopy(race["runners"][rn - 1])
+        fresh["past_performances"] = []
+        prior = by_num[rn]
+        for ek in ("trial_runs", "last_run_date", "days_since_last_run", "career_starts", "is_debutant"):
+            if prior.get(ek) is not None:
+                fresh[ek] = prior[ek]
+        re_race["runners"].append(fresh)
+    re_scored = score_race_23pt(re_race, track_meta, weather)
+    re_aud = {sr["runner_number"]: {a["key"]: a for a in sr["audit_23pt"]} for sr in re_scored}
+    assert re_aud[1]["days_since_run"]["score"] == 7.2
+    assert "14 days since last run" in re_aud[1]["days_since_run"]["reason"]
+    assert "pre-race trial" not in re_aud[1]["days_since_run"]["reason"]
+
+    # 2) Raced horse missing dates never gets overwritten with 49d-old JumpOut
+    assert aud[2]["days_since_run"]["score"] == NEUTRAL_SCORE
+    assert aud[2]["days_since_run"]["populated"] is False
+    assert "pre-race trial" not in aud[2]["days_since_run"]["reason"]
+
+    # 3) Debutants
+    assert aud[3]["days_since_run"]["score"] == 7.0
+    assert "14 days since last pre-race trial" in aud[3]["days_since_run"]["reason"]
+    assert aud[4]["days_since_run"]["score"] == NEUTRAL_SCORE
+    assert aud[4]["days_since_run"]["populated"] is False
+
+    # 4) First-up off 120d spell (no trial vs strictly newer trial)
+    assert aud[5]["days_since_run"]["score"] == 5.4
+    assert "120-day spell" in aud[5]["days_since_run"]["reason"]
+    assert aud[6]["days_since_run"]["score"] == 7.0
+    assert "14 days since last pre-race trial" in aud[6]["days_since_run"]["reason"]
+
+    # 5) pre_race_intel ra_form_cache round-trip preserves last_run_date & past_runs
+    store = FirestoreStore(dry_run=True, local_dir=str(tmp_path))
+    archive_pre_race_intel(
+        store=store,
+        date_str="2026-12-23",
+        meeting_slug="sandown",
+        meeting_name="Sandown",
+        cutoff_utc=datetime(2026, 12, 23, 0, 0, tzinfo=timezone.utc),
+        ra_form_cache={
+            "http_ok": True,
+            "key": "2026Dec23,VIC,Sandown",
+            "runner_count": 1,
+            "by_race_and_name": {
+                (7, "jundah"): {
+                    "days_since_last_run": 14,
+                    "days_since_last_trial": 49,
+                    "career_starts": 4,
+                    "is_debutant": False,
+                    "past_runs": [{"date": "2026-12-09", "start_date": "2026-12-09", "venue": "SANL", "position": 7}],
+                    "trial_runs": [{"date": "2026-11-04", "venue": "PAKM", "position": 2, "kind": "JumpOut"}],
+                }
+            },
+            "by_name": {
+                "jundah": {
+                    "days_since_last_run": 14,
+                    "days_since_last_trial": 49,
+                    "career_starts": 4,
+                    "is_debutant": False,
+                    "past_runs": [{"date": "2026-12-09", "start_date": "2026-12-09", "venue": "SANL", "position": 7}],
+                    "trial_runs": [{"date": "2026-11-04", "venue": "PAKM", "position": 2, "kind": "JumpOut"}],
+                }
+            },
+        },
+    )
+    loaded_ra = load_archived_ra_form(store, "2026-12-23", "sandown")
+    assert loaded_ra is not None
+    rec = loaded_ra["by_race_and_name"][(7, "jundah")]
+    assert rec["last_run_date"] == "2026-12-09"
+    assert rec["days_since_last_run"] == 14
+    assert rec["career_starts"] == 4
+    assert rec["is_debutant"] is False
+    assert len(rec["past_runs"]) == 1
+
+
+def test_evening_refresh_preserves_pre_jump_bias_and_locked_audit(tmp_path, monkeypatch):
+    """
+    Verify 4:30 PM AEDT evening_refresh=True:
+      1) SKIPS races already pre_jump_analyzed=True (even if not yet jumped), preserving their
+         intraday current_meeting_bias and immutable locked_audit_23pt.
+      2) For non-pre-jump races refreshed in the evening, computes meeting_bias from already-settled
+         races at that meeting instead of hardcoded compute_meeting_bias([]).
+    """
+    from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
+    from pipeline.src.firestore_client import FirestoreStore
+    from pipeline.src.jobs import morning_ingest
+
+    store = FirestoreStore(dry_run=True, local_dir=str(tmp_path))
+
+    # R1: already settled earlier today (on-pace barrier 2 winner)
+    r1_settled = {
+        "race_id": "san-r1",
+        "date": "2026-12-26",
+        "meeting_id": "san-m",
+        "meeting_slug": "sandown",
+        "meeting_name": "Sandown",
+        "race_number": 1,
+        "status": "Settled",
+        "settled": True,
+        "baseline_analyzed": True,
+        "pre_jump_analyzed": True,
+        "track_condition": "Good4",
+        "advertised_start": "2026-12-26T01:00:00+00:00",
+        "results": [{"position": 1, "runner_number": 1, "name": "Leader One", "barrier": 2}],
+        "scored_runners": [{"runner_number": 1, "name": "Leader One", "barrier": 2, "speedmap_label": "Leader"}],
+    }
+    store.set_doc("races", "san-r1", r1_settled)
+
+    # R5: future start, ALREADY pre-jump analyzed with intraday bias & locked_audit_23pt
+    locked_bias = {
+        "sample_size": 1,
+        "pace_bias": "Neutral",
+        "barrier_bias": "Neutral",
+        "summary": "From 1 race(s): Pace=Neutral (1 on-pace / 0 closers), Rail/Draw=Neutral (1 inside / 0 wide).",
+    }
+    sentinel_locked_audit = [{"key": "current_meeting_bias", "score": 6.4, "has_data": True, "populated": True, "reason": locked_bias["summary"]}]
+    r5_pre_jump = {
+        "race_id": "san-r5",
+        "date": "2026-12-26",
+        "meeting_id": "san-m",
+        "meeting_slug": "sandown",
+        "meeting_name": "Sandown",
+        "race_number": 5,
+        "status": "Open",
+        "settled": False,
+        "baseline_analyzed": True,
+        "pre_jump_analyzed": True,
+        "pre_jump_stage": "final",
+        "track_condition": "Good4",
+        "advertised_start": "2099-12-26T07:30:00+00:00",
+        "meeting_bias": locked_bias,
+        "scored_runners": [
+            {
+                "runner_number": 1,
+                "name": "Locked Runner",
+                "composite_score": 62.5,
+                "live_win": 3.0,
+                "rated_price": 3.2,
+                "locked_audit_23pt": sentinel_locked_audit,
+                "audit_23pt": sentinel_locked_audit,
+            }
+        ],
+    }
+    store.set_doc("races", "san-r5", r5_pre_jump)
+
+    # R8: future start, NOT yet pre-jump analyzed (should refresh AND inherit R1's settled meeting_bias!)
+    r8_baseline = {
+        "race_id": "san-r8",
+        "date": "2026-12-26",
+        "meeting_id": "san-m",
+        "meeting_slug": "sandown",
+        "meeting_name": "Sandown",
+        "race_number": 8,
+        "status": "Open",
+        "settled": False,
+        "baseline_analyzed": True,
+        "pre_jump_analyzed": False,
+        "track_condition": "Good4",
+        "advertised_start": "2099-12-26T09:00:00+00:00",
+        "scored_runners": [],
+    }
+    store.set_doc("races", "san-r8", r8_baseline)
+
+    fetched_ids: list[str] = []
+
+    class _FakeLadbrokes:
+        def __init__(self, http):
+            pass
+
+        def fetch_aus_meetings(self, date_str, **kwargs):
+            return [
+                {
+                    "meeting_id": "san-m",
+                    "meeting_slug": "sandown",
+                    "name": "Sandown",
+                    "display_name": "Sandown",
+                    "state": "VIC",
+                    "tier": "Metro",
+                    "track_condition": "Good4",
+                    "track_meta": {"name": "Sandown", "home_straight_m": 491, "turning": "Anti-clockwise", "tier": "Metro"},
+                    "races": [
+                        {"race_id": "san-r1", "race_number": 1, "status": "Final", "start_time": "2026-12-26T01:00:00+00:00"},
+                        {"race_id": "san-r5", "race_number": 5, "status": "Open", "start_time": "2099-12-26T07:30:00+00:00"},
+                        {"race_id": "san-r8", "race_number": 8, "status": "Open", "start_time": "2099-12-26T09:00:00+00:00"},
+                    ],
+                    "quaddie_races": [5, 6, 7, 8],
+                }
+            ]
+
+        def fetch_race_event(self, race_id, use_cache=True):
+            fetched_ids.append(race_id)
+            ev = _sample_race(field_size=6)
+            ev["race_id"] = race_id
+            ev["race_number"] = 8 if race_id == "san-r8" else 5
+            ev["status"] = "Open"
+            ev["advertised_start"] = "2099-12-26T09:00:00+00:00"
+            ev["results"] = []
+            ev["dividends"] = {}
+            ev["track_condition"] = "Good4"
+            ev["track_condition_band"] = "Good"
+            ev["rail_position"] = "True"
+            return ev
+
+    class _FakeWeather:
+        def __init__(self, http):
+            pass
+
+        def fetch_track_weather(self, track_meta, target_date=None):
+            return {"source": "Open-Meteo", "wind_speed_kmh": 10.0, "wind_kph": 10.0, "headwind_kmh": 0.0, "rain_expected_mm": 0.0}
+
+    class _FakeYT:
+        last_matched_videos: list = []
+
+        def __init__(self, http):
+            pass
+
+        def fetch_recent_channel_videos(self, upper_bound_utc=None):
+            return []
+
+        def fetch_meeting_transcript(self, *args, **kwargs):
+            return [], ""
+
+        def match_meeting_videos(self, *args, **kwargs):
+            return [], ""
+
+    class _FakePod:
+        def __init__(self, http):
+            pass
+
+        def fetch_recent_episodes(self, now_utc=None):
+            return [], {}
+
+    class _FakeNews:
+        last_matched_articles: list = []
+
+        def __init__(self, http):
+            pass
+
+        def fetch_daily_articles(self, **kwargs):
+            return []
+
+        def fetch_meeting_news(self, **kwargs):
+            return [], ""
+
+    class _FakeNsw:
+        def __init__(self, http):
+            pass
+
+        def fetch_recent_trials(self, *args, **kwargs):
+            return {}
+
+        def fetch_ladbrokes_daily_blog_html(self, *args, **kwargs):
+            return ""
+
+        def fetch_meeting_pre_stewards(self, *args, **kwargs):
+            return False, {}
+
+        def extract_blog_notes_for_meeting(self, *args, **kwargs):
+            return {}
+
+    class _FakeRA:
+        def __init__(self, http):
+            pass
+
+        def fetch_meeting_form(self, *args, **kwargs):
+            return {"http_ok": False, "by_race_and_name": {}, "by_name": {}}
+
+    monkeypatch.setattr(morning_ingest, "FirestoreStore", lambda dry_run=False: store)
+    monkeypatch.setattr(morning_ingest, "LadbrokesSource", _FakeLadbrokes)
+    monkeypatch.setattr(morning_ingest, "WeatherSource", _FakeWeather)
+    monkeypatch.setattr(morning_ingest, "YouTubeFeedDiscovery", _FakeYT)
+    monkeypatch.setattr(morning_ingest, "PodcastFeedDiscovery", _FakePod)
+    monkeypatch.setattr(morning_ingest, "NewsRssSource", _FakeNews)
+    monkeypatch.setattr(morning_ingest, "NswFreeFieldsSource", _FakeNsw)
+    monkeypatch.setattr(morning_ingest, "RacingAustraliaFormSource", _FakeRA)
+    monkeypatch.setattr(morning_ingest, "GeminiBatchAnalyzer", lambda: GeminiBatchAnalyzer(api_key=""))
+
+    morning_ingest.run_morning_ingest(date_str="2026-12-26", dry_run=True, force=False, evening_refresh=True)
+
+    # 1) R5 (pre_jump_analyzed=True) was NEVER refetched or overwritten!
+    assert "san-r5" not in fetched_ids
+    r5_after = store.get_doc("races", "san-r5")
+    assert r5_after["meeting_bias"]["sample_size"] == 1
+    assert r5_after["scored_runners"][0]["locked_audit_23pt"] == sentinel_locked_audit
+
+    # 2) R8 (not pre-jump analyzed) WAS refreshed AND inherited R1's settled meeting_bias (sample_size == 1)!
+    assert "san-r8" in fetched_ids
+    r8_after = store.get_doc("races", "san-r8")
+    assert r8_after["meeting_bias"]["sample_size"] == 1
+    assert "From 1 race(s)" in r8_after["meeting_bias"]["summary"]
+
+
+
 
 
 

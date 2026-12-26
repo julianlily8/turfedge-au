@@ -239,7 +239,16 @@ def run_morning_ingest(
             if has_valid_weather_wind(weather)
             else None
         )
-        meeting_bias = compute_meeting_bias([])
+        earlier_settled_for_bias = [
+            er
+            for er in existing_meeting_races
+            if (er.get("results") or er.get("official_top4"))
+            and (er.get("status") or "").strip().lower() in ("final", "paying", "settled", "closed")
+        ]
+        meeting_bias = compute_meeting_bias(
+            earlier_settled_for_bias,
+            current_track_condition=meeting.get("track_condition"),
+        )
         manual_yt_urls = load_configured_youtube_urls(date_str, slug, firestore_config=yt_fs_config)
 
         fetched_events = []
@@ -272,10 +281,29 @@ def run_morning_ingest(
                 existing
                 and (existing.get("baseline_analyzed") or existing.get("pre_jump_analyzed") or existing.get("settled"))
             )
+            existing_pre_jump_or_settled = bool(
+                existing
+                and (
+                    existing.get("pre_jump_analyzed")
+                    or existing.get("settled")
+                    or (existing.get("status") or "").strip().lower() in ("final", "closed", "paying", "settled")
+                )
+            )
             already_started = _is_race_already_started(r_summary, existing, now_utc)
 
             # NEVER overwrite locked pre-jump predictions on already-started races (preserve untouched for settlement)
             if existing_locked and already_started:
+                preserved_races.append(existing)
+                continue
+
+            # During 4:30 PM pre-evening refresh, NEVER overwrite races already pre-jump analyzed or settled
+            # (prevents wiping intraday current_meeting_bias and immutable locked_audit_23pt)
+            if evening_refresh and existing_pre_jump_or_settled and not force:
+                logger.info(
+                    "Preserving pre-jump/settled race %s R%s during evening refresh.",
+                    meeting["display_name"],
+                    existing.get("race_number") or r_summary.get("race_number"),
+                )
                 preserved_races.append(existing)
                 continue
 
@@ -499,6 +527,11 @@ def run_morning_ingest(
                     continue
                 if ra_rec.get("past_runs") and not r.get("past_performances"):
                     r["past_performances"] = list(ra_rec["past_runs"])
+                for rk in ("last_run_date", "days_since_last_run", "career_starts", "is_debutant"):
+                    if ra_rec.get(rk) is not None and r.get(rk) is None:
+                        r[rk] = ra_rec[rk]
+                if not r.get("last_run_date") and ra_rec.get("past_runs"):
+                    r["last_run_date"] = ra_rec["past_runs"][0].get("date")
                 if ra_rec.get("trial_runs"):
                     existing_trials = list(r.get("trial_runs") or [])
                     seen_td = {(t.get("date"), t.get("venue")) for t in existing_trials if isinstance(t, dict)}

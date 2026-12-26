@@ -436,25 +436,28 @@ def archive_pre_race_intel(
     }
     if has_ra_cache:
         # Store compact per-runner RA Form.aspx extract so subsequent daily runs reuse it with 0 RA HTTP calls
+        def _compact_ra_rec(rec: Dict[str, Any]) -> Dict[str, Any]:
+            past_runs = (rec.get("past_runs") or [])[:3]
+            lrd = rec.get("last_run_date") or (past_runs[0].get("date") if past_runs and isinstance(past_runs[0], dict) else None)
+            return {
+                "last_run_date": lrd,
+                "days_since_last_run": rec.get("days_since_last_run"),
+                "days_since_last_trial": rec.get("days_since_last_trial"),
+                "career_starts": rec.get("career_starts"),
+                "is_debutant": bool(rec.get("is_debutant")),
+                "past_runs": past_runs,
+                "trial_runs": (rec.get("trial_runs") or [])[:5],
+            }
+
         compact_by_rn: Dict[str, Any] = {}
         for k, rec in (ra_form_cache.get("by_race_and_name") or {}).items():
             sk = f"{k[0]}|{k[1]}" if isinstance(k, tuple) else str(k)
             if isinstance(rec, dict):
-                compact_by_rn[sk] = {
-                    "days_since_last_run": rec.get("days_since_last_run"),
-                    "days_since_last_trial": rec.get("days_since_last_trial"),
-                    "is_debutant": bool(rec.get("is_debutant")),
-                    "trial_runs": (rec.get("trial_runs") or [])[:5],
-                }
+                compact_by_rn[sk] = _compact_ra_rec(rec)
         compact_by_name: Dict[str, Any] = {}
         for nk, rec in (ra_form_cache.get("by_name") or {}).items():
             if isinstance(rec, dict):
-                compact_by_name[str(nk)] = {
-                    "days_since_last_run": rec.get("days_since_last_run"),
-                    "days_since_last_trial": rec.get("days_since_last_trial"),
-                    "is_debutant": bool(rec.get("is_debutant")),
-                    "trial_runs": (rec.get("trial_runs") or [])[:5],
-                }
+                compact_by_name[str(nk)] = _compact_ra_rec(rec)
         payload["ra_form_cache"] = {
             "http_ok": True,
             "key": ra_form_cache.get("key"),
