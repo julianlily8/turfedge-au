@@ -68,6 +68,7 @@ export default function App() {
   const hasAutoSelectedRef = useRef<boolean>(false);
   const skipNextFetchDateRef = useRef<string | null>(null);
   const datesLoadedRef = useRef<boolean>(false);
+  const demoErrorSimulatedRef = useRef<boolean>(false);
   const settlementsRequestedRef = useRef<boolean>(false);
   const auditRacesRequestedRef = useRef<boolean>(false);
 
@@ -162,7 +163,19 @@ export default function App() {
     setRaceDayError(null);
 
     if (!isFirebaseConfigured) {
-      const demo = buildDemoPreviewData();
+      // Allow local-preview-only simulated error once (for zero-read E2E Retry test)
+      const params =
+        typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
+      if (params?.get('demo_error') === '1' && !demoErrorSimulatedRef.current) {
+        demoErrorSimulatedRef.current = true;
+        setMeetings([]);
+        setRaces([]);
+        setRaceDayError('Racecards took too long to respond. Tap Retry to reload.');
+        setLoadingRaces(false);
+        return;
+      }
+      const demo = buildDemoPreviewData(targetDate);
+      setDates(demo.availableDates);
       setMeetings(demo.meetings);
       setRaces(demo.races);
       setLoadingRaces(false);
@@ -251,14 +264,14 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[var(--canvas)] text-[var(--ink)]">
-      {/* Solid Deep Petrol Navigation Header — 2-tier on <640px mobile for zero overlap, single-row on sm+ */}
+      {/* Solid Deep Petrol Navigation Header — ultra-compact on mobile, max-w-[1440px] on desktop */}
       <header className="sticky top-0 z-30 border-b border-[#092A37] bg-[#0D3B4C]">
-        <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 sm:gap-4 sm:px-4">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 px-3 sm:gap-4 sm:px-4">
           <div className="flex min-w-0 items-center gap-6">
             <button
               type="button"
               onClick={() => setActiveTab('upcoming')}
-              className="shrink-0 py-2.5 text-left focus:outline-none sm:py-3"
+              className="shrink-0 py-2 text-left focus:outline-none sm:py-3"
             >
               <FormlineLogo variant="onPetrol" />
             </button>
@@ -333,7 +346,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('upcoming')}
-            className={`relative py-2.5 text-center text-xs font-semibold tracking-wide transition ${
+            className={`relative min-h-[40px] py-2 text-center text-xs font-semibold tracking-wide transition ${
               activeTab === 'upcoming' ? 'text-white' : 'text-white/70'
             }`}
           >
@@ -345,7 +358,7 @@ export default function App() {
           <button
             type="button"
             onClick={() => setActiveTab('profitability')}
-            className={`relative py-2.5 text-center text-xs font-semibold tracking-wide transition ${
+            className={`relative min-h-[40px] py-2 text-center text-xs font-semibold tracking-wide transition ${
               activeTab === 'profitability' ? 'text-white' : 'text-white/70'
             }`}
           >
@@ -379,7 +392,7 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className="mx-auto max-w-6xl px-3 py-4 sm:px-4 sm:py-5">
+      <main className="mx-auto max-w-[1440px] px-3 py-3 sm:px-4 sm:py-5">
         {activeTab === 'upcoming' && (
           <div key="tab-upcoming">
             <TabUpcoming

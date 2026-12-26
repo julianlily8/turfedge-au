@@ -44,17 +44,55 @@ export function formatVersionBadge(version: 'v1.0' | 'v1.1' | 'v1.2'): string {
   return 'Legacy';
 }
 
+/**
+ * Flattens nested parenthetical tags such as "+4.5m Entire. (Pent: 6.24)" into
+ * "+4.5m Entire, Pent: 6.24" so wrapping inside outer parentheses never produces `((...))`.
+ */
+export function flattenParentheses(raw?: string): string {
+  const s = (raw || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  return s
+    .replace(/\.?\s*\(([^()]+)\)/g, ', $1')
+    .replace(/\s*,\s*,+/g, ',')
+    .replace(/^,\s*/, '')
+    .replace(/\.+$/, '')
+    .trim();
+}
+
 export function formatTrackCondition(raw?: string): string {
-  const s = (raw || '').trim().replace(/\.+$/, '').trim();
+  const s = flattenParentheses(raw);
   if (!s) return 'Track TBC';
   return s.replace(/^([A-Za-z]+)(\d+)$/, '$1 $2');
 }
 
 export function formatRailPosition(raw?: string): string {
-  const s = (raw || '').trim().replace(/\.+$/, '').trim();
+  const s = flattenParentheses(raw);
   if (!s) return 'Rail True';
   if (/^rail\b/i.test(s)) return s;
   return `Rail ${s}`;
+}
+
+export function formatJumpTimeSydney(iso?: string): string {
+  if (!iso) return '';
+  let cleaned = iso.trim();
+  if (cleaned.endsWith(' UTC')) {
+    cleaned = cleaned.slice(0, -4).trim().replace(' ', 'T').replace(' +0000', 'Z');
+  }
+  const ms = Date.parse(cleaned);
+  if (Number.isNaN(ms)) return '';
+  try {
+    return new Intl.DateTimeFormat('en-AU', {
+      timeZone: 'Australia/Sydney',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    })
+      .format(new Date(ms))
+      .replace(/\s*am$/i, ' AM')
+      .replace(/\s*pm$/i, ' PM');
+  } catch {
+    return '';
+  }
 }
 
 export function formatSkipLabel(skipReason?: string | null, skipBadge?: string | null): string {

@@ -244,7 +244,9 @@ export interface RaceResultEntry {
   runner_number: number;
   name: string;
   barrier: number;
-  margin_length: number;
+  margin_length?: number | null;
+  win_dividend?: number | null;
+  place_dividend?: number | null;
 }
 
 export interface RaceDoc {
@@ -279,6 +281,8 @@ export interface RaceDoc {
   };
   results?: RaceResultEntry[];
   final_sp_by_runner?: Record<string, number>;
+  final_place_by_runner?: Record<string, number>;
+  race_preview?: string | null;
   ai_summary?: string;
   ai_model?: string | null;
   baseline_analyzed?: boolean;

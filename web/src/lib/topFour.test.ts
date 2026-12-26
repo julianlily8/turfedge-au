@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   buildRaceContextNote,
   buildRunnerSelectionBlurb,
+  buildUnifiedRacePreview,
   cleanEditorialBlurb,
   formatTopFourSelections,
   getTopFourRunners,
@@ -243,5 +244,42 @@ describe('buildRaceContextNote', () => {
     expect(note).toContain('2400m on Good 4 (Rail True Entire Circuit)');
     expect(note).not.toContain('(Rail True Entire Circuit.)');
     expect(note).toContain('Top Pick #6 Dad And Dave (64/100, On-Pace) rates $6.17 vs. $5.00 market.');
+  });
+
+  it('flattens nested parentheses in rail position and generates a cohesive 4-6 sentence unified race preview with zero debug text', () => {
+    const meeting = {
+      display_name: 'Eagle Farm',
+      track_condition: 'Good4',
+      rail_position: '+4.5m Entire. (Pent: 6.24)',
+      weather: { wind_speed_kmh: 10, wind_compass: 'NE', effect: 'Calm' },
+    } as unknown as MeetingDoc;
+
+    const top4 = [
+      makeRunner({ runner_number: 11, name: 'Duomo', barrier: 6, speedmap_label: 'On-Pace', rated_price: 4.56, live_win: 3.8, form_comment: 'DUOMO (11) has been knocking on the door and gets ideal conditions.' }),
+      makeRunner({ runner_number: 12, name: 'Hello Dolly Diva', barrier: 3, speedmap_label: 'Leader', rated_price: 4.77, live_win: 4.2, form_comment: 'HELLO DOLLY DIVA (12) maps to lead and will take catching. Something for the Multiples:' }),
+      makeRunner({ runner_number: 2, name: 'Moonan Quartz', barrier: 1, speedmap_label: 'Midfield', rated_price: 7.11, live_win: 6.0 }),
+      makeRunner({ runner_number: 4, name: 'Astern Effort', barrier: 8, speedmap_label: 'Off Pace', rated_price: 7.37, live_win: 6.0 }),
+    ];
+
+    const race = {
+      distance: 1400,
+      track_condition: 'Good4',
+      rail_position: '+4.5m Entire. (Pent: 6.24)',
+      weather: { wind_speed_kmh: 10, wind_compass: 'NE', effect: 'Calm' },
+      scored_runners: top4,
+    } as unknown as RaceDoc;
+
+    const preview = buildUnifiedRacePreview(race, meeting, top4);
+    expect(preview).toContain('(Rail +4.5m Entire, Pent: 6.24)');
+    expect(preview).not.toContain('((');
+    expect(preview).not.toContain('))');
+    expect(preview).not.toContain('DUOMO (11)');
+    expect(preview).not.toContain('Something for the Multiples');
+    expect(preview).not.toContain('Bayes SR');
+    expect(preview).not.toMatch(/\(\d+\.\d\/10\)/);
+    expect(preview).toContain('Top Pick #11 Duomo');
+    expect(preview).toContain('Main danger is #12 Hello Dolly Diva');
+    expect(preview).toContain('#2 Moonan Quartz');
+    expect(preview).toContain('#4 Astern Effort');
   });
 });

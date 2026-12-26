@@ -1,0 +1,784 @@
+import { useMemo, useState } from 'react';
+import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react';
+import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
+import type { RunnerNoVigEdge } from '../lib/modelMetrics';
+import {
+  formatFormString,
+  formatJumpTimeSydney,
+  formatSkipLabel,
+  getRunnerSingleTag,
+} from '../lib/plainLabels';
+import {
+  buildRunnerSelectionBlurb,
+  buildUnifiedRacePreview,
+  formatTopFourSelections,
+  getDisplayCompositeScore,
+} from '../lib/topFour';
+import {
+  extractRaceResultsPodium,
+  formatPositionMedal,
+  partitionAndSortRunners,
+  type PodiumRow,
+  type RunnerSortMode,
+} from '../lib/raceViewHelpers';
+import { groupStartsByPrep, mapLegacyTrialsToRecentStarts } from '../lib/recentStarts';
+import { JockeySilk } from './JockeySilk';
+
+interface DesktopRaceViewProps {
+  race: RaceDoc;
+  meeting: MeetingDoc;
+  topFourRunners: ScoredRunner[];
+  noVigEdges: Map<number, RunnerNoVigEdge>;
+  onSelectRunner: (runner: ScoredRunner) => void;
+}
+
+const SORT_OPTIONS: { key: RunnerSortMode; label: string }[] = [
+  { key: 'rating', label: 'Rated' },
+  { key: 'number', label: 'No.' },
+  { key: 'market', label: 'Market' },
+  { key: 'edge', label: 'Edge' },
+];
+
+function MoveArrow({ direction, pct }: { direction?: string; pct?: number }) {
+  if (direction === 'Firmer') {
+    return (
+      <span
+        title={`Firming${pct ? ` (+${pct.toFixed(0)}%)` : ''}`}
+        aria-label="Firming"
+        className="text-[10px] font-bold text-[var(--pos)]"
+      >
+        ▲
+      </span>
+    );
+  }
+  if (direction === 'Drifter') {
+    return (
+      <span
+        title={`Drifting${pct ? ` (${pct.toFixed(0)}%)` : ''}`}
+        aria-label="Drifting"
+        className="text-[10px] font-bold text-[var(--neg)]"
+      >
+        ▼
+      </span>
+    );
+  }
+  return <span className="inline-block w-2.5" aria-hidden="true" />;
+}
+
+function medalBadgeClass(pos: number): string {
+  if (pos === 1) return 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]';
+  if (pos === 2) return 'border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] text-[var(--rated-text)]';
+  if (pos === 3) return 'border-[#E05A2B]/40 bg-[var(--value-tint)] text-[var(--brand-coral-text)]';
+  return 'border-[var(--hairline)] bg-[var(--market-pill)] text-[var(--ink-muted)]';
+}
+
+export function DesktopRaceView({
+  race,
+  meeting,
+  topFourRunners,
+  noVigEdges,
+  onSelectRunner,
+}: DesktopRaceViewProps) {
+  const [sortMode, setSortMode] = useState<RunnerSortMode>('rating');
+  const [expandForm, setExpandForm] = useState<boolean>(false);
+  const [showOpenMoves, setShowOpenMoves] = useState<boolean>(true);
+  const [fastForm, setFastForm] = useState<boolean>(false);
+  const [showFullField, setShowFullField] = useState<boolean>(false);
+
+  const isResulted = Boolean(race.settled || (race.results && race.results.length > 0));
+  const winSel = race.win_selection || null;
+  const trackCond = race.track_condition || meeting.track_condition;
+  const jumpTime = formatJumpTimeSydney(race.advertised_start);
+
+  const { active: activeRunners, scratched: scratchedRunners, favRunnerNumber } = useMemo(
+    () => partitionAndSortRunners(race.scored_runners || [], sortMode, noVigEdges),
+    [race.scored_runners, sortMode, noVigEdges]
+  );
+
+  const podiumData = useMemo(() => extractRaceResultsPodium(race), [race]);
+  const hasAnyPlaceOdds = useMemo(
+    () =>
+      [...podiumData.podium, ...podiumData.fullField].some((r) => r.placeOdds !== null),
+    [podiumData]
+  );
+
+  const finishPosByRunner = useMemo(() => {
+    const map = new Map<number, number>();
+    for (const r of [...podiumData.podium, ...podiumData.fullField]) {
+      map.set(r.runnerNumber, r.position);
+    }
+    return map;
+  }, [podiumData]);
+
+  const selectionsStr = useMemo(() => formatTopFourSelections(topFourRunners), [topFourRunners]);
+  const unifiedPreview = useMemo(
+    () => buildUnifiedRacePreview(race, meeting, topFourRunners, noVigEdges),
+    [race, meeting, topFourRunners, noVigEdges]
+  );
+
+  const renderPodiumRow = (row: PodiumRow) => (
+    <div
+      key={`${row.position}-${row.runnerNumber}`}
+      role={row.runner ? 'button' : undefined}
+      tabIndex={row.runner ? 0 : undefined}
+      onClick={() => row.runner && onSelectRunner(row.runner)}
+      onKeyDown={(e) => {
+        if (row.runner && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          onSelectRunner(row.runner);
+        }
+      }}
+      className={`flex items-center justify-between gap-3 px-4 py-2.5 transition ${
+        row.runner ? 'cursor-pointer hover:bg-[var(--surface-subtle)] focus:bg-[var(--surface-subtle)] focus:outline-none' : ''
+      }`}
+    >
+      <div className="flex min-w-0 items-center gap-3">
+        <span
+          className={`inline-flex w-9 shrink-0 items-center justify-center rounded border px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${medalBadgeClass(
+            row.position
+          )}`}
+        >
+          {formatPositionMedal(row.position)}
+        </span>
+
+        <JockeySilk
+          runnerName={row.name}
+          runnerNumber={row.runnerNumber}
+          silkUrl={row.silkUrl}
+          size={30}
+        />
+
+        <div className="min-w-0">
+          <div className="truncate text-sm font-bold text-[var(--ink)]">
+            {row.runnerNumber}. {row.name}{' '}
+            {row.barrier > 0 && (
+              <span className="font-normal text-[var(--ink-muted)] tabular-nums">({row.barrier})</span>
+            )}
+          </div>
+          {(row.jockey || row.trainer) && (
+            <div className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
+              {row.jockey && (
+                <span>
+                  <strong className="font-medium text-[var(--ink-muted)]">J:</strong> {row.jockey}
+                </span>
+              )}
+              {row.jockey && row.trainer && ' · '}
+              {row.trainer && (
+                <span>
+                  <strong className="font-medium text-[var(--ink-muted)]">T:</strong> {row.trainer}
+                </span>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      <div className="flex shrink-0 items-center gap-3 tabular-nums">
+        {row.marginText && (
+          <span className="w-12 text-right text-xs font-medium text-[var(--ink-muted)]">
+            {row.marginText}
+          </span>
+        )}
+        <div className="text-right">
+          <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            {row.winOddsLabel}
+          </div>
+          <div className="font-display text-base font-bold leading-tight text-[var(--ink)]">
+            {row.winOdds !== null ? `$${row.winOdds.toFixed(2)}` : '—'}
+          </div>
+        </div>
+        {hasAnyPlaceOdds && (
+          <div className="w-14 text-right">
+            <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+              Place
+            </div>
+            <div className="font-display text-base font-bold leading-tight text-[var(--ink)]">
+              {row.placeOdds !== null ? `$${row.placeOdds.toFixed(2)}` : '—'}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_360px] xl:grid-cols-[minmax(0,1fr)_400px]">
+      {/* LEFT COLUMN: Final Race Results (when resulted) + Race Card Table */}
+      <div className="min-w-0 space-y-4">
+        {/* Final Race Results Podium Card */}
+        {isResulted && podiumData.podium.length > 0 && (
+          <section className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-band)] px-4 py-2.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="h-3.5 w-1 rounded-full bg-[var(--pos)]" aria-hidden="true" />
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ink)]">
+                  Final Race Results
+                </h3>
+                {(jumpTime || race.date) && (
+                  <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
+                    {[jumpTime, race.date].filter(Boolean).join(' · ')}
+                  </span>
+                )}
+              </div>
+
+              {podiumData.topPickOutcome && (
+                <span
+                  className={`rounded border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
+                    podiumData.topPickOutcome.position === 1
+                      ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                      : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {podiumData.topPickOutcome.label}
+                </span>
+              )}
+            </div>
+
+            <div className="divide-y divide-[var(--hairline)]">
+              {podiumData.podium.map(renderPodiumRow)}
+            </div>
+
+            {podiumData.fullField.length > 0 && (
+              <div className="border-t border-[var(--hairline)] bg-[var(--surface-band)]">
+                <button
+                  type="button"
+                  onClick={() => setShowFullField((v) => !v)}
+                  className="flex w-full items-center justify-between px-4 py-2 text-xs font-semibold text-[var(--ink-muted)] transition hover:text-[var(--ink)]"
+                >
+                  <span>Show full field results ({podiumData.fullField.length})</span>
+                  <span className="inline-flex items-center gap-1">
+                    {showFullField ? 'Hide' : 'Show'}
+                    {showFullField ? (
+                      <ChevronUp className="h-3.5 w-3.5" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" />
+                    )}
+                  </span>
+                </button>
+                {showFullField && (
+                  <div className="divide-y divide-[var(--hairline)] border-t border-[var(--hairline)] bg-[var(--surface)]">
+                    {podiumData.fullField.map(renderPodiumRow)}
+                  </div>
+                )}
+              </div>
+            )}
+          </section>
+        )}
+
+        {/* Race Card Table */}
+        <section className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+          {/* Compact Control Strip */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-band)] px-4 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                aria-pressed={expandForm}
+                onClick={() => setExpandForm((v) => !v)}
+                className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition ${
+                  expandForm
+                    ? 'border-[var(--brand-petrol-btn)] bg-[var(--brand-petrol-btn)] text-white'
+                    : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                Expand Form
+              </button>
+              <button
+                type="button"
+                aria-pressed={showOpenMoves}
+                onClick={() => setShowOpenMoves((v) => !v)}
+                className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition ${
+                  showOpenMoves
+                    ? 'border-[var(--brand-petrol-btn)] bg-[var(--brand-petrol-btn)] text-white'
+                    : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                Open / Moves
+              </button>
+              <button
+                type="button"
+                aria-pressed={fastForm}
+                onClick={() => setFastForm((v) => !v)}
+                className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition ${
+                  fastForm
+                    ? 'border-[var(--brand-petrol-btn)] bg-[var(--brand-petrol-btn)] text-white'
+                    : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                Fast Form
+              </button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span className="text-[11px] font-medium text-[var(--ink-muted)]">Sort</span>
+              <div className="inline-flex rounded-md border border-[var(--hairline)] bg-[var(--surface)] p-0.5 text-[11px] font-semibold">
+                {SORT_OPTIONS.map((opt) => (
+                  <button
+                    key={opt.key}
+                    type="button"
+                    onClick={() => setSortMode(opt.key)}
+                    className={`rounded px-2 py-0.5 transition ${
+                      sortMode === opt.key
+                        ? 'bg-[var(--brand-petrol-btn)] text-white'
+                        : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Column Header */}
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-band)]/70 px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            <span>
+              Runner ({activeRunners.length}
+              {scratchedRunners.length > 0 ? ` · ${scratchedRunners.length} Scr` : ''})
+            </span>
+            <div className="flex shrink-0 items-center gap-2 pr-5">
+              {showOpenMoves && <span className="w-[66px] text-center">Open</span>}
+              <span className="w-[68px] text-center">Market</span>
+              <span className="w-[68px] text-center">Rated</span>
+            </div>
+          </div>
+
+          {/* Active Runners */}
+          <div className="divide-y divide-[var(--hairline)]">
+            {activeRunners.map((runner) => {
+              const isTopPick = Boolean(winSel && winSel.runner_number === runner.runner_number);
+              const isFav = favRunnerNumber === runner.runner_number;
+              const noVigEdge = noVigEdges.get(runner.runner_number) ?? null;
+              const tag = getRunnerSingleTag(runner, winSel, noVigEdge);
+              const formStr = formatFormString(runner.last_twenty_starts);
+              const finishPos = finishPosByRunner.get(runner.runner_number);
+              const compositeInt = getDisplayCompositeScore(runner);
+              const spRaw =
+                race.final_sp_by_runner?.[String(runner.runner_number)] ??
+                race.final_sp_by_runner?.[runner.runner_number as unknown as string];
+              const spVal = isResulted && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
+
+              // Inline Expand Form snippet
+              const inlineBlurb = expandForm
+                ? buildRunnerSelectionBlurb(runner, { trackCondition: trackCond })
+                : '';
+              const inlineRecent = expandForm
+                ? groupStartsByPrep(
+                    Array.isArray(runner.recent_history)
+                      ? runner.recent_history
+                      : mapLegacyTrialsToRecentStarts(runner.trial_runs),
+                    race.date || '',
+                    {
+                      isDebutant: runner.is_debutant,
+                      careerStarts: runner.career_starts,
+                      lastTwentyStarts: runner.last_twenty_starts,
+                    }
+                  )
+                : null;
+              const snippetStarts = inlineRecent
+                ? inlineRecent.preps.flatMap((p) => p.starts).slice(0, 3)
+                : [];
+
+              return (
+                <div
+                  key={runner.runner_number}
+                  className={
+                    isTopPick ? 'border-l-[3px] border-l-[var(--accent-bar)]' : ''
+                  }
+                >
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onSelectRunner(runner)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectRunner(runner);
+                      }
+                    }}
+                    className={`group flex cursor-pointer items-center justify-between gap-3 py-2.5 pr-4 transition hover:bg-[var(--surface-subtle)] focus:bg-[var(--surface-subtle)] focus:outline-none ${
+                      isTopPick ? 'pl-[13px]' : 'pl-4'
+                    }`}
+                  >
+                    {/* Structured 3-Line Runner Cell */}
+                    <div className="flex min-w-0 items-start gap-3">
+                      <div className="mt-0.5 shrink-0">
+                        <JockeySilk
+                          runnerName={runner.name}
+                          runnerNumber={runner.runner_number}
+                          silkUrl={runner.silk_url}
+                          size={30}
+                        />
+                      </div>
+
+                      <div className="min-w-0">
+                        {/* Line 1: Tab No. Name (Barrier) + pills */}
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-sm font-bold text-[var(--ink)] group-hover:text-[var(--rated-text)]">
+                            {runner.runner_number}. {runner.name}{' '}
+                            <span className="font-normal text-[var(--ink-muted)] tabular-nums">
+                              ({runner.barrier})
+                            </span>
+                          </span>
+                          {isTopPick && (
+                            <span className="shrink-0 rounded bg-[var(--brand-petrol-btn)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
+                              Top Pick
+                            </span>
+                          )}
+                          {finishPos && finishPos <= 4 && (
+                            <span
+                              className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums ${medalBadgeClass(
+                                finishPos
+                              )}`}
+                            >
+                              {formatPositionMedal(finishPos)}
+                            </span>
+                          )}
+                          {fastForm ? (
+                            <>
+                              <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--ink)] tabular-nums">
+                                Rating {compositeInt}/100
+                              </span>
+                              {runner.speedmap_label && (
+                                <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--ink-muted)]">
+                                  {runner.speedmap_label}
+                                </span>
+                              )}
+                              {noVigEdge?.isModelLean && (
+                                <span className="shrink-0 rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--rated-text)] tabular-nums">
+                                  +{noVigEdge.edgePct.toFixed(1)}% vs. fair
+                                </span>
+                              )}
+                            </>
+                          ) : (
+                            tag &&
+                            tag.tone !== 'lean' && (
+                              <span
+                                title={tag.title}
+                                className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-semibold leading-none ${
+                                  tag.tone === 'firming'
+                                    ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                                    : tag.tone === 'stewards'
+                                    ? 'border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] text-[var(--tag-stewards-text)]'
+                                    : 'border-[var(--hairline)] bg-[var(--market-pill)] text-[var(--ink-muted)]'
+                                }`}
+                              >
+                                {tag.label}
+                              </span>
+                            )
+                          )}
+                        </div>
+
+                        {/* Line 2: W: weight · J: jockey */}
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-xs text-[var(--ink-muted)]">
+                          <span className="tabular-nums">
+                            <strong className="font-semibold text-[var(--ink-muted)]">W:</strong>{' '}
+                            {runner.weight_carried.toFixed(1)}kg
+                            {runner.apprentice_claim_kg > 0 ? ` (-${runner.apprentice_claim_kg}kg)` : ''}
+                          </span>
+                          <span className="truncate">
+                            <strong className="font-semibold text-[var(--ink-muted)]">J:</strong>{' '}
+                            <span className="text-[var(--ink)]/90">{runner.jockey || 'TBC'}</span>
+                          </span>
+                        </div>
+
+                        {/* Line 3: F: form · T: trainer */}
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2.5 text-xs text-[var(--ink-muted)]">
+                          <span>
+                            <strong className="font-semibold text-[var(--ink-muted)]">F:</strong>{' '}
+                            <span className="font-mono text-[11px]">{formStr || '—'}</span>
+                          </span>
+                          {runner.trainer && (
+                            <span className="truncate">
+                              <strong className="font-semibold text-[var(--ink-muted)]">T:</strong>{' '}
+                              {runner.trainer}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Right: Open (optional) | Market | Rated */}
+                    <div className="flex shrink-0 items-start gap-2 tabular-nums">
+                      {showOpenMoves && (
+                        <div className="flex h-9 w-[66px] items-center justify-center gap-1 text-xs font-semibold text-[var(--ink-muted)]">
+                          <span>{runner.opening_win > 1 ? `$${runner.opening_win.toFixed(2)}` : '—'}</span>
+                          <MoveArrow
+                            direction={runner.market_fluc?.direction}
+                            pct={runner.market_fluc?.fluc_pct}
+                          />
+                        </div>
+                      )}
+
+                      <div className="flex w-[68px] flex-col items-center">
+                        <div
+                          className="font-display flex h-9 w-full items-center justify-center rounded bg-[var(--market-pill)] text-base font-bold text-[var(--ink)]"
+                          title="Live Market Odds"
+                        >
+                          {runner.live_win > 0 ? `$${runner.live_win.toFixed(2)}` : '—'}
+                        </div>
+                        {isFav && (
+                          <span className="mt-1 rounded bg-[#E05A2B]/15 px-1.5 py-0.5 text-[9.5px] font-bold uppercase leading-none text-[var(--brand-coral-text)]">
+                            Fav
+                          </span>
+                        )}
+                        {spVal !== null && (
+                          <span className="mt-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
+                            SP ${spVal.toFixed(2)}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex w-[68px] flex-col items-center">
+                        <div
+                          className="font-display flex h-9 w-full items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-base font-bold text-[var(--rated-text)]"
+                          title={
+                            noVigEdge
+                              ? `Formline Rated $${runner.rated_price.toFixed(2)} · Fair $${noVigEdge.fairOdds.toFixed(2)} (${noVigEdge.edgePct > 0 ? '+' : ''}${noVigEdge.edgePct.toFixed(1)}% vs. fair)`
+                              : 'Formline Rated Price'
+                          }
+                        >
+                          ${runner.rated_price.toFixed(2)}
+                        </div>
+                        {noVigEdge?.isModelLean && (
+                          <span
+                            title={`Model lean vs. 100% fair ($${noVigEdge.fairOdds.toFixed(2)})`}
+                            className="mt-1 text-[10px] font-semibold leading-none text-[var(--rated-text)]"
+                          >
+                            +{noVigEdge.edgePct.toFixed(1)}%
+                          </span>
+                        )}
+                      </div>
+
+                      <ChevronRight className="mt-2.5 h-4 w-4 text-[var(--ink-muted)]/45 transition group-hover:text-[var(--rated-text)]" />
+                    </div>
+                  </div>
+
+                  {/* Inline Expand Form Panel */}
+                  {expandForm && (
+                    <div className="border-t border-[var(--hairline)]/60 bg-[var(--surface-band)] px-4 py-2.5 pl-[58px] text-xs">
+                      <p className="leading-relaxed text-[var(--ink-muted)]">{inlineBlurb}</p>
+                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)] tabular-nums">
+                          {inlineRecent?.status === 'debutant_no_trials' ? (
+                            <span className="font-medium text-[var(--rated-text)]">
+                              Debutant — no prior trials on record
+                            </span>
+                          ) : snippetStarts.length > 0 ? (
+                            snippetStarts.map((st, idx) => (
+                              <span
+                                key={`${st.date}-${idx}`}
+                                className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-1.5 py-0.5 text-[10.5px]"
+                              >
+                                <strong className="uppercase text-[var(--ink)]">{st.type}</strong> {st.date}{' '}
+                                {st.track}
+                                {st.finish_pos ? ` (${st.finish_pos}${st.field_size ? `/${st.field_size}` : ''})` : ''}
+                              </span>
+                            ))
+                          ) : runner.days_since_last_run != null ? (
+                            <span>Last race: {runner.days_since_last_run}d ago</span>
+                          ) : null}
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectRunner(runner);
+                          }}
+                          className="shrink-0 font-semibold text-[var(--rated-text)] hover:underline"
+                        >
+                          Full Breakdown →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+
+            {/* Scratched Runners Grouped Dimmed at Bottom */}
+            {scratchedRunners.length > 0 && (
+              <div className="bg-[var(--surface-band)]/60">
+                <div className="border-b border-[var(--hairline)]/70 px-4 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                  Scratched ({scratchedRunners.length})
+                </div>
+                <div className="divide-y divide-[var(--hairline)]/60">
+                  {scratchedRunners.map((runner) => (
+                    <div
+                      key={runner.runner_number}
+                      className="flex items-center justify-between gap-3 px-4 py-2 opacity-55"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <JockeySilk
+                          runnerName={runner.name}
+                          runnerNumber={runner.runner_number}
+                          silkUrl={runner.silk_url}
+                          size={30}
+                        />
+                        <div className="min-w-0">
+                          <span className="truncate text-sm font-medium text-[var(--ink-muted)] line-through">
+                            {runner.runner_number}. {runner.name} ({runner.barrier})
+                          </span>
+                          <div className="text-[11px] text-[var(--ink-muted)]">
+                            {runner.jockey || 'TBC'}
+                            {runner.trainer ? ` · ${runner.trainer}` : ''}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
+                        Scratched
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </section>
+      </div>
+
+      {/* RIGHT STICKY SIDEBAR: Formline Top 4 (Unified Preview + Compact 4-Row List) */}
+      <aside
+        className={`min-w-0 lg:order-last lg:sticky lg:top-[72px] lg:self-start ${
+          !isResulted ? 'order-first' : ''
+        }`}
+      >
+        <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+          {/* Header: Formline Top 4 + Selections: X-Y-Z-W beneath */}
+          <div className="border-b border-[var(--hairline)] bg-[var(--surface-band)] px-4 py-3">
+            <div className="flex items-center gap-2">
+              <span className="h-4 w-1 rounded-full bg-[#E05A2B]" aria-hidden="true" />
+              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--rated-text)]">
+                Formline Top 4
+              </h3>
+            </div>
+            {selectionsStr && (
+              <div className="font-display mt-1 text-base font-bold tracking-wide text-[var(--ink)] tabular-nums">
+                Selections: {selectionsStr}
+              </div>
+            )}
+          </div>
+
+          {/* ONE Unified Plain-English Race Preview Paragraph */}
+          <div className="border-b border-[var(--hairline)] px-4 py-3">
+            <p className="text-xs leading-relaxed text-[var(--ink-muted)]">{unifiedPreview}</p>
+          </div>
+
+          {/* Runner | Win Header */}
+          <div className="flex items-center justify-between border-b border-[var(--hairline)] bg-[var(--surface-band)]/60 px-4 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            <span>Runner</span>
+            <span>Win</span>
+          </div>
+
+          {/* Compact 4-Row List */}
+          <div className="divide-y divide-[var(--hairline)]">
+            {topFourRunners.map((runner, idx) => {
+              const isFirst = idx === 0;
+              const noVigEdge = noVigEdges.get(runner.runner_number) ?? null;
+              const finishPos = finishPosByRunner.get(runner.runner_number);
+              const compositeInt = getDisplayCompositeScore(runner);
+              const spRaw =
+                race.final_sp_by_runner?.[String(runner.runner_number)] ??
+                race.final_sp_by_runner?.[runner.runner_number as unknown as string];
+              const spVal = isResulted && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
+              const isSkippedTop = Boolean(
+                isFirst && winSel && winSel.runner_number === runner.runner_number && winSel.skipped
+              );
+
+              return (
+                <div
+                  key={runner.runner_number}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onSelectRunner(runner)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onSelectRunner(runner);
+                    }
+                  }}
+                  className={`group flex cursor-pointer items-center justify-between gap-2.5 py-2.5 pr-4 transition hover:bg-[var(--surface-subtle)] focus:bg-[var(--surface-subtle)] focus:outline-none ${
+                    isFirst ? 'border-l-[3px] border-l-[#E05A2B] pl-[13px]' : 'pl-4'
+                  }`}
+                >
+                  <div className="flex min-w-0 items-center gap-2.5">
+                    <JockeySilk
+                      runnerName={runner.name}
+                      runnerNumber={runner.runner_number}
+                      silkUrl={runner.silk_url}
+                      size={30}
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate text-[13px] font-bold text-[var(--ink)] group-hover:text-[var(--rated-text)]">
+                        {runner.runner_number}. {runner.name}{' '}
+                        <span className="font-normal text-[var(--ink-muted)] tabular-nums">
+                          ({runner.barrier})
+                        </span>
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1">
+                        {isFirst && (
+                          <span className="rounded bg-[var(--brand-petrol-btn)] px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-white">
+                            Top Pick
+                          </span>
+                        )}
+                        {isSkippedTop && winSel && (
+                          <span className="rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)]">
+                            {formatSkipLabel(winSel.skip_reason, winSel.skip_badge)}
+                          </span>
+                        )}
+                        <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)] tabular-nums">
+                          Rating {compositeInt}
+                        </span>
+                        {finishPos && finishPos <= 4 && (
+                          <span
+                            className={`rounded border px-1.5 py-0.5 text-[9.5px] font-bold leading-none tabular-nums ${medalBadgeClass(
+                              finishPos
+                            )}`}
+                          >
+                            {formatPositionMedal(finishPos)}
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Right: Outlined Win Price Box + SP subline + Rated & +X.X% vs fair */}
+                  <div className="shrink-0 text-right tabular-nums">
+                    <div className="inline-flex min-w-[58px] items-center justify-center rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-2 py-1 font-display text-[15px] font-bold leading-none text-[var(--ink)]">
+                      {runner.live_win > 0 ? `$${runner.live_win.toFixed(2)}` : '—'}
+                    </div>
+                    {spVal !== null && (
+                      <div className="mt-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
+                        SP ${spVal.toFixed(2)}
+                      </div>
+                    )}
+                    <div
+                      className="mt-0.5 flex items-center justify-end gap-1 text-[10.5px] leading-tight text-[var(--ink-muted)]"
+                      title={
+                        noVigEdge
+                          ? `100% no-vig Fair $${noVigEdge.fairOdds.toFixed(2)}`
+                          : undefined
+                      }
+                    >
+                      <span>
+                        Rated{' '}
+                        <strong className="font-semibold text-[var(--rated-text)]">
+                          ${runner.rated_price.toFixed(2)}
+                        </strong>
+                      </span>
+                      {noVigEdge?.isModelLean && (
+                        <span className="font-semibold text-[var(--rated-text)]">
+                          +{noVigEdge.edgePct.toFixed(1)}%
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      </aside>
+    </div>
+  );
+}

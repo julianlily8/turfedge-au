@@ -29,11 +29,16 @@ interface RunnerAuditDrawerProps {
 export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerProps) {
   useEffect(() => {
     if (!runner) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
   }, [runner, onClose]);
 
   if (!runner) return null;
@@ -104,14 +109,14 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-[#061116]/60"
+      className="fixed inset-0 z-50 flex items-end justify-end bg-[#061116]/60 sm:items-stretch"
       role="dialog"
       aria-modal="true"
       aria-label={`Form Breakdown for ${runner.name}`}
       onClick={onClose}
     >
       <div
-        className="flex h-full w-full max-w-md flex-col border-l border-[var(--hairline)] bg-[var(--surface)] shadow-2xl"
+        className="flex h-[92dvh] w-full flex-col overflow-hidden rounded-t-xl border-t border-[var(--hairline)] bg-[var(--surface)] shadow-2xl sm:h-full sm:max-w-md sm:rounded-none sm:border-t-0 sm:border-l"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Slide-over Header */}
