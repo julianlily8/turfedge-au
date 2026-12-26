@@ -12,6 +12,8 @@ import {
 } from '../lib/plainLabels';
 import { computeRaceNoVigEdges } from '../lib/modelMetrics';
 import {
+  buildRecentStartsCaption,
+  formatStartMargin,
   groupStartsByPrep,
   mapLegacyTrialsToRecentStarts,
   type GroupedRecentStarts,
@@ -95,6 +97,10 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
       });
 
   const isLegacyFallback = !hasStructuredHistory && recentGrouped.status !== 'debutant_no_trials';
+  const recentStartsCaption = buildRecentStartsCaption(recentGrouped, {
+    hasStructuredHistory,
+    lastTwentyStarts: runner.last_twenty_starts,
+  });
 
   return (
     <div
@@ -304,10 +310,7 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
                                   ? `${st.finish_pos}/${st.field_size}`
                                   : `#${st.finish_pos}`
                                 : null;
-                            const marginText =
-                              st.margin_l !== undefined && Number.isFinite(st.margin_l)
-                                ? `${st.margin_l.toFixed(1)}L`
-                                : null;
+                            const marginText = formatStartMargin(st.margin_l, st.finish_pos);
                             const extraBits: string[] = [];
                             if (st.barrier !== undefined) extraBits.push(`Br ${st.barrier}`);
                             if (st.weight_kg !== undefined) extraBits.push(`${st.weight_kg.toFixed(1)}kg`);
@@ -392,16 +395,13 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
                   </div>
                 ))}
 
-                {recentGrouped.totalShown > 0 && recentGrouped.totalShown < 10 && (
-                  <p className="text-[11px] text-[var(--ink-muted)] tabular-nums">
-                    Showing {recentGrouped.totalShown} tracked start{recentGrouped.totalShown === 1 ? '' : 's'} (races,
-                    trials &amp; jumpouts)
-                  </p>
-                )}
-
-                {isLegacyFallback && (
-                  <p className="text-[11px] italic text-[var(--ink-muted)]">
-                    Detailed start history available on newly ingested cards.
+                {recentStartsCaption && (
+                  <p
+                    className={`text-[11px] leading-snug text-[var(--ink-muted)] tabular-nums ${
+                      isLegacyFallback ? 'italic' : ''
+                    }`}
+                  >
+                    {recentStartsCaption}
                   </p>
                 )}
               </div>

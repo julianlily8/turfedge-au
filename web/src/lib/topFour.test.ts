@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
   buildRaceContextNote,
   buildRunnerSelectionBlurb,
+  cleanEditorialBlurb,
   formatTopFourSelections,
   getTopFourRunners,
 } from './topFour';
@@ -61,89 +62,186 @@ describe('getTopFourRunners & formatTopFourSelections', () => {
   });
 });
 
-describe('buildRunnerSelectionBlurb', () => {
-  it('prefers ai_note first, then trimmed form_comment, then top 2 audit factors + #25 move + #23 preview', () => {
-    const withAi = makeRunner({
-      ai_note: 'Sharp trial winner maps right behind speed.',
-      form_comment: 'Should not override ai_note.',
-    });
-    expect(buildRunnerSelectionBlurb(withAi)).toBe('Sharp trial winner maps right behind speed.');
+describe('cleanEditorialBlurb & Sportsbet-style buildRunnerSelectionBlurb', () => {
+  it('treats "BOURNE LEGACY (5)" stub as absent and synthesizes rich plain-English prose without debug syntax', () => {
+    expect(cleanEditorialBlurb('BOURNE LEGACY (5)', 'Bourne Legacy')).toBeNull();
 
-    const withForm = makeRunner({
+    const bourne = makeRunner({
+      runner_number: 5,
+      name: 'Bourne Legacy',
+      barrier: 1,
+      jockey: 'Billy Egan',
+      trainer: 'Ciaron Maher',
+      opening_win: 5.0,
+      live_win: 5.5,
+      speedmap_label: 'Midfield',
+      days_since_last_run: 13,
+      form_comment: 'BOURNE LEGACY (5)',
       ai_note: '',
-      form_comment:
-        'LUNETTA (4) debuted at Ararat two runs back and finished second. Transferred to Clarken/Sorby before running second again over 1200m at Gawler where he was strong late.',
-    });
-    const formBlurb = buildRunnerSelectionBlurb(withForm);
-    expect(formBlurb).toContain('LUNETTA (4)');
-    expect(formBlurb.length).toBeLessThanOrEqual(176);
-
-    const fromAudit = makeRunner({
-      ai_note: '',
-      form_comment: '',
+      market_fluc: {
+        opening_win: 5.0,
+        live_win: 5.5,
+        opening_implied_prob: 20,
+        live_implied_prob: 18.2,
+        implied_prob_delta_pct: -1.8,
+        fluc_pct: -9.1,
+        direction: 'Drifter',
+      },
+      trial_runs: [{ date: '2026-10-12', kind: 'JumpOut', venue: 'CRAN', position: 2, starters: 9, margin: 0.0 }],
       locked_audit_23pt: [
         {
-          key: 'adjusted_sectionals',
-          label: 'Adjusted Sectionals',
+          key: 'class_track_distance',
+          label: 'Class, Track & Distance',
           category: 'Performance',
-          weight: 8.58,
-          score: 8.2,
-          weighted_points: 7.03,
+          weight: 5.72,
+          score: 8.5,
+          weighted_points: 4.8,
           has_data: true,
           populated: true,
-          reason: 'Fastest last-600m split in field.',
+          reason: '2W-3P from last 7 tracked starts (Win 29%).',
         },
+        {
+          key: 'jockey_form',
+          label: 'Jockey Form',
+          category: 'Connections',
+          weight: 2.0,
+          score: 8.15,
+          weighted_points: 1.6,
+          has_data: true,
+          populated: true,
+          reason: 'Jockey: Billy Egan (8W/20P from 50 rides, 16% raw → 14.7% Bayes SR).',
+        },
+      ],
+    });
+
+    const blurb = buildRunnerSelectionBlurb(bourne, { trackCondition: 'Good4' });
+    expect(blurb).not.toContain('BOURNE LEGACY');
+    expect(blurb).not.toMatch(/\(\d+\.\d\/10\)/);
+    expect(blurb).not.toContain('Bayes SR');
+    expect(blurb).not.toContain('0.0L');
+    expect(blurb).toContain('2 wins and 3 placings from 7 tracked starts');
+    expect(blurb).toContain('Maps midfield from an inside draw (barrier 1) on a Good 4 track.');
+    expect(blurb).toContain('Peak 13-day spacing off a runner-up Cranbourne jumpout.');
+    expect(blurb).toContain('Ridden by Billy Egan (8 wins, 20 placings from last 50) for Ciaron Maher.');
+  });
+
+  it('cleans "VEGA VIXEN (4) ... Something for the Multiples:" and enriches short blurb with supporting prose', () => {
+    const raw =
+      'VEGA VIXEN (4) resumes off a couple of Flemington trials. Only 1000m run was a win when fresh which bodes well. Something for the Multiples:';
+    const cleaned = cleanEditorialBlurb(raw, 'Vega Vixen');
+    expect(cleaned).toBe(
+      'Resumes off a couple of Flemington trials. Only 1000m run was a win when fresh which bodes well.'
+    );
+
+    const vega = makeRunner({
+      runner_number: 4,
+      name: 'Vega Vixen',
+      barrier: 5,
+      jockey: 'Jye McNeil',
+      trainer: 'Tony & Calvin McEvoy',
+      opening_win: 6.5,
+      live_win: 6.5,
+      speedmap_label: 'Leader',
+      days_since_last_run: 192,
+      form_comment: raw,
+      ai_note: '',
+      market_fluc: {
+        opening_win: 6.5,
+        live_win: 6.5,
+        opening_implied_prob: 15.4,
+        live_implied_prob: 15.4,
+        implied_prob_delta_pct: 0,
+        fluc_pct: 0,
+        direction: 'Steady',
+      },
+      locked_audit_23pt: [
         {
           key: 'speedmap_pace',
           label: 'Speedmap',
           category: 'Performance',
           weight: 7.43,
-          score: 7.4,
-          weighted_points: 5.5,
+          score: 8.2,
+          weighted_points: 6.1,
           has_data: true,
           populated: true,
-          reason: 'Maps box-seat from gate 2.',
-        },
-        {
-          key: 'youtube_transcripts',
-          label: 'YouTube Preview',
-          category: 'Media',
-          weight: 2.86,
-          score: 7.5,
-          weighted_points: 2.1,
-          has_data: true,
-          populated: true,
-          reason: 'SENTrack best each-way play.',
+          reason: 'Sole/soft leader (Leader); likely to control tempo.',
         },
       ],
     });
-    const auditBlurb = buildRunnerSelectionBlurb(fromAudit);
-    expect(auditBlurb).toContain('Sectional Speed (8.2/10)');
-    expect(auditBlurb).toContain('Firming $4.50 → $3.80');
-    expect(auditBlurb).toContain('Preview intel');
+
+    const blurb = buildRunnerSelectionBlurb(vega, { trackCondition: 'Good4' });
+    expect(blurb).not.toContain('VEGA VIXEN');
+    expect(blurb).not.toContain('Something for the Multiples');
+    expect(blurb).toContain('Resumes off a couple of Flemington trials.');
+    expect(blurb).toContain('Maps to lead and control the tempo from barrier 5 on a Good 4 track.');
+  });
+
+  it('strips "JACKKNIFE (2)" prefix cleanly and never emits Bayes SR or (X.X/10) debug text when enriching', () => {
+    const jackknife = makeRunner({
+      runner_number: 2,
+      name: 'Jackknife',
+      barrier: 12,
+      jockey: 'Declan Bates',
+      trainer: 'Ciaron Maher',
+      opening_win: 7.5,
+      live_win: 6.0,
+      speedmap_label: 'Midfield',
+      days_since_last_run: 21,
+      form_comment: 'JACKKNIFE (2) has been building through the campaign with a BM84 third at Ballarat.',
+      ai_note: '',
+      market_fluc: {
+        opening_win: 7.5,
+        live_win: 6.0,
+        opening_implied_prob: 13.3,
+        live_implied_prob: 16.7,
+        implied_prob_delta_pct: 3.3,
+        fluc_pct: 25.0,
+        direction: 'Firmer',
+      },
+      locked_audit_23pt: [
+        {
+          key: 'jockey_form',
+          label: 'Jockey Form',
+          category: 'Connections',
+          weight: 2.0,
+          score: 8.38,
+          weighted_points: 1.67,
+          has_data: true,
+          populated: true,
+          reason: 'Jockey: Declan Bates (8W/25P from 50 rides, 16% raw → 14.7% Bayes SR).',
+        },
+      ],
+    });
+
+    const blurb = buildRunnerSelectionBlurb(jackknife, { trackCondition: 'Good4' });
+    expect(blurb).toMatch(/^Has been building through the campaign/);
+    expect(blurb).toContain('Backed firmly in early betting from $7.50 into $6.00.');
+    expect(blurb).not.toContain('JACKKNIFE');
+    expect(blurb).not.toContain('Bayes SR');
+    expect(blurb).not.toMatch(/\(\d+\.\d\/10\)/);
   });
 });
 
 describe('buildRaceContextNote', () => {
-  it('builds a concise 2-sentence metadata summary without inventing text', () => {
+  it('strips trailing periods from rail position and builds a clean 2-sentence metadata summary', () => {
     const meeting = {
-      display_name: 'Eagle Farm',
+      display_name: 'Sandown',
       track_condition: 'Good4',
-      rail_position: '+4.5m Entire',
+      rail_position: 'True Entire Circuit.',
       weather: { wind_speed_kmh: 10, wind_compass: 'NE', effect: 'Calm' },
     } as unknown as MeetingDoc;
     const race = {
-      distance: 1400,
+      distance: 2400,
       track_condition: 'Good4',
-      rail_position: '+4.5m Entire',
+      rail_position: 'True Entire Circuit.',
       weather: { wind_speed_kmh: 10, wind_compass: 'NE', effect: 'Calm' },
       meeting_bias: { sample_size: 0, summary: 'No earlier settled races yet today.' },
     } as unknown as RaceDoc;
-    const top1 = makeRunner({ runner_number: 11, name: 'Duomo', composite_score: 64.2, rated_price: 4.56, live_win: 3.8 });
+    const top1 = makeRunner({ runner_number: 6, name: 'Dad And Dave', composite_score: 64.2, rated_price: 6.17, live_win: 5.0 });
 
     const note = buildRaceContextNote(race, meeting, top1);
-    expect(note).toContain('1400m on Good 4 (Rail +4.5m Entire)');
-    expect(note).toContain('10 km/h NE (Calm)');
-    expect(note).toContain('Top Pick #11 Duomo (64/100, On-Pace) rates $4.56 vs. $3.80 market.');
+    expect(note).toContain('2400m on Good 4 (Rail True Entire Circuit)');
+    expect(note).not.toContain('(Rail True Entire Circuit.)');
+    expect(note).toContain('Top Pick #6 Dad And Dave (64/100, On-Pace) rates $6.17 vs. $5.00 market.');
   });
 });

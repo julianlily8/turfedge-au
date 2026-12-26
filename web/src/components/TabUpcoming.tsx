@@ -542,7 +542,9 @@ export function TabUpcoming({
                       activeRace.final_sp_by_runner?.[runner.runner_number as unknown as string];
                     const spVal =
                       activeRace.settled && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
-                    const blurb = buildRunnerSelectionBlurb(runner);
+                    const blurb = buildRunnerSelectionBlurb(runner, {
+                      trackCondition: activeRace.track_condition || activeMeeting.track_condition,
+                    });
                     const compositeInt = getDisplayCompositeScore(runner);
                     const isSkippedTop = Boolean(
                       isTopOne && winSel && winSel.runner_number === runner.runner_number && winSel.skipped
@@ -621,13 +623,21 @@ export function TabUpcoming({
                                 {runner.live_win > 0 ? `$${runner.live_win.toFixed(2)}` : '—'}
                               </span>
                             </div>
-                            <div className="mt-1 flex flex-wrap items-center justify-end gap-1 text-[11px] leading-tight text-[var(--ink-muted)]">
+                            <div className="mt-1 flex flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-[11px] leading-tight text-[var(--ink-muted)]">
                               <span>
                                 Rated{' '}
                                 <strong className="font-semibold text-[var(--rated-text)]">
                                   ${runner.rated_price.toFixed(2)}
                                 </strong>
                               </span>
+                              {noVigEdge && (
+                                <span
+                                  title={`100% no-vig fair market price ($${noVigEdge.fairOdds.toFixed(2)})`}
+                                  className="text-[10.5px] text-[var(--ink-muted)]"
+                                >
+                                  · Fair ${noVigEdge.fairOdds.toFixed(2)}
+                                </span>
+                              )}
                               {noVigEdge?.isModelLean && (
                                 <span
                                   title={`Model lean vs. 100% no-vig market (fair $${noVigEdge.fairOdds.toFixed(2)}) — not a retail +EV bet`}
@@ -640,8 +650,8 @@ export function TabUpcoming({
                           </div>
                         </div>
 
-                        {/* 1–2 line deterministic selection blurb */}
-                        <p className="mt-1.5 text-xs leading-snug text-[var(--ink-muted)] sm:pl-[40px]">
+                        {/* 2–4 sentence Sportsbet-style racing blurb (clean wrapping on desktop & mobile) */}
+                        <p className="mt-1.5 text-xs leading-relaxed text-[var(--ink-muted)] sm:pl-[40px]">
                           {blurb}
                         </p>
                       </div>

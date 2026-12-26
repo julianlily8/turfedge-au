@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { groupStartsByPrep, MAX_RECENT_STARTS, SPELL_GAP_DAYS } from './recentStarts';
+import {
+  buildRecentStartsCaption,
+  formatStartMargin,
+  groupStartsByPrep,
+  mapLegacyTrialsToRecentStarts,
+  MAX_RECENT_STARTS,
+  SPELL_GAP_DAYS,
+} from './recentStarts';
 import type { RecentStart } from './types';
 
 describe('groupStartsByPrep', () => {
@@ -108,5 +115,42 @@ describe('groupStartsByPrep', () => {
     const allDates = res.preps.flatMap((p) => p.starts.map((s) => s.date));
     expect(allDates).toHaveLength(10);
     expect(allDates.every((d) => d < '2026-12-26')).toBe(true);
+  });
+
+  it('hides bogus 0.0L margins on finish_pos > 1 and clarifies legacy fallback caption when last_twenty_starts has race form', () => {
+    expect(formatStartMargin(0.0, 5)).toBeNull();
+    expect(formatStartMargin(0.0, 1)).toBe('0.0L');
+    expect(formatStartMargin(1.4, 3)).toBe('1.4L');
+
+    // Jackknife legacy doc: 1 Racing Australia JumpOut (5/6, margin 0.0) + non-empty race form
+    const mapped = mapLegacyTrialsToRecentStarts([
+      {
+        date: '2026-10-13',
+        venue: 'BRAT',
+        distance: 1100,
+        position: 5,
+        starters: 6,
+        margin: 0.0,
+        kind: 'JumpOut',
+        source: 'Racing Australia JumpOut',
+      },
+    ]);
+    expect(mapped[0].type).toBe('jumpout');
+    expect(mapped[0].margin_l).toBeUndefined();
+
+    const grouped = groupStartsByPrep(mapped, '2026-12-26', {
+      isDebutant: false,
+      lastTwentyStarts: '8x0800x643',
+    });
+    expect(grouped.preps[0].label).toBe('Recent Jumpouts');
+
+    const caption = buildRecentStartsCaption(grouped, {
+      hasStructuredHistory: false,
+      lastTwentyStarts: '8x0800x643',
+    });
+    expect(caption).toBe(
+      'Showing 1 jumpout on record · Full per-start race rows (date, track, class, SP, margin) will appear once start-history ingestion is live.'
+    );
+    expect(caption).not.toContain('Showing 1 tracked start');
   });
 });

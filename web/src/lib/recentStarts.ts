@@ -74,6 +74,81 @@ function hasFormDigits(lastTwentyStarts?: string | null): boolean {
 }
 
 /**
+ * Formats a start margin cleanly and NEVER prints bogus `0.0L` when `finishPos > 1`
+ * (e.g., Racing Australia jumpouts where beaten margins are omitted and defaulted to 0.0).
+ */
+export function formatStartMargin(marginL?: number | null, finishPos?: number | null): string | null {
+  if (marginL === undefined || marginL === null || !Number.isFinite(marginL) || marginL < 0) {
+    return null;
+  }
+  if (marginL === 0 && finishPos !== undefined && finishPos !== null && finishPos > 1) {
+    return null;
+  }
+  return `${marginL.toFixed(1)}L`;
+}
+
+function formatTrialJumpoutCount(starts: RecentStart[]): string {
+  const n = starts.length;
+  const hasJumpout = starts.some((s) => s.type === 'jumpout');
+  const hasTrial = starts.some((s) => s.type === 'trial');
+  if (hasJumpout && !hasTrial) {
+    return `${n} ${n === 1 ? 'jumpout' : 'jumpouts'}`;
+  }
+  if (hasTrial && !hasJumpout) {
+    return `${n} ${n === 1 ? 'trial' : 'trials'}`;
+  }
+  return `${n} ${n === 1 ? 'trial/jumpout' : 'trials/jumpouts'}`;
+}
+
+function formatTrialJumpoutHeading(starts: RecentStart[]): string {
+  const hasJumpout = starts.some((s) => s.type === 'jumpout');
+  const hasTrial = starts.some((s) => s.type === 'trial');
+  if (hasJumpout && !hasTrial) return 'Recent Jumpouts';
+  if (hasTrial && !hasJumpout) return 'Recent Trials';
+  return 'Recent Trials & Jumpouts';
+}
+
+/**
+ * Builds the accurate footer caption beneath Recent Starts so legacy docs lacking `recent_history`
+ * never mislabel a single jumpout as "Showing 1 tracked start (races, trials & jumpouts)" when
+ * `last_twenty_starts` shows prior race runs.
+ */
+export function buildRecentStartsCaption(
+  grouped: GroupedRecentStarts,
+  opts: {
+    hasStructuredHistory: boolean;
+    lastTwentyStarts?: string | null;
+  }
+): string | null {
+  if (grouped.status === 'debutant_no_trials') return null;
+
+  if (opts.hasStructuredHistory) {
+    if (grouped.totalShown > 0 && grouped.totalShown < MAX_RECENT_STARTS) {
+      return `Showing ${grouped.totalShown} tracked start${grouped.totalShown === 1 ? '' : 's'} (races, trials & jumpouts)`;
+    }
+    return null;
+  }
+
+  // Legacy fallback (runner doc predates structured `recent_history`)
+  if (grouped.status === 'debutant_with_trials') {
+    return null;
+  }
+
+  const allShown = grouped.preps.flatMap((p) => p.starts);
+  const nonRaces = allShown.filter((s) => s.type !== 'race');
+  const hasRaceForm = hasFormDigits(opts.lastTwentyStarts);
+
+  if (hasRaceForm) {
+    if (nonRaces.length > 0) {
+      return `Showing ${formatTrialJumpoutCount(nonRaces)} on record · Full per-start race rows (date, track, class, SP, margin) will appear once start-history ingestion is live.`;
+    }
+    return 'Full per-start race rows (date, track, class, SP, margin) will appear once start-history ingestion is live.';
+  }
+
+  return 'Detailed start history available on newly ingested cards.';
+}
+
+/**
  * Converts legacy `runner.trial_runs` entries into `RecentStart` objects for graceful fallback
  * on runner docs ingested before `recent_history` persistence.
  */
@@ -85,15 +160,19 @@ export function mapLegacyTrialsToRecentStarts(trialRuns?: LegacyTrialRun[]): Rec
     if (!ISO_DATE_RE.test(dt)) continue;
     const kindLower = `${t.kind || ''} ${t.source || ''}`.toLowerCase();
     const type: RecentStart['type'] = kindLower.includes('jump') ? 'jumpout' : 'trial';
+    const pos = typeof t.position === 'number' && t.position > 0 ? t.position : undefined;
+    const rawMargin =
+      typeof t.margin === 'number' && !Number.isNaN(t.margin) && t.margin >= 0 ? t.margin : undefined;
+    const cleanMargin = rawMargin === 0 && pos !== undefined && pos > 1 ? undefined : rawMargin;
     out.push({
       type,
       date: dt,
-      track: (t.venue || 'Trial').trim(),
+      track: (t.venue || (type === 'jumpout' ? 'Jumpout' : 'Trial')).trim(),
       distance_m: typeof t.distance === 'number' && t.distance > 0 ? t.distance : undefined,
       track_condition: t.track_condition || undefined,
-      finish_pos: typeof t.position === 'number' && t.position > 0 ? t.position : undefined,
+      finish_pos: pos,
       field_size: typeof t.starters === 'number' && t.starters > 0 ? t.starters : undefined,
-      margin_l: typeof t.margin === 'number' && !Number.isNaN(t.margin) ? t.margin : undefined,
+      margin_l: cleanMargin,
     });
   }
   return out;
@@ -166,19 +245,18 @@ export function groupStartsByPrep(
 
   // Debutant WITH trials/jumpouts (0 actual races)
   if (raceEntriesDesc.length === 0 && nonRaceEntriesDesc.length > 0 && (explicitlyDebutant || noPriorFormDigits)) {
-    const count = nonRaceEntriesDesc.length;
-    const noun = count === 1 ? 'trial/jumpout' : 'trials/jumpouts';
+    const countLabel = formatTrialJumpoutCount(nonRaceEntriesDesc);
     return {
       status: 'debutant_with_trials',
-      bannerText: `Debutant — ${count} prior ${noun}`,
-      totalShown: count,
+      bannerText: `Debutant — ${countLabel.replace(/^(\d+)\s+/, '$1 prior ')}`,
+      totalShown: nonRaceEntriesDesc.length,
       wasCapped,
       lastRaceDate: null,
       daysSinceLastRace: null,
       isFirstUp: false,
       preps: [
         {
-          label: `Debutant — ${count} prior ${noun}`,
+          label: `Debutant — ${countLabel.replace(/^(\d+)\s+/, '$1 prior ')}`,
           starts: nonRaceEntriesDesc,
         },
       ],
@@ -197,7 +275,7 @@ export function groupStartsByPrep(
       isFirstUp: false,
       preps: [
         {
-          label: 'Recent Trials & Jumpouts',
+          label: formatTrialJumpoutHeading(nonRaceEntriesDesc),
           starts: nonRaceEntriesDesc,
         },
       ],

@@ -45,13 +45,13 @@ export function formatVersionBadge(version: 'v1.0' | 'v1.1' | 'v1.2'): string {
 }
 
 export function formatTrackCondition(raw?: string): string {
-  const s = (raw || '').trim();
+  const s = (raw || '').trim().replace(/\.+$/, '').trim();
   if (!s) return 'Track TBC';
   return s.replace(/^([A-Za-z]+)(\d+)$/, '$1 $2');
 }
 
 export function formatRailPosition(raw?: string): string {
-  const s = (raw || '').trim();
+  const s = (raw || '').trim().replace(/\.+$/, '').trim();
   if (!s) return 'Rail True';
   if (/^rail\b/i.test(s)) return s;
   return `Rail ${s}`;
