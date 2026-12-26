@@ -9,6 +9,7 @@ import {
   getRunnerSingleTag,
   type RunnerSingleTag,
 } from '../lib/plainLabels';
+import { computeRaceNoVigEdges } from '../lib/modelMetrics';
 import { JockeySilk } from './JockeySilk';
 import { RunnerAuditDrawer } from './RunnerAuditDrawer';
 import { WindCompass } from './WindCompass';
@@ -26,9 +27,12 @@ interface Props {
 }
 
 function renderQuietTag(tag: RunnerSingleTag) {
-  if (tag.tone === 'value') {
+  if (tag.tone === 'lean') {
     return (
-      <span className="shrink-0 rounded border border-[#E05A2B] bg-[var(--value-tint)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--brand-coral-text)]">
+      <span
+        title={tag.title}
+        className="shrink-0 rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--rated-text)] tabular-nums"
+      >
         {tag.label}
       </span>
     );
@@ -170,6 +174,13 @@ export function TabUpcoming({
   );
 
   const winSel = activeRace?.win_selection || null;
+
+  const noVigEdges = useMemo(
+    () => computeRaceNoVigEdges(activeRace?.scored_runners || []),
+    [activeRace]
+  );
+
+  const topPickEdge = winSel ? noVigEdges.get(winSel.runner_number) ?? null : null;
 
   const displayedRunners = useMemo(() => {
     const list = [...(activeRace?.scored_runners || [])];
@@ -353,7 +364,10 @@ export function TabUpcoming({
                 const isAbandoned = statusLower === 'abandoned';
                 const isSettled = Boolean(r.settled);
                 const isSkipped = Boolean(r.win_selection?.skipped);
-                const isValuePlay = Boolean(r.win_selection?.is_value_overlay && !isSkipped);
+                const raceTopEdge = r.win_selection
+                  ? computeRaceNoVigEdges(r.scored_runners || []).get(r.win_selection.runner_number) ?? null
+                  : null;
+                const hasTopPickLean = Boolean(raceTopEdge?.isModelLean && !isSkipped);
 
                 let dotColor = '';
                 let dotTitle = '';
@@ -366,9 +380,9 @@ export function TabUpcoming({
                 } else if (isSkipped) {
                   dotColor = 'bg-[var(--ink-muted)]';
                   dotTitle = formatSkipLabel(r.win_selection?.skip_reason, r.win_selection?.skip_badge);
-                } else if (isValuePlay) {
+                } else if (hasTopPickLean && raceTopEdge) {
                   dotColor = 'bg-[#E05A2B]';
-                  dotTitle = 'Value Play';
+                  dotTitle = `Model Lean (+${raceTopEdge.edgePct.toFixed(1)}% vs. fair)`;
                 }
 
                 return (
@@ -462,9 +476,12 @@ export function TabUpcoming({
                     <span className="rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]">
                       {formatSkipLabel(winSel.skip_reason, winSel.skip_badge)}
                     </span>
-                  ) : winSel.is_value_overlay ? (
-                    <span className="rounded border border-[#E05A2B] bg-[var(--value-tint)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--brand-coral-text)]">
-                      Value Play
+                  ) : topPickEdge?.isModelLean ? (
+                    <span
+                      title={`Model lean vs. 100% no-vig market (fair $${topPickEdge.fairOdds.toFixed(2)}) — not a retail +EV bet`}
+                      className="rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--rated-text)] tabular-nums"
+                    >
+                      +{topPickEdge.edgePct.toFixed(1)}% vs. fair
                     </span>
                   ) : null}
                 </div>
@@ -477,13 +494,7 @@ export function TabUpcoming({
                   </span>
                   <span className="text-[var(--ink-muted)]">
                     Rated{' '}
-                    <strong
-                      className={
-                        winSel.is_value_overlay && !winSel.skipped
-                          ? 'text-[var(--brand-coral-text)]'
-                          : 'text-[var(--rated-text)]'
-                      }
-                    >
+                    <strong className="text-[var(--rated-text)]">
                       ${winSel.rated_price.toFixed(2)}
                     </strong>
                   </span>
@@ -558,13 +569,8 @@ export function TabUpcoming({
           <div className="divide-y divide-[var(--hairline)]">
             {displayedRunners.map((runner) => {
               const isTopPick = Boolean(winSel && winSel.runner_number === runner.runner_number);
-              const isValue = Boolean(
-                runner.is_value_overlay &&
-                  runner.live_win >= 1.5 &&
-                  runner.live_win <= 15 &&
-                  !(isTopPick && winSel?.skipped)
-              );
-              const tag = getRunnerSingleTag(runner, winSel);
+              const noVigEdge = noVigEdges.get(runner.runner_number) ?? null;
+              const tag = getRunnerSingleTag(runner, winSel, noVigEdge);
               const formStr = formatFormString(runner.last_twenty_starts);
               const finishPos = finishPosByRunner.get(runner.runner_number);
 
@@ -658,12 +664,12 @@ export function TabUpcoming({
                     </div>
 
                     <div
-                      className={`font-display flex h-9 w-[54px] items-center justify-center rounded border-[1.5px] text-[14px] font-bold tabular-nums sm:w-[66px] sm:text-base ${
-                        isValue
-                          ? 'border-[#E05A2B] bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
-                          : 'border-[var(--rated-border)] bg-[var(--rated-bg)] text-[var(--rated-text)]'
-                      }`}
-                      title={isValue ? 'Value Play — Market longer than Rated' : 'Formline Rated Price'}
+                      className="font-display flex h-9 w-[54px] items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-[14px] font-bold text-[var(--rated-text)] tabular-nums sm:w-[66px] sm:text-base"
+                      title={
+                        noVigEdge
+                          ? `Formline Rated Price · ${noVigEdge.edgePct > 0 ? '+' : ''}${noVigEdge.edgePct.toFixed(1)}% vs. 100% fair ($${noVigEdge.fairOdds.toFixed(2)})`
+                          : 'Formline Rated Price'
+                      }
                     >
                       ${runner.rated_price.toFixed(2)}
                     </div>

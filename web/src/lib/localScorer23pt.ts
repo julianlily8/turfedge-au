@@ -310,8 +310,10 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
       top10: Math.round(top10 * 10000) / 10000,
     };
     r.rated_price = Math.round(Math.min(151, Math.max(1.05, 1 / Math.max(pi, 1e-4))) * 100) / 100;
-    r.is_value_overlay = r.live_win > 1 && r.live_win > r.rated_price;
-    r.edge_pct = r.live_win > 1 ? Math.round(((r.live_win / r.rated_price) - 1) * 1000) / 10 : 0;
+    // Compare live odds against unclipped model probability (never capped $151 rated_price)
+    const unclippedFair = pi > 1e-9 ? 1 / pi : Number.POSITIVE_INFINITY;
+    r.is_value_overlay = r.live_win > 1 && pi > 1e-9 && r.live_win > unclippedFair;
+    r.edge_pct = r.live_win > 1 && pi > 1e-9 ? Math.round(((r.live_win * pi) - 1) * 1000) / 10 : 0;
   });
 
   scored.sort((a, b) => b.probabilities.win - a.probabilities.win);

@@ -72,25 +72,30 @@ export function HowRatingsWorkModal({ open, onClose }: HowRatingsWorkModalProps)
                 <strong className="text-[var(--ink)]">Over $15 · Watch</strong> and excluded from unit staking.
               </p>
             </div>
-            <div className="rounded-md border border-[#E05A2B]/45 bg-[var(--value-tint)] p-3">
-              <div className="text-xs font-semibold text-[var(--brand-coral-text)]">Value Plays</div>
+            <div className="rounded-md border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] p-3">
+              <div className="text-xs font-semibold text-[var(--rated-text)]">vs. No-Vig (Model Lean)</div>
               <p className="mt-1 text-xs text-[var(--ink-muted)]">
-                Highlighted whenever the live <strong className="text-[var(--ink)]">Market</strong> price is longer
-                than Formline’s <strong className="text-[var(--brand-coral-text)]">Rated</strong> price — indicating
-                positive value against the market.
+                Because corporate bookmakers build roughly{' '}
+                <span className="tabular-nums font-medium text-[var(--ink)]">20–24%</span> margin into live odds,{' '}
+                <strong className="text-[var(--ink)]">+X.X% vs. fair</strong> compares Formline’s unclipped win chance
+                against the <strong className="text-[var(--ink)]">100% no-vig fair market</strong> — showing a model
+                lean rather than a retail +EV bet claim.
               </p>
             </div>
           </div>
 
           <div>
             <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--rated-text)]">
-              Main Tracks &amp; Results Ledger
+              Main Tracks, CLV &amp; Calibration
             </h3>
             <p className="mt-1">
               Live Results default to <strong className="text-[var(--ink)]">Main Tracks</strong> (VIC, NSW, QLD, WA,
               SA) using flat <span className="tabular-nums font-medium text-[var(--ink)]">$10</span> win units locked
-              before jump. Exacta, Trifecta, First 4, and Quaddie outcomes are stored quietly under{' '}
-              <strong className="text-[var(--ink)]">Tracked Exotics</strong> when toggled on.
+              before jump. Alongside returns, Formline tracks{' '}
+              <strong className="text-[var(--ink)]">CLV vs. Closing SP</strong> (pre-jump price vs. official starting
+              price) and probability <strong className="text-[var(--ink)]">Calibration</strong> (Log-Loss &amp; Brier
+              score, where lower is sharper) compared against the Legacy baseline. Exacta, Trifecta, First 4, and
+              Quaddie records stay tucked under <strong className="text-[var(--ink)]">Tracked Exotics</strong>.
             </p>
           </div>
         </div>

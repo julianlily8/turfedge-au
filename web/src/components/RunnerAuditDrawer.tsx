@@ -10,6 +10,7 @@ import {
   getPlainFactorLabel,
   type FormGroupName,
 } from '../lib/plainLabels';
+import { computeRaceNoVigEdges } from '../lib/modelMetrics';
 import { JockeySilk } from './JockeySilk';
 
 interface RunnerAuditDrawerProps {
@@ -70,6 +71,9 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
 
   const flucDir = runner.market_fluc?.direction || 'Steady';
   const flucPct = runner.market_fluc?.fluc_pct ?? 0;
+  const noVigEdge = race?.scored_runners?.length
+    ? computeRaceNoVigEdges(race.scored_runners).get(runner.runner_number) ?? null
+    : null;
 
   return (
     <div
@@ -158,13 +162,7 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
                 <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                   Rated
                 </div>
-                <div
-                  className={`font-display rounded border px-2 py-0.5 text-base font-bold leading-tight ${
-                    runner.is_value_overlay
-                      ? 'border-[#E05A2B] bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
-                      : 'border-[var(--rated-border)] bg-[var(--rated-bg)] text-[var(--rated-text)]'
-                  }`}
-                >
+                <div className="font-display rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2 py-0.5 text-base font-bold leading-tight text-[var(--rated-text)]">
                   ${runner.rated_price.toFixed(2)}
                 </div>
               </div>
@@ -192,6 +190,22 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
               <strong className="text-[var(--ink)]">{(runner.probabilities.win * 100).toFixed(0)}%</strong>
             </span>
           </div>
+
+          {noVigEdge && (
+            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px] text-[var(--ink-muted)] tabular-nums">
+              <span>
+                vs. No-Vig (100% fair{' '}
+                <strong className="text-[var(--ink)]">${noVigEdge.fairOdds.toFixed(2)}</strong>):{' '}
+                <strong className={noVigEdge.isModelLean ? 'text-[var(--rated-text)]' : 'text-[var(--ink)]'}>
+                  {noVigEdge.edgePct > 0 ? '+' : ''}
+                  {noVigEdge.edgePct.toFixed(1)}%
+                </strong>
+              </span>
+              <span className="text-[10px] text-[var(--ink-muted)]/85">
+                {noVigEdge.isModelLean ? 'Model lean · ex-margin' : 'Fair market comparison'}
+              </span>
+            </div>
+          )}
 
           {runner.ai_note && (
             <p className="mt-2 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-xs leading-snug text-[var(--ink)]">

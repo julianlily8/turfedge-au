@@ -1,10 +1,11 @@
 import type { AuditFactor, ScoredRunner, WinSelection } from './types';
 import type { ModelVersionView } from './profitability';
+import type { RunnerNoVigEdge } from './modelMetrics';
 
 /** Plain-English display names for bet categories across Formline */
 export const PLAIN_CATEGORY_LABELS: Record<string, string> = {
   win_all: 'Top Picks',
-  win_overlay: 'Value Plays',
+  win_overlay: 'Legacy Overlays',
   srm_2leg: '2-Leg Multi',
   srm_3leg: '3-Leg Multi',
   srm_4leg: '4-Leg Multi',
@@ -16,7 +17,7 @@ export const PLAIN_CATEGORY_LABELS: Record<string, string> = {
 
 export const PLAIN_SHORT_TAGS: Record<string, string> = {
   win_all: 'Top Pick',
-  win_overlay: 'Value',
+  win_overlay: 'Legacy Ov.',
   srm_2leg: '2L Multi',
   srm_3leg: '3L Multi',
   srm_4leg: '4L Multi',
@@ -176,16 +177,18 @@ export function cleanFactorReason(reason?: string, hasData?: boolean): string {
 
 export interface RunnerSingleTag {
   label: string;
-  tone: 'value' | 'firming' | 'stewards' | 'watch';
+  tone: 'lean' | 'firming' | 'stewards' | 'watch';
+  title?: string;
 }
 
 /**
  * Returns at most ONE quiet plain-English tag per runner row on Racecards:
- *   Over $15 · Watch  |  Value  |  Firming  |  Stewards
+ *   Over $15 · Watch  |  +X.X% vs. fair (model lean)  |  Firming  |  Stewards
  */
 export function getRunnerSingleTag(
   runner: ScoredRunner,
-  winSel?: WinSelection | null
+  winSel?: WinSelection | null,
+  noVigEdge?: RunnerNoVigEdge | null
 ): RunnerSingleTag | null {
   const isTopSelection = Boolean(winSel && winSel.runner_number === runner.runner_number);
   if (isTopSelection && winSel?.skipped) {
@@ -197,8 +200,12 @@ export function getRunnerSingleTag(
   if (runner.live_win > 15 && runner.rank === 1) {
     return { label: 'Over $15 · Watch', tone: 'watch' };
   }
-  if (runner.is_value_overlay && runner.live_win >= 1.5 && runner.live_win <= 15) {
-    return { label: 'Value', tone: 'value' };
+  if (noVigEdge?.isModelLean) {
+    return {
+      label: `+${noVigEdge.edgePct.toFixed(1)}% vs. fair`,
+      tone: 'lean',
+      title: `Model lean vs. 100% no-vig market (fair $${noVigEdge.fairOdds.toFixed(2)}) — not a retail +EV bet`,
+    };
   }
   if (runner.market_fluc?.direction === 'Firmer' && (runner.market_fluc.fluc_pct ?? 0) >= 12) {
     return { label: 'Firming', tone: 'firming' };

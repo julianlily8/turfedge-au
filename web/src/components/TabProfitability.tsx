@@ -54,6 +54,7 @@ import {
   formatTrackCondition,
   formatVersionBadge,
 } from '../lib/plainLabels';
+import { computeClvAndCalibration } from '../lib/modelMetrics';
 
 interface Props {
   settlements: SettlementDoc[];
@@ -61,18 +62,22 @@ interface Props {
   auditRaces?: RaceDoc[];
   selectedDate?: string;
   loading?: boolean;
+  loadingAuditRaces?: boolean;
+  onRequestAuditRaces?: () => void;
   isDark?: boolean;
   onOpenRatingsHelp?: () => void;
 }
 
 const CORE_BET_KEY_SET = new Set<string>(CORE_PROFITABLE_CATEGORIES);
 const RETIRED_SRM_KEY_SET = new Set<string>(RETIRED_SRM_CATEGORIES);
+const V12_LIVE_CATEGORIES = ['win_all'];
+const V12_LIVE_WITH_PASSIVE_CATEGORIES = ['win_all', ...PASSIVE_SHADOW_CATEGORIES];
 const V12_WITH_PASSIVE_CATEGORIES = [...CORE_PROFITABLE_CATEGORIES, ...PASSIVE_SHADOW_CATEGORIES];
 
 const LEDGER_BET_FILTERS: { key: string; label: string }[] = [
   { key: 'all', label: 'All' },
   { key: 'win_all', label: 'Top Picks' },
-  { key: 'win_overlay', label: 'Value Plays' },
+  { key: 'win_overlay', label: 'Legacy Overlays' },
   { key: 'exacta', label: 'Exacta' },
   { key: 'trifecta', label: 'Trifecta' },
   { key: 'first4', label: 'First 4' },
@@ -165,6 +170,8 @@ export function TabProfitability({
   auditMeetings = [],
   auditRaces = [],
   loading = false,
+  loadingAuditRaces = false,
+  onRequestAuditRaces,
   isDark = false,
   onOpenRatingsHelp,
 }: Props) {
@@ -313,14 +320,19 @@ export function TabProfitability({
     [filteredBase, rollingWindow]
   );
 
+  const isLiveV12 = modelView === 'v1.2';
+
   const allowedCategoryKeys = useMemo(() => {
-    if (modelView === 'v1.2' || coreOnly) {
+    if (isLiveV12) {
+      return showTrackedExotics ? V12_LIVE_WITH_PASSIVE_CATEGORIES : V12_LIVE_CATEGORIES;
+    }
+    if (coreOnly) {
       return showTrackedExotics ? V12_WITH_PASSIVE_CATEGORIES : CORE_PROFITABLE_CATEGORIES;
     }
     return showTrackedExotics
       ? undefined
       : [...CORE_PROFITABLE_CATEGORIES, ...RETIRED_SRM_CATEGORIES];
-  }, [coreOnly, showTrackedExotics, modelView]);
+  }, [coreOnly, showTrackedExotics, isLiveV12]);
 
   const allowedCategorySet = useMemo(
     () => (allowedCategoryKeys ? new Set<string>(allowedCategoryKeys) : null),
@@ -330,6 +342,15 @@ export function TabProfitability({
   const stats = useMemo(
     () => computeProfitability(filtered, overrides, selectedCombinedKeys, allowedCategoryKeys, auditRaces),
     [filtered, overrides, selectedCombinedKeys, allowedCategoryKeys, auditRaces]
+  );
+
+  const clvCal = useMemo(
+    () =>
+      computeClvAndCalibration(filtered, {
+        compareShadow: modelView === 'v1.2' || modelView === 'v1.1',
+        auditRaces,
+      }),
+    [filtered, modelView, auditRaces]
   );
 
   const stateBreakdown = useMemo(
@@ -453,7 +474,6 @@ export function TabProfitability({
     [stats.categories, allowedCategorySet, modelView]
   );
 
-  const winAll = stats.categories.find((c) => c.key === 'win_all');
   const winOverlay = stats.categories.find((c) => c.key === 'win_overlay');
   const totalPending = overallAudit.missingRaces.length + overallAudit.missingQuaddies.length;
 
@@ -796,40 +816,29 @@ export function TabProfitability({
         )}
       </div>
 
-      {/* 4 Calm Broker-Style KPI Tiles: Bets · Strike Rate · Net P/L · POT */}
+      {/* 4 Calm Broker-Style KPI Tiles: Top Picks POT · Net P/L · CLV vs. Closing SP · Calibration */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3.5 py-3.5 sm:px-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">Bets</div>
-          <div className="font-display mt-1 text-3xl font-extrabold leading-none text-[var(--ink)] tabular-nums">
-            {stats.overall.bets}
-          </div>
-          <div className="mt-1.5 text-xs text-[var(--ink-muted)] tabular-nums">
-            {winOverlay ? (
-              <>
-                <span>
-                  {winOverlay.bets} Value Play{winOverlay.bets === 1 ? '' : 's'}
-                </span>
-                {winAll && winAll.bets > 0 && winOverlay.bets === 0 && (
-                  <span className="mt-0.5 block text-[11px] leading-snug text-[var(--ink-muted)]/85">
-                    Strict vs. market margin
-                  </span>
-                )}
-              </>
-            ) : (
-              'Top Picks'
-            )}
-          </div>
-        </div>
-
-        <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3.5 py-3.5 sm:px-4">
           <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-            Strike Rate
+            Top Picks POT
           </div>
-          <div className="font-display mt-1 text-3xl font-extrabold leading-none text-[var(--ink)] tabular-nums">
-            {stats.overall.strikeRatePct.toFixed(1)}%
+          <div
+            className={`font-display mt-1 text-3xl font-extrabold leading-none tabular-nums ${
+              stats.overall.bets <= 0
+                ? 'text-[var(--ink-muted)]'
+                : stats.overall.potPct > 0
+                ? 'text-[var(--pos)]'
+                : stats.overall.potPct < 0
+                ? 'text-[var(--neg)]'
+                : 'text-[var(--ink)]'
+            }`}
+          >
+            {stats.overall.bets > 0
+              ? `${stats.overall.potPct > 0 ? '+' : ''}${stats.overall.potPct.toFixed(1)}%`
+              : '—'}
           </div>
           <div className="mt-1.5 text-xs text-[var(--ink-muted)] tabular-nums">
-            {stats.overall.wins} / {stats.overall.bets} won
+            {stats.overall.wins} / {stats.overall.bets} won ({stats.overall.strikeRatePct.toFixed(1)}%)
           </div>
         </div>
 
@@ -852,28 +861,73 @@ export function TabProfitability({
         </div>
 
         <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3.5 py-3.5 sm:px-4">
-          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">POT</div>
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            CLV vs. Closing SP
+          </div>
           <div
             className={`font-display mt-1 text-3xl font-extrabold leading-none tabular-nums ${
-              stats.overall.potPct > 0
+              clvCal.meanClvPct === null
+                ? 'text-[var(--ink-muted)]'
+                : clvCal.meanClvPct > 0
                 ? 'text-[var(--pos)]'
-                : stats.overall.potPct < 0
+                : clvCal.meanClvPct < 0
                 ? 'text-[var(--neg)]'
                 : 'text-[var(--ink)]'
             }`}
           >
-            {stats.overall.potPct > 0 ? '+' : ''}
-            {stats.overall.potPct.toFixed(1)}%
+            {clvCal.meanClvPct !== null
+              ? `${clvCal.meanClvPct > 0 ? '+' : ''}${clvCal.meanClvPct.toFixed(1)}%`
+              : '—'}
           </div>
           <div className="mt-1.5 text-xs text-[var(--ink-muted)] tabular-nums">
-            Value Plays:{' '}
-            {winOverlay && winOverlay.bets > 0 ? (
-              <strong className={winOverlay.potPct >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'}>
-                {winOverlay.potPct > 0 ? '+' : ''}
-                {winOverlay.potPct.toFixed(1)}%
-              </strong>
+            {clvCal.clvSampleCount > 0 ? (
+              <>
+                <span>
+                  Beat SP {clvCal.beatClosePct?.toFixed(0)}% ({clvCal.beatCloseCount}/{clvCal.clvSampleCount})
+                </span>
+                {clvCal.noVigClvSampleCount > 0 && clvCal.meanNoVigClvPct !== null && (
+                  <span className="mt-0.5 block text-[11px] text-[var(--ink-muted)]/85">
+                    No-Vig SP: {clvCal.meanNoVigClvPct > 0 ? '+' : ''}
+                    {clvCal.meanNoVigClvPct.toFixed(1)}% ({clvCal.noVigClvSampleCount})
+                  </span>
+                )}
+              </>
             ) : (
-              <span className="font-medium text-[var(--ink-muted)]">—</span>
+              'Awaiting closing SP data'
+            )}
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3.5 py-3.5 sm:px-4">
+          <div className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            Log-Loss · Brier
+          </div>
+          <div className="font-display mt-1 text-3xl font-extrabold leading-none text-[var(--ink)] tabular-nums">
+            {clvCal.logLoss !== null ? clvCal.logLoss.toFixed(3) : '—'}
+          </div>
+          <div className="mt-1.5 text-xs text-[var(--ink-muted)] tabular-nums">
+            {clvCal.brier !== null ? (
+              <>
+                <span>
+                  Brier {clvCal.brier.toFixed(3)} · {clvCal.calibrationSampleCount} races
+                </span>
+                {clvCal.pairedShadowCount > 0 && clvCal.logLossDelta !== null && (
+                  <span className="mt-0.5 block text-[11px]">
+                    vs. Legacy:{' '}
+                    <strong
+                      className={
+                        clvCal.logLossDelta <= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                      }
+                    >
+                      {clvCal.logLossDelta > 0 ? '+' : ''}
+                      {clvCal.logLossDelta.toFixed(3)}
+                    </strong>{' '}
+                    LL
+                  </span>
+                )}
+              </>
+            ) : (
+              'Awaiting settled ratings'
             )}
           </div>
         </div>
@@ -939,15 +993,17 @@ export function TabProfitability({
                   dot={false}
                   activeDot={{ r: 3.5, fill: chartPalette.topPicks }}
                 />
-                <Line
-                  type="monotone"
-                  dataKey="winOverlayCum"
-                  name="Value Plays"
-                  stroke={chartPalette.valuePlays}
-                  strokeWidth={2}
-                  dot={false}
-                  activeDot={{ r: 3.5, fill: chartPalette.valuePlays }}
-                />
+                {!isLiveV12 && winOverlay && winOverlay.bets > 0 && (
+                  <Line
+                    type="monotone"
+                    dataKey="winOverlayCum"
+                    name="Legacy Overlays"
+                    stroke={chartPalette.valuePlays}
+                    strokeWidth={2}
+                    dot={false}
+                    activeDot={{ r: 3.5, fill: chartPalette.valuePlays }}
+                  />
+                )}
                 {showTrackedExotics && (
                   <>
                     <Line
@@ -1393,16 +1449,23 @@ export function TabProfitability({
         </div>
       </div>
 
-      {/* Quiet Collapsible State Breakdown */}
+      {/* Quiet Collapsible State Breakdown (lazy-loads auditRaces only when expanded) */}
       {stateBreakdown.length > 0 && (
         <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
           <button
             type="button"
-            onClick={() => setShowTrackBreakdown((v) => !v)}
+            onClick={() => {
+              const next = !showTrackBreakdown;
+              setShowTrackBreakdown(next);
+              if (next) onRequestAuditRaces?.();
+            }}
             className="flex w-full items-center justify-between px-4 py-3 text-left text-xs font-semibold text-[var(--ink)] hover:bg-[var(--surface-subtle)]"
           >
             <span>Performance by State ({stateBreakdown.length})</span>
-            <span className="inline-flex items-center gap-1 text-[var(--ink-muted)]">
+            <span className="inline-flex items-center gap-1.5 text-[var(--ink-muted)]">
+              {showTrackBreakdown && loadingAuditRaces && auditRaces.length === 0 && (
+                <span className="text-[11px] font-normal text-[var(--ink-muted)]">Syncing…</span>
+              )}
               {showTrackBreakdown ? 'Hide' : 'Show'}
               {showTrackBreakdown ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
             </span>
@@ -1416,7 +1479,7 @@ export function TabProfitability({
                     <th className="px-4 py-2">State</th>
                     <th className="px-4 py-2 text-right">Races</th>
                     <th className="px-4 py-2 text-right">Top Picks POT</th>
-                    <th className="px-4 py-2 text-right">Value Plays POT</th>
+                    {!isLiveV12 && <th className="px-4 py-2 text-right">Legacy Overlays POT</th>}
                     {showTrackedExotics && (
                       <>
                         <th className="px-4 py-2 text-right">Exacta POT</th>
@@ -1431,7 +1494,9 @@ export function TabProfitability({
                       <td className="px-4 py-2 font-bold text-[var(--ink)]">{row.state}</td>
                       <td className="px-4 py-2 text-right text-[var(--ink-muted)]">{row.raceCount}</td>
                       <td className="px-4 py-2 text-right">{renderStateMetricCell(row.winAll)}</td>
-                      <td className="px-4 py-2 text-right">{renderStateMetricCell(row.winOverlay)}</td>
+                      {!isLiveV12 && (
+                        <td className="px-4 py-2 text-right">{renderStateMetricCell(row.winOverlay)}</td>
+                      )}
                       {showTrackedExotics && (
                         <>
                           <td className="px-4 py-2 text-right">{renderStateMetricCell(row.exacta)}</td>

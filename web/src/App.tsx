@@ -59,11 +59,13 @@ export default function App() {
   const [auditMeetings, setAuditMeetings] = useState<MeetingDoc[]>([]);
   const [auditRaces, setAuditRaces] = useState<RaceDoc[]>([]);
   const [loadingRaces, setLoadingRaces] = useState<boolean>(true);
-  const [loadingSettlements, setLoadingSettlements] = useState<boolean>(true);
+  const [loadingSettlements, setLoadingSettlements] = useState<boolean>(false);
+  const [loadingAuditRaces, setLoadingAuditRaces] = useState<boolean>(false);
   const [fallbackDateNotice, setFallbackDateNotice] = useState<string | null>(null);
   const [settlementError, setSettlementError] = useState<string | null>(null);
   const hasAutoSelectedRef = useRef<boolean>(false);
   const skipNextFetchDateRef = useRef<string | null>(null);
+  const datesLoadedRef = useRef<boolean>(false);
   const settlementsRequestedRef = useRef<boolean>(false);
   const auditRacesRequestedRef = useRef<boolean>(false);
 
@@ -103,11 +105,21 @@ export default function App() {
 
   const loadAuditRaces = async () => {
     if (!isFirebaseConfigured) return;
+    setLoadingAuditRaces(true);
     try {
       const allR = await fetchAllRacesForAudit();
       setAuditRaces(allR);
     } catch (err) {
       console.error('Firestore audit races read error:', err);
+    } finally {
+      setLoadingAuditRaces(false);
+    }
+  };
+
+  const handleRequestAuditRaces = () => {
+    if (!auditRacesRequestedRef.current) {
+      auditRacesRequestedRef.current = true;
+      void loadAuditRaces();
     }
   };
 
@@ -138,7 +150,11 @@ export default function App() {
     }
   };
 
-  const loadRaceDay = async (targetDate: string, allowAutoFallback: boolean) => {
+  const loadRaceDay = async (
+    targetDate: string,
+    allowAutoFallback: boolean,
+    forceRefreshDates: boolean = false
+  ) => {
     setLoadingRaces(true);
     setFallbackDateNotice(null);
 
@@ -147,26 +163,32 @@ export default function App() {
       setMeetings(demo.meetings);
       setRaces(demo.races);
       setLoadingRaces(false);
-      if (!settlementsRequestedRef.current) {
-        settlementsRequestedRef.current = true;
-        void loadSettlements();
-      }
       return;
     }
 
     try {
+      const shouldFetchDates = !datesLoadedRef.current || forceRefreshDates;
       const [availDates, mList, rList] = await Promise.all([
-        fetchAvailableDates(),
+        shouldFetchDates ? fetchAvailableDates() : Promise.resolve<string[] | null>(null),
         fetchMeetingsByDate(targetDate),
         fetchRacesByDate(targetDate),
       ]);
 
-      const mergedDates = Array.from(new Set([todayIso, targetDate, ...availDates])).sort((a, b) =>
-        b.localeCompare(a)
-      );
-      setDates(mergedDates);
+      if (availDates !== null) {
+        datesLoadedRef.current = true;
+        const mergedDates = Array.from(new Set([todayIso, targetDate, ...availDates])).sort((a, b) =>
+          b.localeCompare(a)
+        );
+        setDates(mergedDates);
+      }
 
-      if (allowAutoFallback && mList.length === 0 && rList.length === 0 && availDates.length > 0) {
+      if (
+        allowAutoFallback &&
+        mList.length === 0 &&
+        rList.length === 0 &&
+        availDates &&
+        availDates.length > 0
+      ) {
         const latestAvailable = availDates[0];
         if (latestAvailable && latestAvailable !== targetDate) {
           const [prevM, prevR] = await Promise.all([
@@ -192,10 +214,6 @@ export default function App() {
       setRaces([]);
     } finally {
       setLoadingRaces(false);
-      if (!settlementsRequestedRef.current) {
-        settlementsRequestedRef.current = true;
-        void loadSettlements();
-      }
     }
   };
 
@@ -205,10 +223,6 @@ export default function App() {
       if (!settlementsRequestedRef.current) {
         settlementsRequestedRef.current = true;
         void loadSettlements();
-      }
-      if (!auditRacesRequestedRef.current) {
-        auditRacesRequestedRef.current = true;
-        void loadAuditRaces();
       }
     }
   }, [activeTab]);
@@ -224,17 +238,20 @@ export default function App() {
   }, [selectedDate]);
 
   const handleRefreshAll = () => {
+    if (activeTab === 'upcoming') {
+      void loadRaceDay(selectedDate, false, true);
+      return;
+    }
     settlementsRequestedRef.current = true;
-    loadRaceDay(selectedDate, false);
-    loadSettlements();
-    if (activeTab === 'profitability' || auditRacesRequestedRef.current) {
-      auditRacesRequestedRef.current = true;
+    void loadSettlements();
+    if (auditRacesRequestedRef.current) {
       void loadAuditRaces();
     }
   };
 
   const combinedRaces = [...races, ...manualRaces];
-  const loading = loadingRaces || loadingSettlements;
+  const loading =
+    activeTab === 'upcoming' ? loadingRaces : loadingSettlements || loadingAuditRaces;
 
   return (
     <div className="min-h-screen bg-[var(--canvas)] text-[var(--ink)]">
@@ -389,6 +406,8 @@ export default function App() {
               auditRaces={auditRaces}
               selectedDate={selectedDate}
               loading={loadingSettlements}
+              loadingAuditRaces={loadingAuditRaces}
+              onRequestAuditRaces={handleRequestAuditRaces}
               isDark={isDark}
               onOpenRatingsHelp={() => setShowRatingsModal(true)}
             />

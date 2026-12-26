@@ -1,6 +1,9 @@
 import { initializeApp, getApps } from 'firebase/app';
 import {
   getFirestore,
+  initializeFirestore,
+  persistentLocalCache,
+  persistentSingleTabManager,
   collection,
   getDocs,
   query,
@@ -30,7 +33,16 @@ export function getDb(): Firestore | null {
   if (!isFirebaseConfigured) return null;
   if (!dbInstance) {
     const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
-    dbInstance = getFirestore(app);
+    try {
+      dbInstance = initializeFirestore(app, {
+        localCache: persistentLocalCache({
+          tabManager: persistentSingleTabManager({}),
+        }),
+      });
+    } catch {
+      // Fallback when IndexedDB is unavailable (e.g. private browsing) or Firestore is already initialized
+      dbInstance = getFirestore(app);
+    }
   }
   return dbInstance;
 }
