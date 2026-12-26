@@ -69,16 +69,22 @@ def load_collections(
         from pipeline.src.firestore_client import FirestoreStore
 
         store = FirestoreStore(dry_run=False)
-        if not store._db:
+        if not store.db:
             raise RuntimeError("FIREBASE_SERVICE_ACCOUNT is required for --apply mode.")
         if snapshot_json and os.path.exists(snapshot_json):
             with open(snapshot_json, "r", encoding="utf-8") as f:
                 snap = json.load(f)
             return snap["meetings"], snap["races"], snap["settlements"], store
-        meetings = store.list_collection("meetings")
-        races = store.list_collection("races")
-        settlements = store.list_collection("settlements")
-        return meetings, races, settlements, store
+
+        def _stream_all(col: str) -> List[Dict[str, Any]]:
+            out: List[Dict[str, Any]] = []
+            for snap in store.db.collection(col).stream():
+                d = snap.to_dict() or {}
+                d["_doc_id"] = snap.id
+                out.append(d)
+            return out
+
+        return _stream_all("meetings"), _stream_all("races"), _stream_all("settlements"), store
 
     if snapshot_json and os.path.exists(snapshot_json):
         with open(snapshot_json, "r", encoding="utf-8") as f:
@@ -113,9 +119,9 @@ def commit_patches(store: Any, patches: List[Tuple[str, str, Dict[str, Any]]]) -
     """Commit (collection, doc_id, patch_dict) tuples using byte-aware Firestore batches."""
     if not patches:
         return 0
-    if store is None or store._db is None:
+    if store is None or store.db is None:
         raise RuntimeError("Cannot commit patches without an authenticated FirestoreStore.")
-    db = store._db
+    db = store.db
     batch = db.batch()
     ops_in_batch = 0
     bytes_in_batch = 0
