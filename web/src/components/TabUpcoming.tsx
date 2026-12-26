@@ -10,6 +10,13 @@ import {
   type RunnerSingleTag,
 } from '../lib/plainLabels';
 import { computeRaceNoVigEdges } from '../lib/modelMetrics';
+import {
+  buildRaceContextNote,
+  buildRunnerSelectionBlurb,
+  formatTopFourSelections,
+  getDisplayCompositeScore,
+  getTopFourRunners,
+} from '../lib/topFour';
 import { JockeySilk } from './JockeySilk';
 import { RunnerAuditDrawer } from './RunnerAuditDrawer';
 import { WindCompass } from './WindCompass';
@@ -22,6 +29,8 @@ interface Props {
   meetings: MeetingDoc[];
   races: RaceDoc[];
   loading?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
   onManualRaceAdded: (race: RaceDoc) => void;
   onOpenRatingsHelp?: () => void;
 }
@@ -91,6 +100,8 @@ export function TabUpcoming({
   meetings,
   races,
   loading = false,
+  error = null,
+  onRetry,
   onManualRaceAdded,
   onOpenRatingsHelp,
 }: Props) {
@@ -180,7 +191,23 @@ export function TabUpcoming({
     [activeRace]
   );
 
-  const topPickEdge = winSel ? noVigEdges.get(winSel.runner_number) ?? null : null;
+  const topFourRunners = useMemo(
+    () => getTopFourRunners(activeRace?.scored_runners || []),
+    [activeRace]
+  );
+
+  const topFourSelectionsStr = useMemo(
+    () => formatTopFourSelections(topFourRunners),
+    [topFourRunners]
+  );
+
+  const raceContextNote = useMemo(
+    () =>
+      activeRace && activeMeeting
+        ? buildRaceContextNote(activeRace, activeMeeting, topFourRunners[0] || null)
+        : '',
+    [activeRace, activeMeeting, topFourRunners]
+  );
 
   const displayedRunners = useMemo(() => {
     const list = [...(activeRace?.scored_runners || [])];
@@ -327,6 +354,19 @@ export function TabUpcoming({
           <p className="text-sm font-semibold text-[var(--ink)]">Loading racecards…</p>
           <p className="mt-1 text-xs text-[var(--ink-muted)]">Fetching runners, silks, and rated prices.</p>
         </div>
+      ) : error && (!activeRace || !activeMeeting) ? (
+        <div className="rounded-lg border border-[var(--neg-border)] bg-[var(--surface)] px-6 py-10 text-center">
+          <p className="text-sm font-semibold text-[var(--neg)]">{error}</p>
+          {onRetry && (
+            <button
+              type="button"
+              onClick={onRetry}
+              className="mt-3 rounded-md bg-[var(--brand-petrol-btn)] px-4 py-1.5 text-xs font-semibold text-white transition hover:bg-[var(--brand-petrol-hover)]"
+            >
+              Retry
+            </button>
+          )}
+        </div>
       ) : !activeRace || !activeMeeting ? (
         <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-6 py-12 text-center">
           <p className="text-sm font-semibold text-[var(--ink)]">No racecards available for this date.</p>
@@ -462,49 +502,158 @@ export function TabUpcoming({
               </div>
             </div>
 
-            {/* Quiet Top Pick Strip */}
-            {winSel && (
-              <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-3 py-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider text-[var(--rated-text)]">
-                    Top Pick
-                  </span>
-                  <span className="font-bold text-[var(--ink)]">
-                    #{winSel.runner_number} {winSel.name}
-                  </span>
-                  {winSel.skipped ? (
-                    <span className="rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]">
-                      {formatSkipLabel(winSel.skip_reason, winSel.skip_badge)}
+            {/* Sportsbet-Inspired Formline Top 4 Rated Card */}
+            {topFourRunners.length > 0 && (
+              <div className="mt-3 overflow-hidden rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]">
+                {/* Header Row: Formline Top 4 | Selections: X-Y-Z-W */}
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface)] px-3 py-2">
+                  <div className="flex items-center gap-2">
+                    <span className="h-3.5 w-1 rounded-full bg-[#E05A2B]" aria-hidden="true" />
+                    <span className="text-xs font-bold uppercase tracking-wider text-[var(--rated-text)]">
+                      Formline Top 4
                     </span>
-                  ) : topPickEdge?.isModelLean ? (
-                    <span
-                      title={`Model lean vs. 100% no-vig market (fair $${topPickEdge.fairOdds.toFixed(2)}) — not a retail +EV bet`}
-                      className="rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--rated-text)] tabular-nums"
-                    >
-                      +{topPickEdge.edgePct.toFixed(1)}% vs. fair
-                    </span>
-                  ) : null}
+                  </div>
+                  <span className="font-display text-sm font-bold tracking-wide text-[var(--ink)] tabular-nums">
+                    Selections: {topFourSelectionsStr}
+                  </span>
                 </div>
-                <div className="flex items-center gap-3 text-xs tabular-nums">
-                  <span className="text-[var(--ink-muted)]">
-                    Market{' '}
-                    <strong className="text-[var(--ink)]">
-                      {winSel.live_price > 0 ? `$${winSel.live_price.toFixed(2)}` : '—'}
-                    </strong>
-                  </span>
-                  <span className="text-[var(--ink-muted)]">
-                    Rated{' '}
-                    <strong className="text-[var(--rated-text)]">
-                      ${winSel.rated_price.toFixed(2)}
-                    </strong>
-                  </span>
+
+                {/* Compact Deterministic Race Context Note */}
+                {raceContextNote && (
+                  <p className="border-b border-[var(--hairline)] px-3 py-2 text-xs leading-snug text-[var(--ink-muted)]">
+                    {raceContextNote}
+                  </p>
+                )}
+
+                {/* Runner | Win Column Header */}
+                <div className="flex items-center justify-between border-b border-[var(--hairline)] px-3 py-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                  <span>Runner</span>
+                  <span>Win</span>
+                </div>
+
+                {/* Top 4 Rows */}
+                <div className="divide-y divide-[var(--hairline)] bg-[var(--surface)]">
+                  {topFourRunners.map((runner, idx) => {
+                    const isTopOne = idx === 0;
+                    const noVigEdge = noVigEdges.get(runner.runner_number) ?? null;
+                    const finishPos = finishPosByRunner.get(runner.runner_number);
+                    const spRaw =
+                      activeRace.final_sp_by_runner?.[String(runner.runner_number)] ??
+                      activeRace.final_sp_by_runner?.[runner.runner_number as unknown as string];
+                    const spVal =
+                      activeRace.settled && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
+                    const blurb = buildRunnerSelectionBlurb(runner);
+                    const compositeInt = getDisplayCompositeScore(runner);
+                    const isSkippedTop = Boolean(
+                      isTopOne && winSel && winSel.runner_number === runner.runner_number && winSel.skipped
+                    );
+
+                    return (
+                      <div
+                        key={runner.runner_number}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => setDrawerRunner(runner)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            setDrawerRunner(runner);
+                          }
+                        }}
+                        className={`group cursor-pointer px-3 py-2.5 transition hover:bg-[var(--surface-subtle)] focus:bg-[var(--surface-subtle)] focus:outline-none ${
+                          isTopOne ? 'border-l-[3px] border-l-[#E05A2B] pl-[9px]' : ''
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2.5">
+                          {/* Left: Uniform 30x30 Silk + Tab No, Name, Barrier + Top Pick & Rating pills */}
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <JockeySilk
+                              runnerName={runner.name}
+                              runnerNumber={runner.runner_number}
+                              silkUrl={runner.silk_url}
+                              size={30}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <span className="text-sm font-bold text-[var(--ink)] group-hover:text-[var(--rated-text)]">
+                                  {runner.runner_number}. {runner.name}{' '}
+                                  <span className="font-normal text-[var(--ink-muted)] tabular-nums">
+                                    ({runner.barrier})
+                                  </span>
+                                </span>
+                                {isTopOne && (
+                                  <span className="shrink-0 rounded bg-[var(--brand-petrol-btn)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
+                                    Top Pick
+                                  </span>
+                                )}
+                                {isSkippedTop && winSel && (
+                                  <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--ink-muted)]">
+                                    {formatSkipLabel(winSel.skip_reason, winSel.skip_badge)}
+                                  </span>
+                                )}
+                                <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--ink-muted)] tabular-nums">
+                                  Rating {compositeInt}/100
+                                </span>
+                                {finishPos && finishPos <= 4 && (
+                                  <span
+                                    className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold leading-none tabular-nums ${
+                                      finishPos === 1
+                                        ? 'bg-[var(--pos-bg)] text-[var(--pos)]'
+                                        : 'bg-[var(--market-pill)] text-[var(--ink-muted)]'
+                                    }`}
+                                  >
+                                    {finishPos === 1 ? '1st' : finishPos === 2 ? '2nd' : finishPos === 3 ? '3rd' : '4th'}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Right: Bold Market Win Pill (+ SP when settled) + Secondary Rated & vs. No-Vig line */}
+                          <div className="shrink-0 text-right tabular-nums">
+                            <div className="flex items-center justify-end gap-1.5">
+                              {spVal !== null && (
+                                <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]">
+                                  SP ${spVal.toFixed(2)}
+                                </span>
+                              )}
+                              <span className="font-display inline-flex min-w-[54px] items-center justify-center rounded bg-[var(--market-pill)] px-2 py-1 text-[14px] font-bold leading-none text-[var(--ink)] sm:min-w-[60px] sm:text-base">
+                                {runner.live_win > 0 ? `$${runner.live_win.toFixed(2)}` : '—'}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex flex-wrap items-center justify-end gap-1 text-[11px] leading-tight text-[var(--ink-muted)]">
+                              <span>
+                                Rated{' '}
+                                <strong className="font-semibold text-[var(--rated-text)]">
+                                  ${runner.rated_price.toFixed(2)}
+                                </strong>
+                              </span>
+                              {noVigEdge?.isModelLean && (
+                                <span
+                                  title={`Model lean vs. 100% no-vig market (fair $${noVigEdge.fairOdds.toFixed(2)}) — not a retail +EV bet`}
+                                  className="rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--rated-text)]"
+                                >
+                                  +{noVigEdge.edgePct.toFixed(1)}% vs. fair
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* 1–2 line deterministic selection blurb */}
+                        <p className="mt-1.5 text-xs leading-snug text-[var(--ink-muted)] sm:pl-[40px]">
+                          {blurb}
+                        </p>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}
 
             {/* Official Top 4 Strip */}
             {activeRace.results && activeRace.results.length > 0 && (
-              <div className="mt-2 flex flex-wrap items-center gap-1.5 text-xs text-[var(--ink-muted)] tabular-nums sm:gap-2">
+              <div className="mt-2.5 flex flex-wrap items-center gap-1.5 text-xs text-[var(--ink-muted)] tabular-nums sm:gap-2">
                 <span className="font-semibold text-[var(--pos)]">Official:</span>
                 {activeRace.results.slice(0, 4).map((res) => (
                   <span
@@ -519,15 +668,6 @@ export function TabUpcoming({
                 ))}
               </div>
             )}
-
-            {/* Subtle Track Pattern Note */}
-            {activeRace.meeting_bias?.summary &&
-              !activeRace.meeting_bias.summary.toLowerCase().includes('no earlier settled races') && (
-                <p className="mt-2 text-[11px] text-[var(--ink-muted)]">
-                  <strong className="font-semibold text-[var(--ink)]">Track pattern:</strong>{' '}
-                  {activeRace.meeting_bias.summary}
-                </p>
-              )}
           </div>
 
           {/* Runner Column Header Strip */}

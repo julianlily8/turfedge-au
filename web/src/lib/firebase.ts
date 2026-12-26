@@ -3,7 +3,7 @@ import {
   getFirestore,
   initializeFirestore,
   persistentLocalCache,
-  persistentSingleTabManager,
+  persistentMultipleTabManager,
   collection,
   getDocs,
   query,
@@ -36,7 +36,7 @@ export function getDb(): Firestore | null {
     try {
       dbInstance = initializeFirestore(app, {
         localCache: persistentLocalCache({
-          tabManager: persistentSingleTabManager({}),
+          tabManager: persistentMultipleTabManager(),
         }),
       });
     } catch {

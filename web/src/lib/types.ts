@@ -29,6 +29,35 @@ export interface RunnerProbabilities {
   top10: number;
 }
 
+export interface RecentStart {
+  type: 'race' | 'trial' | 'jumpout';
+  date: string; // YYYY-MM-DD
+  track: string;
+  distance_m?: number;
+  track_condition?: string;
+  class_label?: string;
+  finish_pos?: number;
+  field_size?: number;
+  margin_l?: number;
+  barrier?: number;
+  weight_kg?: number;
+  jockey?: string;
+  starting_price?: number;
+  is_spell_before?: boolean;
+}
+
+export interface LegacyTrialRun {
+  date?: string;
+  venue?: string;
+  distance?: number;
+  position?: number;
+  starters?: number;
+  margin?: number;
+  kind?: string;
+  source?: string;
+  track_condition?: string;
+}
+
 export interface ScoredRunner {
   entrant_id?: string;
   rank: number;
@@ -61,7 +90,15 @@ export interface ScoredRunner {
   probabilities: RunnerProbabilities;
   audit_23pt: AuditFactor[];
   locked_audit_23pt?: AuditFactor[];
+  locked_composite_score?: number | null;
   ai_note?: string;
+  form_comment?: string | null;
+  last_run_date?: string | null;
+  days_since_last_run?: number | null;
+  career_starts?: number | null;
+  is_debutant?: boolean | null;
+  recent_history?: RecentStart[];
+  trial_runs?: LegacyTrialRun[];
 }
 
 export interface WinSelection {

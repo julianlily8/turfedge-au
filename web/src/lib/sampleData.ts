@@ -224,6 +224,65 @@ export function buildDemoPreviewData(): {
   demoRace1.ai_summary =
     'Demo Preview — Connect Firebase Hosting & Firestore to stream live daily AU meetings. Harbour Sovereign maps ideally with cover into the 17 km/h headwind and has firmed sharply.';
   demoRace1.ai_model = 'gemini-3.1-flash-lite (demo preview)';
+  if (demoRace1.scored_runners[0]) {
+    demoRace1.scored_runners[0].recent_history = [
+      {
+        type: 'race',
+        date: '2026-12-12',
+        track: 'RAND',
+        distance_m: 1200,
+        track_condition: 'Soft 5',
+        class_label: 'BM88',
+        finish_pos: 2,
+        field_size: 11,
+        margin_l: 0.3,
+        barrier: 6,
+        weight_kg: 58.0,
+        jockey: 'J. McDonald',
+        starting_price: 3.4,
+      },
+      {
+        type: 'race',
+        date: '2026-11-28',
+        track: 'RHIL',
+        distance_m: 1100,
+        track_condition: 'Good 4',
+        class_label: 'BM78',
+        finish_pos: 1,
+        field_size: 10,
+        margin_l: 0.0,
+        barrier: 3,
+        weight_kg: 57.5,
+        jockey: 'J. McDonald',
+        starting_price: 2.9,
+        is_spell_before: true,
+      },
+      {
+        type: 'trial',
+        date: '2026-11-12',
+        track: 'RHIL',
+        distance_m: 900,
+        track_condition: 'Good 4',
+        finish_pos: 1,
+        field_size: 8,
+        margin_l: 0.0,
+      },
+      {
+        type: 'race',
+        date: '2026-07-18',
+        track: 'RAND',
+        distance_m: 1200,
+        track_condition: 'Heavy 8',
+        class_label: 'BM78',
+        finish_pos: 1,
+        field_size: 12,
+        margin_l: 0.0,
+        barrier: 4,
+        weight_kg: 56.0,
+        starting_price: 4.2,
+      },
+    ];
+  }
 
   const demoMeeting: MeetingDoc = {
     meeting_slug: 'royal-randwick',

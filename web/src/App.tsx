@@ -9,6 +9,7 @@ import {
   fetchSettlements,
   isFirebaseConfigured,
 } from './lib/firebase';
+import { loadRaceDayWithGuard } from './lib/raceDayLoader';
 import { buildDemoPreviewData } from './lib/sampleData';
 import type { MeetingDoc, RaceDoc, SettlementDoc } from './lib/types';
 import { TabUpcoming } from './components/TabUpcoming';
@@ -62,6 +63,7 @@ export default function App() {
   const [loadingSettlements, setLoadingSettlements] = useState<boolean>(false);
   const [loadingAuditRaces, setLoadingAuditRaces] = useState<boolean>(false);
   const [fallbackDateNotice, setFallbackDateNotice] = useState<string | null>(null);
+  const [raceDayError, setRaceDayError] = useState<string | null>(null);
   const [settlementError, setSettlementError] = useState<string | null>(null);
   const hasAutoSelectedRef = useRef<boolean>(false);
   const skipNextFetchDateRef = useRef<string | null>(null);
@@ -157,6 +159,7 @@ export default function App() {
   ) => {
     setLoadingRaces(true);
     setFallbackDateNotice(null);
+    setRaceDayError(null);
 
     if (!isFirebaseConfigured) {
       const demo = buildDemoPreviewData();
@@ -168,50 +171,43 @@ export default function App() {
 
     try {
       const shouldFetchDates = !datesLoadedRef.current || forceRefreshDates;
-      const [availDates, mList, rList] = await Promise.all([
-        shouldFetchDates ? fetchAvailableDates() : Promise.resolve<string[] | null>(null),
-        fetchMeetingsByDate(targetDate),
-        fetchRacesByDate(targetDate),
-      ]);
+      const outcome = await loadRaceDayWithGuard({
+        targetDate,
+        todayIso,
+        allowAutoFallback,
+        shouldFetchDates,
+        fetchers: {
+          fetchAvailableDates,
+          fetchMeetingsByDate,
+          fetchRacesByDate,
+        },
+      });
 
-      if (availDates !== null) {
+      if (outcome.dates !== null) {
         datesLoadedRef.current = true;
-        const mergedDates = Array.from(new Set([todayIso, targetDate, ...availDates])).sort((a, b) =>
-          b.localeCompare(a)
-        );
-        setDates(mergedDates);
+        setDates(outcome.dates);
       }
 
-      if (
-        allowAutoFallback &&
-        mList.length === 0 &&
-        rList.length === 0 &&
-        availDates &&
-        availDates.length > 0
-      ) {
-        const latestAvailable = availDates[0];
-        if (latestAvailable && latestAvailable !== targetDate) {
-          const [prevM, prevR] = await Promise.all([
-            fetchMeetingsByDate(latestAvailable),
-            fetchRacesByDate(latestAvailable),
-          ]);
-          skipNextFetchDateRef.current = latestAvailable;
-          setSelectedDate(latestAvailable);
-          setMeetings(prevM);
-          setRaces(prevR);
-          setFallbackDateNotice(
-            `Today’s (${todayIso}) cards publish in the morning — showing the latest available cards (${latestAvailable}).`
-          );
-          return;
-        }
+      if (!outcome.ok) {
+        setMeetings([]);
+        setRaces([]);
+        setRaceDayError(outcome.error);
+        return;
       }
 
-      setMeetings(mList);
-      setRaces(rList);
+      if (outcome.fallbackUsed) {
+        skipNextFetchDateRef.current = outcome.selectedDate;
+        setSelectedDate(outcome.selectedDate);
+        setFallbackDateNotice(outcome.fallbackNotice);
+      }
+
+      setMeetings(outcome.meetings);
+      setRaces(outcome.races);
     } catch (err) {
       console.error('Firestore meetings/races read error:', err);
       setMeetings([]);
       setRaces([]);
+      setRaceDayError('Could not load racecards right now. Tap Retry to try again.');
     } finally {
       setLoadingRaces(false);
     }
@@ -393,6 +389,8 @@ export default function App() {
               meetings={meetings}
               races={combinedRaces}
               loading={loadingRaces}
+              error={raceDayError}
+              onRetry={() => void loadRaceDay(selectedDate, false, true)}
               onManualRaceAdded={(r) => setManualRaces((prev) => [r, ...prev])}
               onOpenRatingsHelp={() => setShowRatingsModal(true)}
             />
