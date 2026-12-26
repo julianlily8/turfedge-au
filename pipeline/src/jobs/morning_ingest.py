@@ -20,7 +20,11 @@ from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.jobs.post_race_settle import run_settlement_for_date
 from pipeline.src.jobs.pre_jump_analyze import parse_utc_timestamp
 from pipeline.src.jobs.rebuild_date_blind import scrub_event_blind
-from pipeline.src.sources.ladbrokes import LadbrokesSource
+from pipeline.src.sources.ladbrokes import (
+    LadbrokesSource,
+    append_price_history_snapshot,
+    extract_clean_price_flucs,
+)
 from pipeline.src.sources.news_rss import (
     NewsRssSource,
     archive_pre_race_intel,
@@ -368,17 +372,40 @@ def run_morning_ingest(
 
             if not ev_started:
                 existing_open_map = {}
+                existing_runner_map = {}
                 if existing:
                     for er in existing.get("scored_runners") or existing.get("runners") or []:
-                        if er.get("opening_win"):
-                            existing_open_map[int(er["runner_number"])] = float(er["opening_win"])
+                        if er.get("runner_number") is not None:
+                            er_num = int(er["runner_number"])
+                            existing_runner_map[er_num] = er
+                            if er.get("opening_win"):
+                                existing_open_map[er_num] = float(er["opening_win"])
 
                 for runner in ev["runners"]:
                     rn = int(runner["runner_number"])
+                    prior_r = existing_runner_map.get(rn) or {}
                     if rn in existing_open_map and existing_open_map[rn] > 1.0:
                         runner["opening_win"] = existing_open_map[rn]
                     elif runner["opening_win"] <= 1.0 and runner["live_win"] > 1.0:
                         runner["opening_win"] = runner["live_win"]
+                    try:
+                        merged_raw_flucs = list(prior_r.get("price_flucs") or prior_r.get("flucs") or []) + list(
+                            runner.get("price_flucs") or runner.get("flucs") or []
+                        )
+                        runner["price_flucs"] = extract_clean_price_flucs(
+                            merged_raw_flucs,
+                            opening_win=runner.get("opening_win") or 0.0,
+                            live_win=runner.get("live_win") or 0.0,
+                            max_points=8,
+                        )
+                        runner["price_history"] = append_price_history_snapshot(
+                            prior_r.get("price_history"),
+                            runner.get("live_win"),
+                            now_iso,
+                            max_points=12,
+                        )
+                    except Exception:
+                        pass
 
             fetched_events.append(ev)
 
@@ -527,8 +554,8 @@ def run_morning_ingest(
                     continue
                 if ra_rec.get("past_runs") and not r.get("past_performances"):
                     r["past_performances"] = list(ra_rec["past_runs"])
-                for rk in ("last_run_date", "days_since_last_run", "career_starts", "is_debutant"):
-                    if ra_rec.get(rk) is not None and r.get(rk) is None:
+                for rk in ("last_run_date", "days_since_last_run", "career_starts", "is_debutant", "recent_history"):
+                    if ra_rec.get(rk) is not None and r.get(rk) in (None, "", []):
                         r[rk] = ra_rec[rk]
                 if not r.get("last_run_date") and ra_rec.get("past_runs"):
                     r["last_run_date"] = ra_rec["past_runs"][0].get("date")
@@ -618,6 +645,9 @@ def run_morning_ingest(
                 "ingested_at": (existing or {}).get("ingested_at") or now_iso,
                 "updated_at": now_iso,
             }
+            preview_val = ev.get("race_preview") or (existing.get("race_preview") if existing else None)
+            if preview_val:
+                race_doc["race_preview"] = preview_val
             store.set_doc("races", race_id, race_doc, merge=True)
             meeting_races.append(race_doc)
 

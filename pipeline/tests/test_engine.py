@@ -4273,6 +4273,325 @@ def test_evening_refresh_preserves_pre_jump_bias_and_locked_audit(tmp_path, monk
     assert "From 1 race(s)" in r8_after["meeting_bias"]["summary"]
 
 
+def test_multi_point_price_flucs_and_history_dedup_and_cap():
+    from pipeline.src.sources.ladbrokes import (
+        append_price_history_snapshot,
+        extract_clean_price_flucs,
+    )
+
+    # 1) Deduplicates consecutive identical prices, ignores malformed items, preserves opening + recent cap
+    cleaned = extract_clean_price_flucs(
+        [12.0, "bad", None, 12.0, 10.0, 9.5, 9.5, 8.5, 8.0, 7.5, 7.0, 6.5, 6.0],
+        opening_win=12.0,
+        live_win=5.5,
+        max_points=8,
+    )
+    assert len(cleaned) == 8
+    assert cleaned[0] == 12.0
+    assert cleaned[-1] == 5.5
+    assert cleaned == [12.0, 8.5, 8.0, 7.5, 7.0, 6.5, 6.0, 5.5]
+
+    # 2) Graceful non-fatal handling on non-list/malformed upstream payloads
+    assert extract_clean_price_flucs("not-a-list", opening_win=4.6, live_win=3.8) == [4.6, 3.8]
+    assert extract_clean_price_flucs(None, opening_win=0.0, live_win=0.0) == []
+
+    # 3) Price history snapshot deduplication & cap trimming (preserves first snapshot + last cap-1)
+    hist = []
+    hist = append_price_history_snapshot(hist, 8.0, "2026-12-26T00:00:00Z", max_points=4)
+    hist = append_price_history_snapshot(hist, 8.0, "2026-12-26T00:10:00Z", max_points=4)  # deduped!
+    assert len(hist) == 1
+    hist = append_price_history_snapshot(hist, 7.5, "2026-12-26T00:20:00Z", max_points=4)
+    hist = append_price_history_snapshot(hist, 7.0, "2026-12-26T00:30:00Z", max_points=4)
+    hist = append_price_history_snapshot(hist, 6.5, "2026-12-26T00:40:00Z", max_points=4)
+    hist = append_price_history_snapshot(hist, 6.0, "2026-12-26T00:50:00Z", max_points=4)
+    assert len(hist) == 4
+    assert [pt["price"] for pt in hist] == [8.0, 7.0, 6.5, 6.0]
+    assert hist[0]["ts"] == "2026-12-26T00:00:00Z"
+
+
+def test_sanitize_race_preview_and_gemini_optional_field(monkeypatch):
+    from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer, sanitize_race_preview
+
+    # Strips markdown asterisks and trims dangling trailing preposition cleanly
+    good = sanitize_race_preview(
+        "**#11 Duomo** maps right behind a genuine tempo and looks primed to break through third-up. "
+        "Main danger is **#12 Hello Dolly Diva**, who finished strongly at big odds at."
+    )
+    assert good is not None
+    assert "**" not in good
+    assert good.endswith("at big odds.")
+    assert not good.endswith("odds at.")
+
+    # Rejects modelling jargon so frontend falls back cleanly
+    assert sanitize_race_preview("#11 Duomo (Rating 64/100) has a +8% model lean against the fair market.") is None
+    assert sanitize_race_preview("Backed by Bayes SR and no-vig +EV value.") is None
+    assert sanitize_race_preview("Too short.") is None
+    assert sanitize_race_preview(None) is None
+
+    # Mock Gemini batch analyzer to verify non-fatal race_preview wiring
+    analyzer = GeminiBatchAnalyzer(api_key="dummy-key", min_spacing_seconds=10.0)
+    monkeypatch.setattr(
+        analyzer,
+        "_call_gemini_with_retry",
+        lambda client, types, prompt: {
+            "_model": "gemini-3.1-flash-lite",
+            "races": [
+                {
+                    "race_id": "ef-r1",
+                    "race_summary": "Competitive 1400m sprint.",
+                    "race_preview": (
+                        "Honest speed looks assured with #2 Moonan Quartz rolling forward from gate one. "
+                        "#11 Duomo gets the gun trail off pace and peaks third-up after two luckless placings. "
+                        "Main danger is #12 Hello Dolly Diva, who launches late if the tempo holds, while #4 Astern Effort stays in exotic contention."
+                    ),
+                    "runners": [],
+                },
+                {
+                    "race_id": "ef-r4",
+                    "race_summary": "Fast 1000m dash.",
+                    "race_preview": "#9 Esha has Rating 68/100 and +6% no-vig model lean.",  # jargon -> must omit!
+                    "runners": [],
+                },
+            ],
+        },
+    )
+
+    races = [
+        {"race_id": "ef-r1", "race_number": 1, "name": "R1", "distance": 1400, "track_condition": "Good4", "rail_position": "True", "scored_runners": []},
+        {"race_id": "ef-r4", "race_number": 4, "name": "R4", "distance": 1000, "track_condition": "Good4", "rail_position": "True", "scored_runners": []},
+    ]
+    res = analyzer.analyze_meeting_batch("Eagle Farm", {}, {}, races)
+    assert res["used_gemini"] is True
+    assert races[0].get("race_preview", "").startswith("Honest speed looks assured")
+    assert "race_preview" not in races[1]
+
+
+def test_boxing_day_audit_and_prompt_3b_fixes():
+    from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
+    from pipeline.src.engine.pricing import price_and_generate_bets
+    from pipeline.src.engine.scorer_23pt import compute_meeting_bias, score_race_23pt
+    from pipeline.src.engine.settlement import settle_race
+    from pipeline.src.jobs import post_race_settle, pre_jump_analyze
+    from pipeline.src.sources.betfair_bsp import BetfairBspSource
+    from pipeline.src.sources.ladbrokes import match_track
+    from pipeline.src.sources.racing_australia import parse_ra_form_html
+
+    # 1. Pre-jump lock window tightened from 40.0 -> 20.0m
+    assert 18.0 <= pre_jump_analyze.FINAL_LOCK_THRESHOLD_MINUTES <= 20.0
+
+    # 2. Bias threshold floor bug fixed (math.ceil(n * 0.6)): 2/4 = 50% MUST stay Neutral, 3/4 = 75% triggers bias!
+    def _mk_settled_race(rnum: int, barrier: int, style: str):
+        return {
+            "race_number": rnum,
+            "track_condition": "Good4",
+            "results": [{"runner_number": 1, "position": 1, "barrier": barrier}],
+            "scored_runners": [
+                {"runner_number": 1, "barrier": barrier, "speedmap_label": style, "is_scratched": False},
+                *[
+                    {"runner_number": i, "barrier": i, "speedmap_label": "Midfield", "is_scratched": False}
+                    for i in range(2, 11)
+                ],
+            ],
+        }
+
+    four_races_50pct = [
+        _mk_settled_race(1, 2, "Leader"),
+        _mk_settled_race(2, 1, "On-Pace"),
+        _mk_settled_race(3, 8, "Midfield"),
+        _mk_settled_race(4, 9, "Backmarker"),
+    ]
+    b4 = compute_meeting_bias(four_races_50pct, current_track_condition="Good4")
+    assert b4["sample_size"] == 4
+    assert b4["pace_bias"] == "Neutral"
+    assert b4["barrier_bias"] == "Neutral"
+
+    four_races_75pct = [
+        _mk_settled_race(1, 2, "Leader"),
+        _mk_settled_race(2, 1, "On-Pace"),
+        _mk_settled_race(3, 3, "Leader"),
+        _mk_settled_race(4, 9, "Backmarker"),
+    ]
+    b4_strong = compute_meeting_bias(four_races_75pct, current_track_condition="Good4")
+    assert b4_strong["pace_bias"] == "On-Pace"
+    assert b4_strong["barrier_bias"] == "Inside"
+
+    # 3. Alternate-race scratching guard present in Gemini meeting prompt
+    analyzer = GeminiBatchAnalyzer(api_key="dummy-key")
+    prompt = analyzer._build_meeting_prompt("Eagle Farm", {}, {}, [])
+    assert "ALTERNATE-RACE SCRATCHING GUARD" in prompt
+    assert "different race or venue" in prompt
+
+    # 4. $151.00 display cap must NOT create fake overlays on $201/$301/$401 outsiders; $1.50 passes, $1.40 blocked
+    race_pricing = {
+        "race_id": "test-cap-overlay",
+        "date": "2026-12-26",
+        "distance": 1200,
+        "scored_runners": [
+            {"runner_number": 1, "name": "Short Fav", "barrier": 1, "jockey": "J1", "trainer": "T1", "composite_score": 82.0, "live_win": 1.40, "opening_win": 1.45, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
+            {"runner_number": 2, "name": "Floor Pass", "barrier": 2, "jockey": "J2", "trainer": "T2", "composite_score": 88.0, "live_win": 1.50, "opening_win": 1.60, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
+            {"runner_number": 3, "name": "Outsider 201", "barrier": 3, "jockey": "J3", "trainer": "T3", "composite_score": 45.0, "live_win": 201.0, "opening_win": 201.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
+            {"runner_number": 4, "name": "Outsider 301", "barrier": 4, "jockey": "J4", "trainer": "T4", "composite_score": 44.0, "live_win": 301.0, "opening_win": 301.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
+            {"runner_number": 5, "name": "Outsider 401", "barrier": 5, "jockey": "J5", "trainer": "T5", "composite_score": 43.0, "live_win": 401.0, "opening_win": 401.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
+        ],
+    }
+    p_res = price_and_generate_bets(race_pricing)
+    by_rn = {r["runner_number"]: r for r in race_pricing["scored_runners"]}
+    assert by_rn[1]["is_value_overlay"] is False  # < $1.50 floor
+    assert by_rn[3]["is_value_overlay"] is False and by_rn[3]["rated_price"] == 151.0
+    assert by_rn[4]["is_value_overlay"] is False and by_rn[4]["rated_price"] == 151.0
+    assert by_rn[5]["is_value_overlay"] is False and by_rn[5]["rated_price"] == 151.0
+    # And a genuine $1.50 overlay (high composite vs $1.50 market) IS allowed
+    race_150 = {
+        "race_id": "test-150-floor",
+        "date": "2026-12-26",
+        "distance": 1200,
+        "scored_runners": [
+            {"runner_number": 1, "name": "Fair 150", "barrier": 1, "jockey": "J1", "trainer": "T1", "composite_score": 95.0, "live_win": 1.50, "opening_win": 1.50, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
+            {"runner_number": 2, "name": "Rival A", "barrier": 2, "jockey": "J2", "trainer": "T2", "composite_score": 40.0, "live_win": 6.00, "opening_win": 6.00, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
+            {"runner_number": 3, "name": "Rival B", "barrier": 3, "jockey": "J3", "trainer": "T3", "composite_score": 40.0, "live_win": 7.00, "opening_win": 7.00, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
+        ],
+    }
+    price_and_generate_bets(race_150)
+    assert next(r for r in race_150["scored_runners"] if r["runner_number"] == 1)["is_value_overlay"] is True
+
+    # 5. Warwick (QLD) never collides with Warwick Farm (NSW)
+    assert match_track("Warwick", state="QLD") is None
+    nsw_wf = match_track("Warwick Farm", state="NSW")
+    assert nsw_wf is not None and nsw_wf[0] == "warwick-farm" and nsw_wf[1]["state"] == "NSW"
+
+    # 6. RA parser recent_history + track_condition + class_label + no bogus 0.0L on non-winning JumpOut + Jumpout wording
+    sample_ra_html = """
+    <span class="raceNum">Race 1</span>
+    <table class="horse-form-table">
+      <span class="horse-number">2</span>
+      <span class="horse-name">Jackknife</span>
+      <b>Record:</b> 8: 2-1-1
+      <table class="horse-last-start">
+        <tr class="OddRow">
+          <td class="Pos"><font>J</font> 2 of 9</td>
+          <td class="remain">CRAN 12Oct26 800m Good4 JumpOut</td>
+        </tr>
+        <tr class="EvenRow">
+          <td class="Pos">3 of 12</td>
+          <td class="remain">BRAT 05Oct26 1200m Soft5 0 - 62 Bar 4 58.0kg $4.50, 1.2L</td>
+        </tr>
+        <tr class="OddRow">
+          <td class="Pos">1 of 10</td>
+          <td class="remain">SANH 26Dec26 1200m Good4 BM70, 0.5L</td>
+        </tr>
+      </table>
+    </table>
+    """
+    parsed_ra = parse_ra_form_html(sample_ra_html, "2026-12-26")
+    rec = parsed_ra["by_name"]["jackknife"]
+    rh = rec["recent_history"]
+    # Zero-lookahead dropped 2026-12-26 row; 2 pre-race entries remain
+    assert len(rh) == 2
+    assert rh[0]["type"] == "jumpout" and rh[0]["track"] == "CRAN" and "margin_l" not in rh[0]
+    assert rh[1]["type"] == "race" and rh[1]["track_condition"] == "Soft5" and rh[1]["class_label"] == "0 - 62" and rh[1]["margin_l"] == 1.2
+    assert all(v is not None for item in rh for v in item.values())
+
+    # Score runner with JumpOut (no 0.0L margin & uses 'jumpout' wording instead of 'barrier trial')
+    race_j = _sample_race(field_size=6)
+    race_j["date"] = "2026-12-26"
+    race_j["runners"][0]["trial_runs"] = rec["trial_runs"]
+    race_j["runners"][0]["recent_history"] = rh
+    scored_j = score_race_23pt(race_j, {"name": "Sandown", "home_straight_m": 400, "turning": "Anti-clockwise"}, {"effect": "Calm", "wind_kph": 5.0})
+    r1_j = next(x for x in scored_j if x["runner_number"] == 1)
+    tr_aud = next(a for a in r1_j["audit_23pt"] if a["key"] == "recent_trials")
+    assert "jumpout" in tr_aud["reason"].lower() and "barrier trial" not in tr_aud["reason"].lower()
+    assert "0.0L" not in tr_aud["reason"]
+    assert len(r1_j.get("recent_history") or []) == 2
+
+    # 7. tote_sp populated for losing picks from final_sp_by_runner + late-SP catch-up detector
+    race_sp = _sample_race(field_size=6)
+    race_sp["date"] = "2026-12-26"
+    race_sp["model_version"] = "v1.2"
+    race_sp["scored_runners"] = scored_j
+    race_sp.update(price_and_generate_bets(race_sp))
+    top_rn = race_sp["win_selection"]["runner_number"]
+    other_rn = next(r["runner_number"] for r in scored_j if r["runner_number"] != top_rn)
+    settled_loss = settle_race(
+        race_sp,
+        results=[{"runner_number": other_rn, "position": 1}, {"runner_number": top_rn, "position": 2}],
+        dividends={"best_tote_win": {str(other_rn): 4.20}},
+        final_sp_by_runner={str(top_rn): 2.65, str(other_rn): 4.20},
+    )
+    assert settled_loss["win_all"]["won"] is False
+    assert settled_loss["win_all"]["tote_sp"] == 2.65
+    assert post_race_settle._needs_tote_sp_backfill(settled_loss) is False
+    assert post_race_settle._needs_tote_sp_backfill({"win_all": {"void": False, "scratched": False, "tote_sp": None}}) is True
+
+    # 8. Betfair BSP 2-day CSV union filters strictly by parsed AU race date
+    class _StubHttp:
+        def get_text(self, url, headers=None, allow_404=True):
+            if "12122026.csv" in url and "auswin" in url:
+                return "menu_hint,event_dt,selection_name,bsp,win_lose,ppwap\nAUS / Gawl (AUS) 12th Dec,12-12-2026 02:30,Early Bird,3.50,1,3.40\nAUS / Other 11th Dec,11-12-2026 23:00,Wrong Day,5.00,0,5.00\n"
+            if "13122026.csv" in url and "auswin" in url:
+                return "menu_hint,event_dt,selection_name,bsp,win_lose,ppwap\nAUS / Gawl (AUS) 12th Dec,12-12-2026 09:45,Twilight Star,6.20,0,6.00\nAUS / Rand 13th Dec,13-12-2026 02:00,Next Day,2.50,1,2.50\n"
+            return None
+
+    bsp_map = BetfairBspSource(_StubHttp()).fetch_daily_bsp("2026-12-12")
+    assert "earlybird" in bsp_map and bsp_map["earlybird"]["win_bsp"] == 3.5
+    assert "twilightstar" in bsp_map and bsp_map["twilightstar"]["win_bsp"] == 6.2
+    assert "wrongday" not in bsp_map and "nextday" not in bsp_map
+
+
+def test_same_pool_fixed_sp_and_recent_history_v12_sanitizer():
+    from pipeline.scripts.backfill_recent_history_v12 import sanitize_recent_history_rows
+    from pipeline.scripts.backfill_tote_sp import _resolve_consistent_sp
+
+    # 1. Winning pick: tote_sp uses Fixed SP (3.40) for same-pool CLV while settled_odds/profit stay on One Pool div (3.00)
+    race = _sample_race(field_size=6)
+    race["date"] = "2026-12-26"
+    race["model_version"] = "v1.2"
+    scored = score_race_23pt(race, {"name": "Morphettville", "home_straight_m": 334, "turning": "Anti-clockwise"}, {"effect": "Calm", "wind_kph": 5.0})
+    race["scored_runners"] = scored
+    race.update(price_and_generate_bets(race))
+    top_rn = race["win_selection"]["runner_number"]
+    other_rn = next(r["runner_number"] for r in scored if r["runner_number"] != top_rn)
+
+    settled_win = settle_race(
+        race,
+        results=[{"runner_number": top_rn, "position": 1}, {"runner_number": other_rn, "position": 2}],
+        dividends={"best_tote_win": {str(top_rn): 3.00}},
+        final_sp_by_runner={str(top_rn): 3.40, str(other_rn): 5.00},
+    )
+    wa = settled_win["win_all"]
+    assert wa["won"] is True
+    assert wa["tote_sp"] == 3.40
+    assert wa["tote_sp_source"] == "fixed_sp"
+    assert wa["one_pool_win_div"] == 3.00
+    assert wa["settled_odds"] == 3.00
+    assert wa["return"] == 30.0
+    assert wa["profit"] == 20.0
+
+    # 2. Backfill resolver aligns prior One Pool winner tote_sp to Fixed SP while preserving one_pool_win_div
+    sp, src, op = _resolve_consistent_sp(
+        str(top_rn),
+        {"won": True, "tote_sp": 3.00},
+        {str(top_rn): 3.40},
+        {str(top_rn): 3.00},
+    )
+    assert sp == 3.40 and src == "fixed_sp" and op == 3.00
+
+    # 3. Zero-lookahead sanitizer drops race-day/future rows and omits None/empty optional keys
+    raw_rows = [
+        {"type": "race", "date": "2026-12-26", "track": "RAND", "distance_m": 1200, "finish_pos": 1},
+        {"type": "race", "date": "2026-12-27", "track": "RAND", "distance_m": 1200, "finish_pos": 2},
+        {"type": "jumpout", "date": "2026-12-17", "track": "MORN", "distance_m": 900, "margin_l": None, "class_label": ""},
+        {"type": "race", "date": "2026-12-09", "track": "WYNG", "distance_m": 1100, "track_condition": "Good4", "finish_pos": 2, "field_size": 8, "margin_l": 0.21},
+    ]
+    cleaned = sanitize_recent_history_rows(raw_rows, race_date="2026-12-26")
+    assert len(cleaned) == 2
+    assert all(r["date"] < "2026-12-26" for r in cleaned)
+    assert "margin_l" not in cleaned[0] and "class_label" not in cleaned[0]
+    assert cleaned[1]["margin_l"] == 0.21
+
+
+
+
+
 
 
 

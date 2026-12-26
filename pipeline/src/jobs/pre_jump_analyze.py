@@ -18,7 +18,12 @@ from pipeline.src.engine.scorer_23pt import (
 )
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
-from pipeline.src.sources.ladbrokes import LadbrokesSource, normalize_track_condition_band
+from pipeline.src.sources.ladbrokes import (
+    LadbrokesSource,
+    append_price_history_snapshot,
+    extract_clean_price_flucs,
+    normalize_track_condition_band,
+)
 from pipeline.src.sources.news_rss import (
     NewsRssSource,
     archive_pre_race_intel,
@@ -37,10 +42,11 @@ logger = logging.getLogger("pre_jump_analyze")
 SYDNEY_TZ = ZoneInfo("Australia/Sydney")
 
 # Widened pre-jump scan window (T-2m to T-120m) so GitHub Actions cron jitter never skips a race.
-# Races analyzed early (T-40..T-120m) are tagged 'early' and upgraded/locked once more at T-2..T-40m ('final').
+# Races analyzed early (T-20..T-120m) are tagged 'early' and upgraded/locked once more at T-2..T-20m ('final')
+# so R(n) locks after R(n-1) finishes/settles with fresher current_meeting_bias and final odds.
 WINDOW_MIN_MINUTES = 2.0
 WINDOW_MAX_MINUTES = 120.0
-FINAL_LOCK_THRESHOLD_MINUTES = 40.0
+FINAL_LOCK_THRESHOLD_MINUTES = 20.0
 
 
 def parse_utc_timestamp(ts: str) -> Optional[datetime]:
@@ -233,6 +239,9 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             "days_since_last_run",
             "career_starts",
             "is_debutant",
+            "recent_history",
+            "price_flucs",
+            "price_history",
         )
         for race in sorted(pending_races, key=lambda x: int(x.get("race_number") or 0)):
             race_id = race["race_id"]
@@ -285,6 +294,25 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 for ek in enrichment_keys:
                     if prior.get(ek) is not None and runner.get(ek) in (None, "", []):
                         runner[ek] = prior[ek]
+                # Non-fatally merge multi-point flucs and append live snapshot to price_history
+                try:
+                    merged_raw_flucs = list(prior.get("price_flucs") or prior.get("flucs") or []) + list(
+                        runner.get("price_flucs") or runner.get("flucs") or []
+                    )
+                    runner["price_flucs"] = extract_clean_price_flucs(
+                        merged_raw_flucs,
+                        opening_win=runner.get("opening_win") or 0.0,
+                        live_win=runner.get("live_win") or 0.0,
+                        max_points=8,
+                    )
+                    runner["price_history"] = append_price_history_snapshot(
+                        prior.get("price_history"),
+                        runner.get("live_win"),
+                        now_utc.isoformat(),
+                        max_points=12,
+                    )
+                except Exception:
+                    pass
                 # Fallback to cached pre_race_intel RA Form.aspx extract (0 extra HTTP calls; also heals
                 # morning-ingested races created before runner-level days_since_last_run persistence)
                 if ra_by_rn or ra_by_name:
@@ -293,8 +321,8 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                     if isinstance(ra_rec, dict):
                         if ra_rec.get("past_runs") and not runner.get("past_performances"):
                             runner["past_performances"] = list(ra_rec["past_runs"])
-                        for rk in ("last_run_date", "days_since_last_run", "career_starts", "is_debutant"):
-                            if ra_rec.get(rk) is not None and runner.get(rk) is None:
+                        for rk in ("last_run_date", "days_since_last_run", "career_starts", "is_debutant", "recent_history"):
+                            if ra_rec.get(rk) is not None and runner.get(rk) in (None, "", []):
                                 runner[rk] = ra_rec[rk]
 
             live_ev["date"] = date_str
@@ -366,6 +394,8 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 "pre_jump_analyzed_at": now_iso,
                 "updated_at": now_iso,
             }
+            if live_ev.get("race_preview"):
+                update_doc["race_preview"] = live_ev["race_preview"]
             store.set_doc("races", live_ev["race_id"], update_doc, merge=True)
 
             # Update in-memory list for Quaddie refresh

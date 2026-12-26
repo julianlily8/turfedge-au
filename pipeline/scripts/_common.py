@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+import json
+import os
+import urllib.parse
+import urllib.request
+from typing import Any, Dict, List, Optional, Tuple
+
+FIRESTORE_PROJECT = os.environ.get("FIREBASE_PROJECT_ID", "horse-racing-app-jl")
+FIRESTORE_REST_BASE = (
+    f"https://firestore.googleapis.com/v1/projects/{FIRESTORE_PROJECT}/databases/(default)/documents"
+)
+FIRESTORE_DOC_LIMIT_BYTES = 1_048_576  # 1 MiB
+
+
+def _decode_rest_val(v: Dict[str, Any]) -> Any:
+    if "stringValue" in v:
+        return v["stringValue"]
+    if "integerValue" in v:
+        return int(v["integerValue"])
+    if "doubleValue" in v:
+        return float(v["doubleValue"])
+    if "booleanValue" in v:
+        return bool(v["booleanValue"])
+    if "nullValue" in v:
+        return None
+    if "timestampValue" in v:
+        return v["timestampValue"]
+    if "arrayValue" in v:
+        return [_decode_rest_val(x) for x in v["arrayValue"].get("values", [])]
+    if "mapValue" in v:
+        return {k: _decode_rest_val(val) for k, val in v["mapValue"].get("fields", {}).items()}
+    return None
+
+
+def fetch_collection_rest(collection: str) -> List[Dict[str, Any]]:
+    """Read-only single-pass Firestore REST fetch (requires zero service account credentials)."""
+    docs: List[Dict[str, Any]] = []
+    token: Optional[str] = None
+    while True:
+        qs: Dict[str, str] = {"pageSize": "300"}
+        if token:
+            qs["pageToken"] = token
+        url = f"{FIRESTORE_REST_BASE}/{collection}?{urllib.parse.urlencode(qs)}"
+        with urllib.request.urlopen(url, timeout=30) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        for d in data.get("documents", []):
+            doc_id = d["name"].split("/")[-1]
+            obj = {k: _decode_rest_val(v) for k, v in d.get("fields", {}).items()}
+            obj["_doc_id"] = doc_id
+            docs.append(obj)
+        token = data.get("nextPageToken")
+        if not token:
+            break
+    return docs
+
+
+def load_collections(
+    snapshot_json: Optional[str] = None,
+    apply_mode: bool = False,
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], Any]:
+    """
+    Load (meetings, races, settlements, store):
+    - In `--dry-run` mode with `--snapshot-json`: reads cached local JSON with 0 Firestore reads.
+    - In `--dry-run` mode without snapshot: reads once via Firestore Admin (if configured) or read-only REST.
+    - In `--apply` mode: requires real FirestoreStore(dry_run=False) with FIREBASE_SERVICE_ACCOUNT.
+    """
+    if apply_mode:
+        from pipeline.src.firestore_client import FirestoreStore
+
+        store = FirestoreStore(dry_run=False)
+        if not store._db:
+            raise RuntimeError("FIREBASE_SERVICE_ACCOUNT is required for --apply mode.")
+        if snapshot_json and os.path.exists(snapshot_json):
+            with open(snapshot_json, "r", encoding="utf-8") as f:
+                snap = json.load(f)
+            return snap["meetings"], snap["races"], snap["settlements"], store
+        meetings = store.list_collection("meetings")
+        races = store.list_collection("races")
+        settlements = store.list_collection("settlements")
+        return meetings, races, settlements, store
+
+    if snapshot_json and os.path.exists(snapshot_json):
+        with open(snapshot_json, "r", encoding="utf-8") as f:
+            snap = json.load(f)
+        return snap["meetings"], snap["races"], snap["settlements"], None
+
+    return (
+        fetch_collection_rest("meetings"),
+        fetch_collection_rest("races"),
+        fetch_collection_rest("settlements"),
+        None,
+    )
+
+
+def in_date_range(date_str: Optional[str], start: Optional[str], end: Optional[str]) -> bool:
+    if not date_str:
+        return False
+    d = str(date_str)[:10]
+    if start and d < start:
+        return False
+    if end and d > end:
+        return False
+    return True
+
+
+def doc_size_bytes(doc: Dict[str, Any]) -> int:
+    clean = {k: v for k, v in doc.items() if k != "_doc_id"}
+    return len(json.dumps(clean, separators=(",", ":"), default=str).encode("utf-8"))
+
+
+def commit_patches(store: Any, patches: List[Tuple[str, str, Dict[str, Any]]]) -> int:
+    """Commit (collection, doc_id, patch_dict) tuples using byte-aware Firestore batches."""
+    if not patches:
+        return 0
+    if store is None or store._db is None:
+        raise RuntimeError("Cannot commit patches without an authenticated FirestoreStore.")
+    db = store._db
+    batch = db.batch()
+    ops_in_batch = 0
+    bytes_in_batch = 0
+    committed = 0
+    for col, doc_id, payload in patches:
+        est = len(json.dumps(payload, separators=(",", ":"), default=str).encode("utf-8")) + 256
+        if ops_in_batch > 0 and (ops_in_batch >= 45 or bytes_in_batch + est > 2_500_000):
+            batch.commit()
+            batch = db.batch()
+            ops_in_batch = 0
+            bytes_in_batch = 0
+        ref = db.collection(col).document(doc_id)
+        batch.set(ref, payload, merge=True)
+        ops_in_batch += 1
+        bytes_in_batch += est
+        committed += 1
+    if ops_in_batch > 0:
+        batch.commit()
+    return committed

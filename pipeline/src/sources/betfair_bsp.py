@@ -37,43 +37,65 @@ class BetfairBspSource:
         mon = dt.strftime("%b")
         return [f"{day}{suffix} {mon}".lower(), f"{day} {mon}".lower()]
 
+    @staticmethod
+    def _row_matches_au_date(row: Dict[str, Any], target_dt: datetime, expected_tokens: List[str]) -> bool:
+        """
+        Return True when a Betfair CSV row belongs to `target_dt` in AU local date:
+        checks `menu_hint` date token first (e.g. '12th Dec'), falling back to `event_dt` converted to Australia/Sydney.
+        """
+        hint = (row.get("menu_hint") or "").lower()
+        if hint:
+            if any(tok in hint for tok in expected_tokens):
+                return True
+            # If menu_hint carries another explicit day+month token (e.g. '13th Dec'), reject cleanly
+            if re.search(r"\b\d{1,2}(?:st|nd|rd|th)?\s+(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\b", hint):
+                return False
+        ev_dt_raw = (row.get("event_dt") or "").strip()
+        if ev_dt_raw:
+            from zoneinfo import ZoneInfo
+            for fmt in ("%d-%m-%Y %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S", "%d/%m/%Y %H:%M"):
+                try:
+                    dt_utc = datetime.strptime(ev_dt_raw[:19], fmt)
+                    # Betfair event_dt is UTC -> convert to AU/Sydney local date
+                    from datetime import timezone
+                    dt_syd = dt_utc.replace(tzinfo=timezone.utc).astimezone(ZoneInfo("Australia/Sydney"))
+                    return dt_syd.date() == target_dt.date()
+                except ValueError:
+                    continue
+        return True
+
     def fetch_daily_bsp(self, date_str: str) -> Dict[str, Dict[str, Any]]:
         """
         Return lookup map keyed by normalized horse name -> {win_bsp, place_bsp, win_lose, ppwap, menu_hint}.
-        Betfair names daily AU promo CSVs by UTC publish date (typically race_date + 1 day, e.g.
-        dwbfpricesauswin26112026.csv holds '25th Nov' AU races). Check race_date+1 first, then race_date.
+        Fetches and UNIONS both `DDMMYYYY` and `DDMMYYYY + 1 day` Betfair AU CSVs, filtering rows strictly
+        by parsed AU race date (`menu_hint` / `event_dt`) so UTC-midnight splits (e.g. Gawler/WA twilight cards)
+        are never missed. Tolerates Cloudflare 403 and unpublished 404 cleanly.
         """
         dt = datetime.strptime(date_str, "%Y-%m-%d")
         expected_tokens = self._expected_menu_date_tokens(dt)
-        candidate_dates = [dt + timedelta(days=1), dt]
+        candidate_dates = [dt, dt + timedelta(days=1)]
 
         lookup: Dict[str, Dict[str, Any]] = {}
         bf_headers = {
-            "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            "User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
             "Accept": "text/csv,text/plain,*/*",
         }
 
-        matched_ddmmyyyy: Optional[str] = None
-        win_csv = None
+        win_files_loaded: List[str] = []
         for cand_dt in candidate_dates:
             ddmmyyyy = cand_dt.strftime("%d%m%Y")
             win_url = f"{BETFAIR_BSP_BASE}/dwbfpricesauswin{ddmmyyyy}.csv"
             try:
                 text = self.http.get_text(win_url, headers=bf_headers, allow_404=True)
             except Exception as exc:
-                logger.info("Betfair Win BSP CSV unavailable/unpublished for %s (%s): %s", date_str, win_url, exc)
+                logger.warning("Betfair Win BSP CSV skipped for %s (%s): %s", date_str, win_url, exc)
                 continue
-            if not text:
+            if not text or "<html" in text[:400].lower():
                 continue
-            # Verify the CSV actually contains rows for date_str (e.g. "25th Nov")
-            lower_sample = text[:8000].lower()
-            if any(tok in lower_sample for tok in expected_tokens) or cand_dt == candidate_dates[-1]:
-                win_csv = text
-                matched_ddmmyyyy = ddmmyyyy
-                break
-
-        if win_csv and matched_ddmmyyyy:
-            for row in csv.DictReader(io.StringIO(win_csv)):
+            file_hits = 0
+            for row in csv.DictReader(io.StringIO(text)):
+                if not self._row_matches_au_date(row, dt, expected_tokens):
+                    continue
                 sel_name = normalize_horse_name(row.get("selection_name") or "")
                 if not sel_name:
                     continue
@@ -87,26 +109,35 @@ class BetfairBspSource:
                     "selection_name": row.get("selection_name") or "",
                     "menu_hint": row.get("menu_hint") or "",
                     "event_name": row.get("event_name") or "",
+                    "event_dt": row.get("event_dt") or "",
                     "win_bsp": round(bsp, 2),
                     "win_lose": int(row.get("win_lose") or 0),
                     "ppwap": round(float(row.get("ppwap") or 0), 2) if row.get("ppwap") else None,
                     "place_bsp": None,
                 }
-            logger.info("Loaded %d Betfair Win BSP records for %s (file %s)", len(lookup), date_str, matched_ddmmyyyy)
+                file_hits += 1
+            if file_hits > 0:
+                win_files_loaded.append(f"{ddmmyyyy}({file_hits})")
+
+        if lookup:
+            logger.info("Loaded %d Betfair Win BSP records for %s (files: %s)", len(lookup), date_str, ", ".join(win_files_loaded))
         else:
             logger.info("Betfair Win BSP CSV not yet published/accessible for %s", date_str)
 
-        place_csv = None
-        place_ddmmyyyy = matched_ddmmyyyy or (dt + timedelta(days=1)).strftime("%d%m%Y")
-        place_url = f"{BETFAIR_BSP_BASE}/dwbfpricesausplace{place_ddmmyyyy}.csv"
-        try:
-            place_csv = self.http.get_text(place_url, headers=bf_headers, allow_404=True)
-        except Exception as exc:
-            logger.info("Betfair Place BSP CSV unavailable/unpublished for %s (%s): %s", date_str, place_url, exc)
-
-        if place_csv:
-            place_hits = 0
+        place_hits = 0
+        for cand_dt in candidate_dates:
+            ddmmyyyy = cand_dt.strftime("%d%m%Y")
+            place_url = f"{BETFAIR_BSP_BASE}/dwbfpricesausplace{ddmmyyyy}.csv"
+            try:
+                place_csv = self.http.get_text(place_url, headers=bf_headers, allow_404=True)
+            except Exception as exc:
+                logger.warning("Betfair Place BSP CSV skipped for %s (%s): %s", date_str, place_url, exc)
+                continue
+            if not place_csv or "<html" in place_csv[:400].lower():
+                continue
             for row in csv.DictReader(io.StringIO(place_csv)):
+                if not self._row_matches_au_date(row, dt, expected_tokens):
+                    continue
                 sel_name = normalize_horse_name(row.get("selection_name") or "")
                 if not sel_name:
                     continue
@@ -123,12 +154,14 @@ class BetfairBspSource:
                         "selection_name": row.get("selection_name") or "",
                         "menu_hint": row.get("menu_hint") or "",
                         "event_name": row.get("event_name") or "",
+                        "event_dt": row.get("event_dt") or "",
                         "win_bsp": None,
                         "win_lose": 0,
                         "ppwap": None,
                         "place_bsp": round(pbsp, 2),
                     }
                 place_hits += 1
+        if place_hits:
             logger.info("Loaded %d Betfair Place BSP records for %s", place_hits, date_str)
 
         return lookup

@@ -20,6 +20,53 @@ PRIMARY_MODEL = "gemini-3.1-flash-lite"
 FALLBACK_MODEL = "gemini-2.5-flash-lite"
 MIN_GEMINI_SPACING_SECONDS = 10.0
 
+_JARGON_BLOCK_RE = re.compile(
+    r"\b(?:bayes(?:\s+sr)?|no-?vig|model\s+lean|fair\s+market|\+?ev\b|rating\s+\d+(?:\.\d+)?/100|rated\s+\$\d)",
+    re.IGNORECASE,
+)
+_DANGLING_PREP_RE = re.compile(
+    r"\s+\b(?:at|in|for|of|to|by|with|on|from|into|over|under|as|and|or|the|a|an)\s*$",
+    re.IGNORECASE,
+)
+
+
+def sanitize_race_preview(raw: Any, max_chars: int = 650) -> Optional[str]:
+    """
+    Strictly validate and sanitize an optional Gemini-generated `race_preview`.
+    Returns `None` if empty, too short (<40 chars), or polluted with modelling jargon
+    so the frontend gracefully falls back to its deterministic preview.
+    """
+    try:
+        if not isinstance(raw, str):
+            return None
+        text = re.sub(r"\s+", " ", raw).strip()
+        # Strip accidental markdown bolding (frontend bolds #tab Name tokens safely via JSX)
+        text = text.replace("**", "").replace("__", "").strip()
+        if len(text) < 40:
+            return None
+        if _JARGON_BLOCK_RE.search(text):
+            return None
+        if len(text) > max_chars:
+            cut = text[: max_chars - 1]
+            last_period = cut.rfind(".")
+            if last_period >= int(max_chars * 0.55):
+                text = cut[: last_period + 1].strip()
+            else:
+                sp = cut.rfind(" ")
+                text = (cut[:sp] if sp > int(max_chars * 0.6) else cut).rstrip(",;:- ")
+        trailing_punct = text[-1] if text and text[-1] in ".!?" else ""
+        body = text[:-1].strip() if trailing_punct else text
+        for _ in range(3):
+            cleaned = _DANGLING_PREP_RE.sub("", body).rstrip(",;:- ").strip()
+            if cleaned == body:
+                break
+            body = cleaned
+        if len(body) < 40:
+            return None
+        return f"{body}{trailing_punct or '.'}"
+    except Exception:
+        return None
+
 
 class GeminiBatchAnalyzer:
     """
@@ -116,8 +163,12 @@ class GeminiBatchAnalyzer:
             "for every runner discussed or implicated in venue/race previews, market movers, stable mail, or trackwork notes, assign a grounded non-neutral score (!= 5.0, e.g. 5.6-8.2 positive or 3.0-4.4 negative) "
             "citing the exact outlet/channel and cue; reserve 5.0 strictly for runners not discussed or implicated.\n"
             "4. For non-NSW runners with neutral 5.0 gaps in recent_trials, gear_changes, or injury_history, if TURF_PRESS_RSS_INTEL or race_preview_note explicitly reports a grounded pre-race trial/jumpout, gear addition/removal, or vet/injury update, score that factor and cite the source.\n"
-            "5. Return valid JSON ONLY matching this exact schema:\n"
-            '{"races": [{"race_id": "string", "race_summary": "1-2 sentence synthesis", "runners": [{'
+            "5. Also write an optional `race_preview` per race: a natural, plain-English 3-5 sentence Australian racing preview covering genuine expected tempo/pace, the #1 top pick angle (citing `#tab Horse Name`), the main danger (`#tab Horse Name`), and 1-2 other key chances. "
+            "STRICT `race_preview` RULES: raw plain text ONLY (no markdown asterisks); ZERO modelling jargon (never write 'Rating X/100', 'Bayes', 'EV', 'no-vig', 'fair market', 'model lean', or 'rated $X'); "
+            "ZERO repetitive rail/pent/calm-wind header boilerplate (mention track or wind ONLY if extreme Heavy surface or strong wind); ZERO bracket dumps; ZERO trailing dangling prepositions.\n"
+            "6. ALTERNATE-RACE SCRATCHING GUARD: Every runner in this payload is ACTIVE in today's race. NEVER penalize an active runner (on stewards_comments, injury_history, trainer_jockey_commentary, or turf_press_intel) simply because form/news text mentions it was scratched from a different race or venue to run here instead.\n"
+            "7. Return valid JSON ONLY matching this exact schema:\n"
+            '{"races": [{"race_id": "string", "race_summary": "1-2 sentence synthesis", "race_preview": "3-5 sentence natural Australian racing preview citing #tab Horse Name", "runners": [{'
             '"runner_number": 1, "summary_note": "1 concise sentence", '
             '"factor_overrides": {"pedigree_suitability": {"score": 6.5, "reason": "..."}, '
             '"stewards_comments": {"score": 5.0, "reason": "No data available"}, '
@@ -183,6 +234,12 @@ class GeminiBatchAnalyzer:
                     continue
                 race["ai_summary"] = (ai_r.get("race_summary") or "").strip()
                 race["ai_model"] = used_model
+                try:
+                    clean_preview = sanitize_race_preview(ai_r.get("race_preview"))
+                    if clean_preview:
+                        race["race_preview"] = clean_preview
+                except Exception:
+                    pass
                 self._apply_validated_overrides(race, ai_r, youtube_transcript, news_intel=news_intel)
                 updated_count += 1
 

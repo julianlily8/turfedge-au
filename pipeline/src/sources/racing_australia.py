@@ -177,6 +177,173 @@ def match_ra_meeting_key(
     return best_key if best_score >= 0.55 else None
 
 
+_TRACK_COND_RE = re.compile(
+    r"\b(Good\s*[1-4]|Soft\s*[5-7]|Heavy\s*(?:10|[89])|Firm\s*[12]|Synth(?:etic)?|Fast|Dead\s*[45]|Slow\s*[67])\b",
+    re.IGNORECASE,
+)
+_CLASS_LABEL_RE = re.compile(
+    r"\b(BM\s*\d+|0\s*-\s*\d+|CL[1-6]|Class\s*[1-6]|MDN-?SW|MDN|Maiden|G[123]|Group\s*[123]|LR|Listed|OPEN|HCP|WFA|SWP|2YO|3YO|F&M|C&G)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_track_cond_token(raw: str) -> str:
+    s = re.sub(r"\s+", "", (raw or "").strip())
+    if not s:
+        return ""
+    if s.lower().startswith("synth"):
+        return "Synth"
+    return s[0].upper() + s[1:].lower()
+
+
+def _parse_ra_start_row(pos_raw_html: str, rem_raw_html: str, cutoff_dt: Any) -> Optional[Tuple[bool, Dict[str, Any], Dict[str, Any]]]:
+    """
+    Parse one <tr class="OddRow|EvenRow"> from RA FreeFields `horse-last-start` or `HorseFullForm.aspx`.
+    Returns `(is_trial, legacy_run_dict, recent_history_entry)` or `None` if invalid / `date >= cutoff_dt`.
+    """
+    pos_txt = _strip_tags(pos_raw_html).replace("\xa0", " ")
+    rem_txt = _strip_tags(rem_raw_html).replace("\xa0", " ")
+
+    dv_m = re.search(r"^([A-Z0-9][A-Z0-9\s]{1,12}?)\s+(\d{1,2}[A-Z][a-z]{2}\d{2})\b", rem_txt)
+    if not dv_m:
+        return None
+    venue_code = re.sub(r"\s+", " ", dv_m.group(1)).strip()
+    run_iso = _parse_ddmonyy_iso(dv_m.group(2))
+    if not run_iso:
+        return None
+
+    try:
+        run_dt = datetime.strptime(run_iso, "%Y-%m-%d").date()
+    except ValueError:
+        return None
+    if run_dt >= cutoff_dt:
+        return None
+
+    rem_low = rem_txt.lower()
+    is_trial = bool(
+        re.search(r"(?:^|\b)[TJ]\s*\d+\s+of\s+\d+", pos_txt)
+        or re.search(r"<font[^>]*>\s*[TJ]\s*</font>", pos_raw_html, re.I)
+        or "-bt" in rem_low
+        or "barrier trial" in rem_low
+        or "jump out" in rem_low
+        or "jumpout" in rem_low
+    )
+    is_jumpout = bool(
+        "jump out" in rem_low or "jumpout" in rem_low or re.search(r">J<", pos_raw_html) or re.search(r"(?:^|\b)J\s*\d+\s+of\s+\d+", pos_txt)
+    )
+    trial_kind = "JumpOut" if is_jumpout else "Barrier Trial"
+
+    pof_m = re.search(r"(\d+)\s+of\s+(\d+)", pos_txt, re.I)
+    finish_pos = int(pof_m.group(1)) if pof_m else 99
+    starters = int(pof_m.group(2)) if pof_m else 0
+
+    dist_m = re.search(r"\b(\d{3,4})m\b", rem_txt)
+    dist_val = int(dist_m.group(1)) if dist_m else 0
+
+    cond_m = _TRACK_COND_RE.search(rem_txt)
+    track_cond = _normalize_track_cond_token(cond_m.group(1)) if cond_m else ""
+
+    class_m = _CLASS_LABEL_RE.search(rem_txt[dv_m.end():])
+    class_lbl = re.sub(r"\s+", " ", class_m.group(1)).strip() if class_m else ""
+
+    # Margin: never default to 0.0L for non-winning runs/trials (finish_pos > 1)
+    margin_m = re.search(r"(?:,|\s)(\d+(?:\.\d+)?)L\b", rem_txt)
+    margin_val: Optional[float] = round(float(margin_m.group(1)), 2) if margin_m else (0.0 if finish_pos == 1 else None)
+    if margin_val == 0.0 and finish_pos > 1:
+        margin_val = None
+
+    sp_m = re.search(r"\$(\d+(?:\.\d+)?)", rem_txt)
+    sp_val = round(float(sp_m.group(1)), 2) if sp_m and float(sp_m.group(1)) > 1.0 else None
+
+    wt_m = re.search(r"\b(\d{2}(?:\.\d)?)kg\b", rem_txt, re.I)
+    wt_val = round(float(wt_m.group(1)), 1) if wt_m else None
+
+    bar_m = re.search(r"\b(?:Bar|Br)\.?\s*(\d{1,2})\b", rem_txt, re.I)
+    bar_val = int(bar_m.group(1)) if bar_m else None
+
+    rh_entry: Dict[str, Any] = {
+        "type": ("jumpout" if is_jumpout else "trial") if is_trial else "race",
+        "date": run_iso,
+        "track": venue_code,
+    }
+    if dist_val > 0:
+        rh_entry["distance_m"] = dist_val
+    if track_cond:
+        rh_entry["track_condition"] = track_cond
+    if class_lbl and not is_trial:
+        rh_entry["class_label"] = class_lbl
+    if 0 < finish_pos < 99:
+        rh_entry["finish_pos"] = finish_pos
+    if starters > 0:
+        rh_entry["field_size"] = starters
+    if margin_val is not None:
+        rh_entry["margin_l"] = margin_val
+    if bar_val is not None and bar_val > 0:
+        rh_entry["barrier"] = bar_val
+    if wt_val is not None and wt_val > 0:
+        rh_entry["weight_kg"] = wt_val
+    if sp_val is not None and not is_trial:
+        rh_entry["starting_price"] = sp_val
+
+    if is_trial:
+        legacy: Dict[str, Any] = {
+            "date": run_iso,
+            "venue": venue_code,
+            "position": finish_pos,
+            "starters": starters,
+            "distance": dist_val,
+            "kind": trial_kind,
+            "source": f"Racing Australia {trial_kind}",
+        }
+        if margin_val is not None:
+            legacy["margin"] = margin_val
+        if track_cond:
+            legacy["track_condition"] = track_cond
+    else:
+        legacy = {
+            "start_date": run_iso,
+            "date": run_iso,
+            "venue": venue_code,
+            "position": finish_pos,
+            "starters": starters,
+            "distance": dist_val,
+            "source": "Racing Australia Form",
+        }
+        if margin_val is not None:
+            legacy["margin"] = margin_val
+        if track_cond:
+            legacy["track_condition"] = track_cond
+        if class_lbl:
+            legacy["class_label"] = class_lbl
+
+    return is_trial, legacy, rh_entry
+
+
+def parse_ra_horse_full_form_html(html_text: str, race_date_str: str, max_items: int = 10) -> List[Dict[str, Any]]:
+    """Parse up to `max_items` pre-race `recent_history` rows from RA `HorseFullForm.aspx` (strict date < race_date)."""
+    if not html_text:
+        return []
+    cutoff_dt = datetime.strptime(race_date_str[:10], "%Y-%m-%d").date()
+    rows_html = re.findall(r"<tr[^>]*class=['\"](?:Odd|Even)Row['\"][^>]*>(.*?)</tr>", html_text, re.I | re.S)
+    entries: List[Dict[str, Any]] = []
+    seen = set()
+    for row_html in rows_html:
+        pos_td_m = re.search(r"<td[^>]*class=['\"]Pos['\"][^>]*>(.*?)</td>", row_html, re.I | re.S)
+        rem_td_m = re.search(r"<td[^>]*class=['\"]remain['\"][^>]*>(.*?)</td>", row_html, re.I | re.S)
+        if not pos_td_m or not rem_td_m:
+            continue
+        parsed = _parse_ra_start_row(pos_td_m.group(1), rem_td_m.group(1), cutoff_dt)
+        if not parsed:
+            continue
+        _, _, rh = parsed
+        key = (rh["type"], rh["date"], rh["track"], rh.get("finish_pos"))
+        if key not in seen:
+            seen.add(key)
+            entries.append(rh)
+    entries.sort(key=lambda x: x["date"], reverse=True)
+    return entries[:max_items]
+
+
 def parse_ra_form_html(html_text: str, race_date_str: str) -> Dict[str, Any]:
     """
     Parse Racing Australia FreeFields Form.aspx HTML into structured per-runner form records:
@@ -234,6 +401,7 @@ def parse_ra_form_html(html_text: str, race_date_str: str) -> Dict[str, Any]:
 
             past_runs: List[Dict[str, Any]] = []
             trial_runs: List[Dict[str, Any]] = []
+            recent_history: List[Dict[str, Any]] = []
 
             last_start_m = re.search(
                 r"<table[^>]*class=['\"]horse-last-start['\"][^>]*>(.*?)</table>", chunk, re.I | re.S
@@ -245,79 +413,20 @@ def parse_ra_form_html(html_text: str, race_date_str: str) -> Dict[str, Any]:
                     rem_td_m = re.search(r"<td[^>]*class=['\"]remain['\"][^>]*>(.*?)</td>", row_html, re.I | re.S)
                     if not pos_td_m or not rem_td_m:
                         continue
-
-                    pos_raw_html = pos_td_m.group(1)
-                    pos_txt = _strip_tags(pos_raw_html).replace("\xa0", " ")
-                    rem_txt = _strip_tags(rem_td_m.group(1)).replace("\xa0", " ")
-
-                    # Extract date (DDMonYY) and venue code from remain text (e.g. 'BDGO 13May26', 'K GR 03Nov26')
-                    dv_m = re.search(r"^([A-Z0-9][A-Z0-9\s]{1,12}?)\s+(\d{1,2}[A-Z][a-z]{2}\d{2})\b", rem_txt)
-                    if not dv_m:
+                    parsed_row = _parse_ra_start_row(pos_td_m.group(1), rem_td_m.group(1), cutoff_dt)
+                    if not parsed_row:
                         continue
-                    venue_code = re.sub(r"\s+", " ", dv_m.group(1)).strip()
-                    run_iso = _parse_ddmonyy_iso(dv_m.group(2))
-                    if not run_iso:
-                        continue
-
-                    # STRICT ZERO-LOOKAHEAD GUARD: drop any run/trial dated >= race_date_str
-                    try:
-                        run_dt = datetime.strptime(run_iso, "%Y-%m-%d").date()
-                    except ValueError:
-                        continue
-                    if run_dt >= cutoff_dt:
-                        continue
-
-                    # Determine whether row is a Barrier Trial ('T') or JumpOut ('J') vs official Race Start
-                    rem_low = rem_txt.lower()
-                    is_trial = bool(
-                        re.search(r"(?:^|\b)[TJ]\s*\d+\s+of\s+\d+", pos_txt)
-                        or re.search(r"<font[^>]*>\s*[TJ]\s*</font>", pos_raw_html, re.I)
-                        or "-bt" in rem_low
-                        or "barrier trial" in rem_low
-                        or "jump out" in rem_low
-                        or "jumpout" in rem_low
-                    )
-                    trial_kind = "JumpOut" if ("jump out" in rem_low or "jumpout" in rem_low or re.search(r">J<", pos_raw_html)) else "Barrier Trial"
-
-                    pof_m = re.search(r"(\d+)\s+of\s+(\d+)", pos_txt, re.I)
-                    finish_pos = int(pof_m.group(1)) if pof_m else 99
-                    starters = int(pof_m.group(2)) if pof_m else 0
-
-                    dist_m = re.search(r"\b(\d{3,4})m\b", rem_txt)
-                    dist_val = int(dist_m.group(1)) if dist_m else 0
-
-                    margin_m = re.search(r",\s*(\d+(?:\.\d+)?)L\b", rem_txt)
-                    margin_val = float(margin_m.group(1)) if margin_m else 0.0
-
+                    is_trial, legacy_rec, rh_rec = parsed_row
+                    recent_history.append(rh_rec)
                     if is_trial:
-                        trial_runs.append(
-                            {
-                                "date": run_iso,
-                                "venue": venue_code,
-                                "position": finish_pos,
-                                "starters": starters,
-                                "distance": dist_val,
-                                "margin": round(margin_val, 2),
-                                "kind": trial_kind,
-                                "source": f"Racing Australia {trial_kind}",
-                            }
-                        )
+                        trial_runs.append(legacy_rec)
                     else:
-                        past_runs.append(
-                            {
-                                "start_date": run_iso,
-                                "date": run_iso,
-                                "venue": venue_code,
-                                "position": finish_pos,
-                                "starters": starters,
-                                "distance": dist_val,
-                                "margin": round(margin_val, 2),
-                                "source": "Racing Australia Form",
-                            }
-                        )
+                        past_runs.append(legacy_rec)
 
             past_runs.sort(key=lambda x: x["date"], reverse=True)
             trial_runs.sort(key=lambda x: x["date"], reverse=True)
+            recent_history.sort(key=lambda x: x["date"], reverse=True)
+            recent_history = recent_history[:10]
 
             days_since_run: Optional[int] = None
             if past_runs:
@@ -345,6 +454,7 @@ def parse_ra_form_html(html_text: str, race_date_str: str) -> Dict[str, Any]:
                 "is_debutant": is_debutant,
                 "past_runs": past_runs,
                 "trial_runs": trial_runs,
+                "recent_history": recent_history,
                 "days_since_last_run": days_since_run,
                 "days_since_last_trial": days_since_trial,
             }
@@ -499,3 +609,19 @@ class RacingAustraliaFormSource:
                 break
 
         return {"by_race_and_name": {}, "by_name": {}, "race_count": 0, "runner_count": 0, "key": primary_key, "http_ok": False}
+
+    def fetch_horse_full_form(self, horsecode: str, race_date_str: str, max_items: int = 10) -> List[Dict[str, Any]]:
+        """Fetch up to `max_items` pre-race `recent_history` rows via RA `HorseFullForm.aspx` (respects challenge abort)."""
+        if not horsecode or self._challenge_hit:
+            return []
+        url = f"{RA_FREEFIELDS_BASE}/HorseFullForm.aspx?horsecode={quote(horsecode)}"
+        try:
+            html_text = self.http.get_text(url, headers=RA_BROWSER_HEADERS, allow_404=True)
+            if html_text and _ANTI_BOT_CHALLENGE_RE.search(html_text[:4000]):
+                self._challenge_hit = True
+                logger.warning("RA HorseFullForm.aspx returned anti-bot challenge; aborting further RA requests.")
+                return []
+            return parse_ra_horse_full_form_html(html_text or "", race_date_str=race_date_str, max_items=max_items)
+        except Exception as exc:
+            logger.debug("RA HorseFullForm.aspx failed for %s: %s", horsecode, exc)
+            return []

@@ -105,6 +105,11 @@ COUNTRY_TRACK_META: Dict[str, Dict[str, Any]] = {
         "turning": "Clockwise", "home_straight_m": 400, "home_straight_bearing": 170,
         "historical_bias": "Spacious Cluden Park circuit with fair 400m straight.",
     },
+    "warwick": {
+        "name": "Warwick", "state": "QLD", "lat": -28.2150, "lon": 152.0350, "bom_geohash": "r7h0k5",
+        "turning": "Clockwise", "home_straight_m": 340, "home_straight_bearing": 180,
+        "historical_bias": "Tighter Darling Downs turf circuit favouring on-pace runners and inside draws.",
+    },
     "kalgoorlie": {
         "name": "Kalgoorlie", "state": "WA", "lat": -30.7689, "lon": 121.4814, "bom_geohash": "qdfx4m",
         "turning": "Anti-clockwise", "home_straight_m": 360, "home_straight_bearing": 180,
@@ -144,16 +149,46 @@ def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-")
 
 
-def match_track(meeting_name: str, tracks: Optional[Dict[str, Dict[str, Any]]] = None) -> Optional[Tuple[str, Dict[str, Any]]]:
-    """Match a Ladbrokes meeting name against the Australian Metro & Provincial track directory."""
+def match_track(
+    meeting_name: str,
+    tracks: Optional[Dict[str, Dict[str, Any]]] = None,
+    state: Optional[str] = None,
+) -> Optional[Tuple[str, Dict[str, Any]]]:
+    """
+    Match a Ladbrokes meeting name against the Australian Metro & Provincial track directory.
+    Enforces state consistency whenever `state` is supplied so e.g. QLD 'Warwick' NEVER
+    collides with NSW 'Warwick Farm'.
+    """
     tracks = tracks or load_au_tracks()
     norm = meeting_name.strip().lower()
+    st_up = (state or "").strip().upper()
+    if st_up in ("AUS", ""):
+        st_up = ""
+
+    def _state_compatible(info: Dict[str, Any]) -> bool:
+        if not st_up:
+            return True
+        info_st = str(info.get("state") or "").strip().upper()
+        return (not info_st) or (info_st == st_up)
+
+    # Pass 1: exact slug or exact alias match (state-checked)
+    norm_slug = slugify(norm)
     for slug, info in tracks.items():
-        if slug == slugify(norm):
+        if not _state_compatible(info):
+            continue
+        if slug == norm_slug:
             return slug, info
         for alias in info.get("aliases", []):
+            if norm == alias.strip().lower():
+                return slug, info
+
+    # Pass 2: substring alias match (strictly state-checked; never let bare 'warwick' match 'warwick farm')
+    for slug, info in tracks.items():
+        if not _state_compatible(info):
+            continue
+        for alias in info.get("aliases", []):
             a_norm = alias.strip().lower()
-            if norm == a_norm or a_norm in norm or norm in a_norm:
+            if a_norm in norm or (norm in a_norm and len(norm.split()) >= len(a_norm.split())):
                 return slug, info
     return None
 
@@ -165,6 +200,83 @@ def _safe_float(val: Any, default: float = 0.0) -> float:
         return float(str(val).replace("$", "").replace(",", "").replace("kg", "").strip())
     except (ValueError, TypeError):
         return default
+
+
+def extract_clean_price_flucs(
+    raw_flucs: Any,
+    opening_win: float = 0.0,
+    live_win: float = 0.0,
+    max_points: int = 8,
+) -> List[float]:
+    """
+    Non-fatally extract and normalize up to `max_points` (default 8) meaningful price fluctuation
+    points (> $1.00), deduplicating consecutive identical prices while preserving the opening price
+    and the most recent moves.
+    """
+    try:
+        cap = max(2, int(max_points))
+        raw_vals: List[float] = []
+        if isinstance(raw_flucs, (list, tuple)):
+            for item in raw_flucs:
+                val = _safe_float(item, 0.0)
+                if val > 1.0:
+                    raw_vals.append(round(val, 2))
+
+        open_v = round(_safe_float(opening_win, 0.0), 2)
+        live_v = round(_safe_float(live_win, 0.0), 2)
+
+        if open_v > 1.0 and (not raw_vals or abs(raw_vals[0] - open_v) >= 0.01):
+            raw_vals.insert(0, open_v)
+        if live_v > 1.0 and (not raw_vals or abs(raw_vals[-1] - live_v) >= 0.01):
+            raw_vals.append(live_v)
+
+        deduped: List[float] = []
+        for p in raw_vals:
+            if not deduped or abs(deduped[-1] - p) >= 0.01:
+                deduped.append(p)
+
+        if len(deduped) > cap:
+            deduped = [deduped[0]] + deduped[-(cap - 1) :]
+        return deduped
+    except Exception:
+        return []
+
+
+def append_price_history_snapshot(
+    existing_history: Any,
+    price: Any,
+    ts_iso: str,
+    max_points: int = 12,
+) -> List[Dict[str, Any]]:
+    """
+    Non-fatally append a `{ts, price}` snapshot to a runner's capped `price_history` list
+    only when `price > 1.0` and differs from the last recorded price by >= $0.01.
+    Preserves the earliest snapshot alongside the most recent moves when trimming.
+    """
+    try:
+        cap = max(2, int(max_points))
+        cleaned: List[Dict[str, Any]] = []
+        if isinstance(existing_history, list):
+            for entry in existing_history:
+                if not isinstance(entry, dict):
+                    continue
+                p = round(_safe_float(entry.get("price"), 0.0), 2)
+                ts = str(entry.get("ts") or "").strip()
+                if p > 1.0 and ts:
+                    if not cleaned or abs(cleaned[-1]["price"] - p) >= 0.01:
+                        cleaned.append({"ts": ts, "price": p})
+
+        new_p = round(_safe_float(price, 0.0), 2)
+        ts_clean = str(ts_iso or "").strip()
+        if new_p > 1.0 and ts_clean:
+            if not cleaned or abs(cleaned[-1]["price"] - new_p) >= 0.01:
+                cleaned.append({"ts": ts_clean, "price": new_p})
+
+        if len(cleaned) > cap:
+            cleaned = [cleaned[0]] + cleaned[-(cap - 1) :]
+        return cleaned
+    except Exception:
+        return []
 
 
 def _parse_allowance(runner: Dict[str, Any]) -> float:
@@ -425,7 +537,7 @@ class LadbrokesSource:
             total_prize_money = 0.0
             max_race_prize_money = 0.0
 
-            matched = match_track(name, self.tracks)
+            matched = match_track(name, self.tracks, state=state)
             if matched:
                 slug, track_meta = matched
                 tier = track_meta["tier"]
@@ -510,10 +622,17 @@ class LadbrokesSource:
         runners: List[Dict[str, Any]] = []
         for r in runners_raw:
             odds = r.get("odds") or {}
-            flucs = [float(x) for x in (r.get("flucs") or []) if _safe_float(x) > 0]
+            raw_flucs_arr = r.get("flucs") or r.get("price_flucs") or r.get("Flucs") or []
+            flucs = [float(x) for x in raw_flucs_arr if _safe_float(x) > 0]
             fixed_win = _safe_float(odds.get("fixed_win"), 0.0)
             fixed_place = _safe_float(odds.get("fixed_place"), 0.0)
             opening_win = flucs[0] if flucs else fixed_win
+            price_flucs = extract_clean_price_flucs(
+                raw_flucs_arr,
+                opening_win=opening_win,
+                live_win=fixed_win,
+                max_points=8,
+            )
 
             weight_obj = r.get("weight") or {}
             allocated_w = _safe_float(weight_obj.get("allocated"), 57.0)
@@ -581,6 +700,7 @@ class LadbrokesSource:
                     "live_win": fixed_win,
                     "live_place": fixed_place,
                     "flucs": flucs,
+                    "price_flucs": price_flucs,
                     "speedmap_label": (speedmap.get("label") or "").strip(),
                     "settling_lengths": _safe_float(speedmap.get("settling_lengths"), -1.0),
                     "settling_position": int(_safe_float(speedmap.get("settling_position") or speedmap.get("position"), 0)),

@@ -575,6 +575,7 @@ def settle_race(
     scratched_numbers: Optional[set] = None,
     top_fluc_by_runner: Optional[Dict[int, float]] = None,
     compute_shadow_v1: bool = True,
+    final_sp_by_runner: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Settle all pre-race recommendations on standardized $10 unit stakes.
@@ -600,6 +601,11 @@ def settle_race(
 
     top4_order = [r["runner_number"] for r in sorted(results, key=lambda x: x["position"])[:4]]
     best_tote_win = dividends.get("best_tote_win") or {}
+    final_sp_map: Dict[str, Any] = dict(race.get("final_sp_by_runner") or {})
+    if isinstance(final_sp_by_runner, dict):
+        for k_sp, v_sp in final_sp_by_runner.items():
+            if v_sp is not None:
+                final_sp_map[str(k_sp)] = v_sp
 
     win_sel = race.get("win_selection")
     win_bet = None
@@ -641,7 +647,25 @@ def settle_race(
                 )
         else:
             tote_div = float(best_tote_win.get(str(rn)) or 0.0)
-            sp_div = tote_div if tote_div > 1.0 else float(win_sel.get("live_price") or win_sel.get("opening_price") or 0.0)
+            # Same-pool CLV rule: `tote_sp` stores Fixed SP (`final_sp_by_runner`) consistently across
+            # BOTH winners and losers wherever available (falling back to One Pool `best_tote_win` only
+            # when Fixed SP is absent), while `one_pool_win_div` preserves the One Pool win dividend and
+            # `effective_odds` continues settling winning bets on `tote_div` (zero P/L drift).
+            closing_sp_val = float(final_sp_map.get(str(rn)) or 0.0)
+            if closing_sp_val > 1.0:
+                recorded_tote_sp = closing_sp_val
+                tote_sp_source = "fixed_sp"
+            elif tote_div > 1.0:
+                recorded_tote_sp = tote_div
+                tote_sp_source = "one_pool_win_div"
+            else:
+                recorded_tote_sp = 0.0
+                tote_sp_source = None
+            sp_div = (
+                tote_div
+                if tote_div > 1.0
+                else (closing_sp_val if closing_sp_val > 1.0 else float(win_sel.get("live_price") or win_sel.get("opening_price") or 0.0))
+            )
 
             bsp_entry = bsp_lookup.get(normalize_horse_name(win_sel.get("name") or ""))
             win_bsp = bsp_entry.get("win_bsp") if bsp_entry else None
@@ -690,7 +714,9 @@ def settle_race(
                 "scratched": is_scratched,
                 "finish_position": finish_pos,
                 "settled_odds": round(effective_odds, 2),
-                "tote_sp": round(tote_div, 2) if tote_div > 0 else None,
+                "tote_sp": round(recorded_tote_sp, 2) if recorded_tote_sp > 1.0 else None,
+                "tote_sp_source": tote_sp_source,
+                "one_pool_win_div": round(tote_div, 2) if tote_div > 1.0 else None,
                 "betfair_bsp": win_bsp,
                 "top_fluc": top_fluc_val,
                 "top_fluc_return": tf_ret,
@@ -871,6 +897,7 @@ def settle_race(
                 scratched_numbers=scratched_set,
                 top_fluc_by_runner=top_fluc_map,
                 compute_shadow_v1=False,
+                final_sp_by_runner=final_sp_map,
             )
             v11_top_num = int((win_sel or {}).get("runner_number") or 0)
             v10_sel = shadow_pricing.get("win_selection") or {}

@@ -68,6 +68,23 @@ def _needs_position_or_false_void_repair(race: Dict[str, Any], settlement: Optio
     return False
 
 
+def _needs_tote_sp_backfill(settlement: Optional[Dict[str, Any]]) -> bool:
+    """Return True if a non-void settled race is still missing official closing tote_sp (primary or shadow)."""
+    if not isinstance(settlement, dict):
+        return False
+    wa = settlement.get("win_all")
+    if isinstance(wa, dict) and not wa.get("void") and not wa.get("scratched") and not wa.get("skipped"):
+        sp = wa.get("tote_sp")
+        if sp is None or float(sp or 0.0) <= 1.0:
+            return True
+    sh_wa = (settlement.get("shadow_v1_0") or {}).get("win_all")
+    if isinstance(sh_wa, dict) and not sh_wa.get("void") and not sh_wa.get("scratched") and not sh_wa.get("skipped"):
+        sh_sp = sh_wa.get("tote_sp")
+        if sh_sp is None or float(sh_sp or 0.0) <= 1.0:
+            return True
+    return False
+
+
 def _settled_within_hours(race: Dict[str, Any], now_utc: datetime, hours: float = 48.0) -> bool:
     """Return True if a settled race was settled (or jumped) within the last `hours` hours."""
     ts = race.get("settled_at") or (race.get("settlement") or {}).get("settled_at") or race.get("advertised_start") or ""
@@ -88,8 +105,13 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
     ladbrokes = LadbrokesSource(http)
     betfair = BetfairBspSource(http)
 
-    # Fetch Betfair daily BSP CSV once per date (returns empty dict gracefully if not yet published)
-    bsp_lookup = betfair.fetch_daily_bsp(date_str)
+    # Fetch Betfair daily BSP CSV once per date — gracefully warn/skip on Cloudflare 403 or unpublished 404
+    # so BSP network blocks never fail or mask race settlement success.
+    try:
+        bsp_lookup = betfair.fetch_daily_bsp(date_str)
+    except Exception as exc:
+        logger.warning("Betfair BSP fetch skipped for %s (non-fatal): %s", date_str, exc)
+        bsp_lookup = {}
 
     by_meeting: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
     settled_updates = 0
@@ -146,10 +168,18 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
         bsp_reconciled = bool(existing_settlement.get("bsp_reconciled"))
         missing_exotic_div = _has_missing_exotic_dividend(existing_settlement)
         needs_pos_repair = _needs_position_or_false_void_repair(race, existing_settlement)
+        needs_sp_backfill = already_settled and within_48h and _needs_tote_sp_backfill(existing_settlement)
+        existing_fsp = race.get("final_sp_by_runner") or {}
+        wa_rn = str((existing_settlement.get("win_all") or {}).get("runner_number") or "")
+        sh_rn = str(((existing_settlement.get("shadow_v1_0") or {}).get("win_all") or {}).get("runner_number") or "")
+        has_stored_sp_for_catchup = bool(
+            (not wa_rn or float(existing_fsp.get(wa_rn) or 0.0) > 1.0)
+            and (not sh_rn or float(existing_fsp.get(sh_rn) or 0.0) > 1.0)
+        )
 
         # Re-process if:
         # 1) Not settled yet (and not already marked Abandoned) and either recovered post-jump or past jump time, OR
-        # 2) Settled within the past 48h and missing an exotic dividend / needs false-void or full-position refresh, OR
+        # 2) Settled within the past 48h and missing an exotic dividend / needs false-void or full-position refresh / missing late tote_sp, OR
         # 3) Settled within the past 48h and Betfair BSP CSV is now available.
         needs_fetch = (
             (
@@ -161,10 +191,12 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
                 )
             )
             or (within_48h and (missing_exotic_div or needs_pos_repair))
+            or (needs_sp_backfill and not has_stored_sp_for_catchup)
         )
         needs_bsp_enrich = (already_settled and within_48h and not bsp_reconciled and bool(bsp_lookup))
+        needs_sp_local_enrich = needs_sp_backfill and has_stored_sp_for_catchup
 
-        if not needs_fetch and not needs_bsp_enrich:
+        if not needs_fetch and not needs_bsp_enrich and not needs_sp_local_enrich:
             by_meeting[slug].append(race)
             continue
 
@@ -244,6 +276,7 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
             bsp_lookup=bsp_lookup,
             scratched_numbers=scratched_numbers,
             top_fluc_by_runner=top_fluc_by_runner,
+            final_sp_by_runner=final_sp_by_runner,
         )
         now_iso = datetime.now(timezone.utc).isoformat()
         settlement_doc["settled_at"] = race.get("settled_at") or now_iso

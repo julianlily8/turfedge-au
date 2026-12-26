@@ -539,16 +539,17 @@ def compute_meeting_bias(
         }
 
     n = valid_races
-    if on_pace_wins >= max(2, int(n * 0.6)):
+    bias_min_wins = max(2, math.ceil(n * 0.6))
+    if on_pace_wins >= bias_min_wins:
         pace_bias = "On-Pace"
-    elif closer_wins >= max(2, int(n * 0.6)):
+    elif closer_wins >= bias_min_wins:
         pace_bias = "Swoopers"
     else:
         pace_bias = "Neutral"
 
-    if inside_wins >= max(2, int(n * 0.6)):
+    if inside_wins >= bias_min_wins:
         barrier_bias = "Inside"
-    elif outside_wins >= max(2, int(n * 0.6)):
+    elif outside_wins >= bias_min_wins:
         barrier_bias = "Outside"
     else:
         barrier_bias = "Neutral"
@@ -1319,27 +1320,42 @@ def score_race_23pt(
         if trials:
             t0 = trials[0]
             t_pos = int(t0.get("position") or t0.get("finishing_position") or t0.get("finish_position") or 5)
-            t_margin = float(t0.get("margin") or t0.get("margin_length") or 0.0)
+            t_margin_raw = t0.get("margin") if t0.get("margin") is not None else t0.get("margin_length")
+            t_margin: Optional[float] = None
+            if t_margin_raw is not None:
+                try:
+                    mv = float(t_margin_raw)
+                    # Never treat defaulted 0.0L as a real margin for non-winning trials/jumpouts (finish_pos > 1)
+                    if mv > 0.0 or t_pos == 1:
+                        t_margin = mv
+                except (TypeError, ValueError):
+                    t_margin = None
             t_venue = t0.get("venue") or t0.get("track") or r.get("state") or "AUS"
+            t_kind_str = f"{t0.get('kind') or ''} {t0.get('source') or ''}".lower()
+            is_jumpout = "jump" in t_kind_str
+            trial_lbl = "jumpout" if is_jumpout else "barrier trial"
+            trial_plural = "jumpout(s)" if is_jumpout else "trial(s)"
             t_iso = _parse_run_iso_date(t0)
             t_days = _days_between_iso(t_iso, race_date)
             t_date = t_iso or t0.get("date") or "recent"
             recency_adj = 0.3 if (t_days is not None and t_days <= 28) else (-0.3 if (t_days is not None and t_days > 60) else 0.0)
             has_recent_cleared_trial = (t_days is None) or (t_days <= 60)
             recency_lbl = f", {t_days}d ago" if t_days is not None else ""
+            margin_lbl = f", {t_margin:.1f}L margin" if t_margin is not None else ""
 
             if t_pos == 1:
                 t_score = 8.4 + recency_adj
-                t_reason = f"Won {t_venue} barrier trial ({t_date}{recency_lbl}) cleanly ({len(trials)} recent trial(s))."
+                t_reason = f"Won {t_venue} {trial_lbl} ({t_date}{recency_lbl}) cleanly ({len(trials)} recent {trial_plural})."
             elif t_pos == 2:
-                t_score = (7.4 if t_margin <= 1.5 else 6.8) + recency_adj
-                t_reason = f"2nd in {t_venue} barrier trial ({t_date}{recency_lbl}, {t_margin:.1f}L margin)."
+                t_score = ((7.4 if t_margin <= 1.5 else 6.8) if t_margin is not None else 7.1) + recency_adj
+                t_reason = f"2nd in {t_venue} {trial_lbl} ({t_date}{recency_lbl}{margin_lbl})."
             elif t_pos == 3:
-                t_score = (6.4 if t_margin <= 2.5 else 5.8) + recency_adj
-                t_reason = f"3rd in {t_venue} barrier trial ({t_date}{recency_lbl}, {t_margin:.1f}L margin)."
+                t_score = ((6.4 if t_margin <= 2.5 else 5.8) if t_margin is not None else 6.1) + recency_adj
+                t_reason = f"3rd in {t_venue} {trial_lbl} ({t_date}{recency_lbl}{margin_lbl})."
             else:
-                t_score = (4.9 if t_margin <= 4.0 else 4.3) + recency_adj
-                t_reason = f"Finished {t_pos}th in {t_venue} barrier trial ({t_date}{recency_lbl}, {t_margin:.1f}L)."
+                t_score = ((4.9 if t_margin <= 4.0 else 4.3) if t_margin is not None else 4.7) + recency_adj
+                t_margin_short = f", {t_margin:.1f}L" if t_margin is not None else ""
+                t_reason = f"Finished {t_pos}th in {t_venue} {trial_lbl} ({t_date}{recency_lbl}{t_margin_short})."
             audit["recent_trials"] = {"score": clamp(t_score), "has_data": True, "populated": True, "reason": t_reason}
         elif preview_trial_hit:
             has_recent_cleared_trial = True
@@ -2083,6 +2099,22 @@ def score_race_23pt(
         enriched["days_since_last_run"] = days_since
         enriched["career_starts"] = career_starts_val
         enriched["is_debutant"] = is_debutant_flag
+        # Persist additive compact recent_history (strictly < race_date, max 10 items, zero null placeholders)
+        existing_rh = r.get("recent_history")
+        if isinstance(existing_rh, list) and existing_rh:
+            clean_rh = []
+            for item in existing_rh:
+                if not isinstance(item, dict):
+                    continue
+                d_str = str(item.get("date") or "").strip()[:10]
+                if not d_str or (race_date and d_str >= race_date):
+                    continue
+                clean_item = {k: v for k, v in item.items() if v is not None and v != ""}
+                if clean_item.get("type") in ("race", "trial", "jumpout") and clean_item.get("track"):
+                    clean_rh.append(clean_item)
+            clean_rh.sort(key=lambda x: str(x.get("date") or ""), reverse=True)
+            if clean_rh:
+                enriched["recent_history"] = clean_rh[:10]
         enriched["audit_23pt"] = audit_list
         enriched["composite_score"] = composite_100
         # Drop heavyweight raw arrays before persisting to Firestore (keeps docs lean on Spark tier!)

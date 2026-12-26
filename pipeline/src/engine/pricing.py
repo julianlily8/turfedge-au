@@ -288,7 +288,9 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
 
     for idx, (r, h, pi_raw) in enumerate(zip(runners, harville, win_probs)):
         p_for_price = pi_raw if use_benter else h["win"]
+        # Keep min(151.0, ...) strictly for display formatting of rated_price
         rated_price = round(min(151.0, max(1.05, 1.0 / max(p_for_price, 1e-4))), 2)
+        effective_min_price = 0.0
         if not use_benter:
             lv_check = float(r.get("live_win") or 0.0)
             fluc_check = float((r.get("market_fluc") or {}).get("fluc_pct") or 0.0)
@@ -299,11 +301,25 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
                 and comp_check >= tier2_comp_threshold
             ):
                 rated_price = max(OUTSIDER_TIER2_MIN_RATED_PRICE, rated_price)
+                effective_min_price = OUTSIDER_TIER2_MIN_RATED_PRICE
         live_win = round(float(r.get("live_win") or 0.0), 2)
         opening_win = round(float(r.get("opening_win") or 0.0), 2)
-        # Strict Value Overlay condition: triggered ONLY when Live Price > Model Rated Price
-        is_overlay = bool(live_win > 1.0 and live_win > rated_price)
-        edge_pct = round(((live_win / rated_price) - 1.0) * 100.0, 1) if (live_win > 1.0 and rated_price > 0) else 0.0
+        # Strict Value Overlay condition computed from UNCLIPPED probability (never fooled by $151.00 display cap!)
+        # and respecting the $1.50 minimum odds floor.
+        unclipped_fair = (1.0 / p_for_price) if p_for_price > 1e-9 else float("inf")
+        if effective_min_price > 0.0:
+            unclipped_fair = max(effective_min_price, unclipped_fair)
+        is_overlay = bool(
+            live_win >= min_win_odds
+            and p_for_price > 0.0
+            and p_for_price > (1.0 / live_win) + 1e-9
+            and live_win > unclipped_fair
+        )
+        edge_pct = (
+            round(((p_for_price * live_win) - 1.0) * 100.0, 1)
+            if (live_win > 1.0 and p_for_price > 0.0)
+            else 0.0
+        )
 
         r["rank"] = idx + 1
         r["rated_price"] = rated_price

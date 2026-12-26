@@ -437,9 +437,9 @@ def archive_pre_race_intel(
     if has_ra_cache:
         # Store compact per-runner RA Form.aspx extract so subsequent daily runs reuse it with 0 RA HTTP calls
         def _compact_ra_rec(rec: Dict[str, Any]) -> Dict[str, Any]:
-            past_runs = (rec.get("past_runs") or [])[:3]
+            past_runs = (rec.get("past_runs") or [])[:5]
             lrd = rec.get("last_run_date") or (past_runs[0].get("date") if past_runs and isinstance(past_runs[0], dict) else None)
-            return {
+            out_rec: Dict[str, Any] = {
                 "last_run_date": lrd,
                 "days_since_last_run": rec.get("days_since_last_run"),
                 "days_since_last_trial": rec.get("days_since_last_trial"),
@@ -448,6 +448,9 @@ def archive_pre_race_intel(
                 "past_runs": past_runs,
                 "trial_runs": (rec.get("trial_runs") or [])[:5],
             }
+            if rec.get("recent_history"):
+                out_rec["recent_history"] = list(rec["recent_history"])[:10]
+            return out_rec
 
         compact_by_rn: Dict[str, Any] = {}
         for k, rec in (ra_form_cache.get("by_race_and_name") or {}).items():
