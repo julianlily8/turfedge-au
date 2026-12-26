@@ -9,6 +9,22 @@ from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.sources.ladbrokes import LadbrokesSource, extract_clean_price_flucs
 
 
+def _has_backward_fluc_tail(sr: Dict[str, Any], final_sp_map: Dict[str, Any]) -> bool:
+    """Detect earlier backfill bug where pre-jump live_win was appended AFTER closing SP."""
+    pf = sr.get("price_flucs")
+    if not isinstance(pf, list) or len(pf) < 3:
+        return False
+    rn = str(sr.get("runner_number") or "")
+    sp_raw = final_sp_map.get(rn)
+    try:
+        sp = float(sp_raw) if sp_raw is not None else 0.0
+        last_v = float(pf[-1])
+        prev_v = float(pf[-2])
+    except (TypeError, ValueError):
+        return False
+    return sp > 1.0 and abs(last_v - sp) >= 0.05 and abs(prev_v - sp) < 0.05
+
+
 def run_backfill_price_flucs(
     start: Optional[str] = None,
     end: Optional[str] = None,
@@ -16,10 +32,11 @@ def run_backfill_price_flucs(
     snapshot_json: Optional[str] = None,
     max_races: int = 0,
     v12_only: bool = False,
+    refresh: bool = False,
 ) -> Dict[str, Any]:
     """
     Idempotently backfill multi-point `price_flucs` on `races[].scored_runners[]` from Ladbrokes
-    `/events/{race_id}` (only for races where active runners lack `price_flucs`).
+    `/events/{race_id}` (for active runners lacking `price_flucs`, with backward SP tails, or under `--refresh`).
     Skips cleanly when Ladbrokes no longer serves post-race `flucs` without overwriting existing `flucs`.
     Never alters scores, ratings, picks, or settlements.
     """
@@ -48,8 +65,14 @@ def run_backfill_price_flucs(
         scored = r.get("scored_runners") or []
         if not rid or not scored or (r.get("status") or "").lower() == "abandoned":
             continue
+        fsp_map = r.get("final_sp_by_runner") or {}
         active = [sr for sr in scored if not sr.get("is_scratched")]
-        if active and all(isinstance(sr.get("price_flucs"), list) and len(sr["price_flucs"]) >= 2 for sr in active):
+        needs_race = refresh or any(
+            (not (isinstance(sr.get("price_flucs"), list) and len(sr["price_flucs"]) >= 2))
+            or _has_backward_fluc_tail(sr, fsp_map)
+            for sr in active
+        )
+        if active and not needs_race:
             already_populated_races += 1
             continue
 
@@ -66,22 +89,38 @@ def run_backfill_price_flucs(
         for sr in scored:
             sr_c = dict(sr)
             rn = int(sr_c.get("runner_number") or 0)
-            if not sr_c.get("is_scratched") and not (isinstance(sr_c.get("price_flucs"), list) and len(sr_c["price_flucs"]) >= 2):
+            needs_runner = refresh or (
+                not (isinstance(sr_c.get("price_flucs"), list) and len(sr_c["price_flucs"]) >= 2)
+                or _has_backward_fluc_tail(sr_c, fsp_map)
+            )
+            if not sr_c.get("is_scratched") and needs_runner:
                 lr = lb_by_rn.get(rn) or {}
                 raw_lb_flucs = lr.get("flucs") or []
                 if len(raw_lb_flucs) >= 2:
+                    # On settled/post-jump races, use Ladbrokes' closing live_win (never append an earlier
+                    # pre-jump locked price after post-race SP, which created backward spikes like $19 -> $12).
+                    terminal_price = lr.get("live_win") or 0.0
                     flucs = extract_clean_price_flucs(
                         raw_lb_flucs,
                         opening_win=sr_c.get("opening_win") or lr.get("opening_win") or 0.0,
-                        live_win=sr_c.get("live_win") or lr.get("live_win") or 0.0,
+                        live_win=terminal_price,
                         max_points=8,
                     )
-                    if len(flucs) >= 2:
+                    if len(flucs) >= 2 and flucs != sr_c.get("price_flucs"):
+                        prev_flucs = sr_c.get("price_flucs")
                         sr_c["price_flucs"] = flucs
                         changed = True
                         runners_updated += 1
-                        if len(samples) < 5:
-                            samples.append({"date": r.get("date"), "race": f"{r.get('meeting_name')} R{r.get('race_number')}", "runner": sr_c.get("name"), "price_flucs": flucs})
+                        if len(samples) < 8:
+                            samples.append(
+                                {
+                                    "date": r.get("date"),
+                                    "race": f"{r.get('meeting_name')} R{r.get('race_number')}",
+                                    "runner": sr_c.get("name"),
+                                    "before": prev_flucs,
+                                    "after": flucs,
+                                }
+                            )
             new_scored.append(sr_c)
 
         if changed:
@@ -95,6 +134,7 @@ def run_backfill_price_flucs(
     return {
         "mode": "apply" if apply_mode else "dry-run",
         "v12_only": v12_only,
+        "refresh": refresh,
         "races_scanned": len(target_races),
         "already_populated_races": already_populated_races,
         "races_to_update": len(patches),
@@ -116,6 +156,7 @@ def main() -> None:
     p.add_argument("--snapshot-json", default=None)
     p.add_argument("--max-races", type=int, default=0)
     p.add_argument("--v12-only", action="store_true", default=False)
+    p.add_argument("--refresh", action="store_true", default=False)
     args = p.parse_args()
     apply_mode = bool(args.apply and not args.dry_run)
     res = run_backfill_price_flucs(
@@ -125,6 +166,7 @@ def main() -> None:
         snapshot_json=args.snapshot_json,
         max_races=args.max_races,
         v12_only=args.v12_only,
+        refresh=args.refresh,
     )
     print(json.dumps(res, indent=2))
 

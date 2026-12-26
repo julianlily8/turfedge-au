@@ -1,6 +1,8 @@
 import type { AuditFactor, MeetingDoc, RaceDoc, ScoredRunner } from './types';
 import type { RunnerNoVigEdge } from './modelMetrics';
 import {
+  expandTrackCode,
+  expandTrackCodesInProse,
   flattenParentheses,
   formatRailPosition,
   formatSkipLabel,
@@ -232,7 +234,7 @@ export function cleanEditorialBlurb(raw?: string | null, horseName?: string): st
   }
 
   // Normalize ALL-CAPS horse names inside blurbs while preserving G1/G2/G3/LR/BM70/NZ/etc.
-  s = normalizeUpstreamAllCaps(s);
+  s = expandTrackCodesInProse(normalizeUpstreamAllCaps(s));
 
   // Strip any bare trailing colon and dangling trailing prepositions
   s = trimDanglingTrailingPrepositions(s.replace(/\s*:\s*$/, '').trim());
@@ -246,60 +248,52 @@ function plural(n: number, singular: string, pluralWord?: string): string {
 }
 
 function formatTrackCodeToReadable(code?: string): string {
-  const c = (code || '').trim().toUpperCase();
-  const map: Record<string, string> = {
-    PAKM: 'Pakenham',
-    FLEM: 'Flemington',
-    CRAN: 'Cranbourne',
-    BRAT: 'Ballarat',
-    SANH: 'Sandown',
-    SANL: 'Sandown',
-    CAUL: 'Caulfield',
-    MORN: 'Mornington',
-    BALN: 'Balnarring',
-    KYNE: 'Kyneton',
-    MORT: 'Mortlake',
-    RAND: 'Randwick',
-    RHIL: 'Rosehill',
-    WFM: 'Warwick Farm',
-    CANT: 'Canterbury',
-    KENS: 'Kensington',
-    EFM: 'Eagle Farm',
-    DOOM: 'Doomben',
-    SCST: 'Sunshine Coast',
-    GCST: 'Gold Coast',
-    MRPK: 'Morphettville',
-    MORP: 'Morphettville',
-    BKVA: 'Balaklava',
-    ASCT: 'Ascot',
-    BLMT: 'Belmont',
-  };
-  return map[c] || (code || '').trim();
+  return expandTrackCode(code);
 }
 
 function buildFormClassSentence(audit: AuditFactor[]): string | null {
   const ctd = audit.find((f) => f.key === 'class_track_distance');
   if (!ctd || !(ctd.populated ?? ctd.has_data)) return null;
-  const m = (ctd.reason || '').match(/(\d+)W[-/](\d+)P\s+from\s+last\s+(\d+)\s+tracked\s+starts/i);
+  const m = (ctd.reason || '').match(
+    /(\d+)W[-/](\d+)P\s+from\s+(?:last\s+)?(\d+)\s+(?:tracked|recent|career)\s+starts?/i
+  );
   if (!m) return null;
   const wins = Number(m[1]);
   const places = Number(m[2]);
   const starts = Number(m[3]);
   if (starts <= 0) return null;
+  const scopeWord = /\bcareer\s+starts?/i.test(ctd.reason || '') ? 'career starts' : 'recent starts';
+  const winRate = wins / starts;
+  const placeRate = (wins + places) / starts;
+  const record =
+    wins > 0 && places > 0
+      ? `${plural(wins, 'win')} and ${plural(places, 'placing')} from ${starts} ${scopeWord}`
+      : wins > 0
+      ? `${plural(wins, 'win')} from ${starts} ${scopeWord}`
+      : `${plural(places, 'placing')} from ${starts} ${scopeWord}`;
 
-  if (wins >= 2 || (wins >= 1 && ctd.score >= 7.0)) {
-    const record =
-      places > 0
-        ? `${plural(wins, 'win')} and ${plural(places, 'placing')} from ${starts} tracked starts`
-        : `${plural(wins, 'win')} from ${starts} tracked starts`;
-    return `Strong record at the class, track and distance (${record}).`;
+  // Never claim "at the class, track and distance" when counting general last_twenty_starts,
+  // and only use "Strong" or "Consistent" when win/place strike rates genuinely justify it.
+  if (starts >= 3 && (winRate >= 0.3 || (winRate >= 0.22 && placeRate >= 0.55))) {
+    return `Strong recent strike rate (${record}).`;
   }
-  if (wins === 1 || places >= 2) {
-    const record =
-      wins > 0
-        ? `${plural(wins, 'win')} and ${plural(places, 'placing')} from ${starts} tracked starts`
-        : `${plural(places, 'placing')} from ${starts} tracked starts`;
-    return `Consistent recent profile (${record}).`;
+  if (starts >= 4 && placeRate >= 0.5) {
+    return `Consistent recent form (${record}).`;
+  }
+  if (starts === 3 && placeRate >= 0.65) {
+    return `Consistent recent form (${record}).`;
+  }
+  if (wins >= 2) {
+    return `${capitalizeFirst(record)}.`;
+  }
+  if (wins === 1 && places >= 1) {
+    return `Mixed recent form (${record}).`;
+  }
+  if (wins === 1 && places === 0) {
+    return `One win from ${starts} ${scopeWord}.`;
+  }
+  if (wins === 0 && places >= 2) {
+    return `Limited placed form (${record}).`;
   }
   return null;
 }
@@ -373,10 +367,18 @@ function buildFitnessTrialSentence(runner: ScoredRunner, audit: AuditFactor[]): 
     }
   } else {
     const trFactor = audit.find((f) => f.key === 'recent_trials');
-    if (trFactor && (trFactor.populated ?? trFactor.has_data) && trFactor.score >= 6.8) {
-      const wonMatch = (trFactor.reason || '').match(/won\s+([a-z\s]+?)\s+(jumpout|trial)/i);
+    if (trFactor && (trFactor.populated ?? trFactor.has_data) && trFactor.score >= 6.0) {
+      const trReason = trFactor.reason || '';
+      const wonMatch = trReason.match(/won\s+([a-z\s]+?)\s+(barrier\s+trial|jumpout|trial)/i);
+      const placedMatch = trReason.match(/(2nd|3rd)\s+in\s+([a-z\s]+?)\s+(barrier\s+trial|jumpout|trial)/i);
       if (wonMatch) {
-        trialPhrase = `off a ${wonMatch[1].trim()} ${wonMatch[2].toLowerCase()} win`;
+        const vName = formatTrackCodeToReadable(wonMatch[1].trim());
+        const kind = /jump/i.test(wonMatch[2]) ? 'jumpout' : 'trial';
+        trialPhrase = `off a ${vName} ${kind} win`;
+      } else if (placedMatch) {
+        const vName = formatTrackCodeToReadable(placedMatch[2].trim());
+        const kind = /jump/i.test(placedMatch[3]) ? 'jumpout' : 'trial';
+        trialPhrase = `with a ${vName} ${kind} placing under the belt`;
       }
     }
   }
@@ -629,16 +631,234 @@ export function buildRaceContextNote(
   return `${sentence1} ${sentence2}`;
 }
 
-function firstSentenceOf(text: string, maxChars: number = 145): string {
+/**
+ * Splits prose into complete sentences (never splitting on decimals like "$4.80", "58.5kg", "1.2L"
+ * and never slicing mid-clause like "...and the class.").
+ */
+function splitCompleteSentences(text: string): string[] {
+  const cleaned = text.replace(/\s+/g, ' ').trim();
+  if (!cleaned) return [];
+  const raw = cleaned.split(/(?<=[.!?])(?:\s+|$)(?!\d)/).filter(Boolean);
+  return raw
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 16);
+}
+
+/**
+ * Extracts a clean, complete sentence without ever truncating mid-clause.
+ * If a sentence exceeds `maxChars`, tries an independent clause boundary (`;` or ` — `) only if complete;
+ * otherwise returns empty string so the caller picks the next complete candidate angle.
+ */
+function extractCleanCompleteClause(text: string, maxChars: number = 195): string {
   const cleaned = text.replace(/\s+/g, ' ').trim();
   if (!cleaned) return '';
-  const match = cleaned.match(/^[^.!?]+[.!?]/);
-  if (match && match[0].length <= maxChars) return ensureSentenceEnding(match[0].trim());
-  if (cleaned.length <= maxChars) return ensureSentenceEnding(cleaned);
-  const cut = cleaned.slice(0, maxChars - 1);
-  const sp = cut.lastIndexOf(' ');
-  const base = sp > maxChars * 0.6 ? cut.slice(0, sp) : cut;
-  return ensureSentenceEnding(base.replace(/[,;:\-\s]+$/, ''));
+  const sentences = splitCompleteSentences(cleaned);
+  const first = sentences[0] || cleaned;
+  const normalized = first
+    .replace(/\s+on\s+a\s+[A-Za-z]+\s*\d*\s+track\b/gi, '')
+    .replace(/\s*\((\d+\s+win[^()]*)\)/gi, ' with $1')
+    .replace(/\s*\((barrier\s+\d+)\)/gi, ', $1')
+    .replace(/\(([^()]+)\)/g, ', $1')
+    .replace(/\s+,/g, ',')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (normalized.length <= maxChars) {
+    return trimDanglingTrailingPrepositions(normalized).replace(/[.!?]+$/, '');
+  }
+  // Never slice mid-clause: only split on an explicit semicolon or em-dash boundary if clean & complete
+  const clauseBreak = normalized.split(/\s*[;—]\s*/)[0]?.trim() || '';
+  if (clauseBreak.length >= 28 && clauseBreak.length <= maxChars) {
+    return trimDanglingTrailingPrepositions(clauseBreak).replace(/[.!?]+$/, '');
+  }
+  return '';
+}
+
+const DEDUP_STOPWORDS = new Set([
+  'the', 'a', 'an', 'and', 'or', 'of', 'to', 'in', 'at', 'on', 'for', 'with', 'from', 'by', 'as',
+  'is', 'are', 'was', 'has', 'had', 'who', 'that', 'this', 'his', 'her', 'its', 'off', 'up', 'out',
+]);
+
+function normalizeAngleTokens(text: string): { stem: string; tokens: Set<string>; bigrams: Set<string> } {
+  const words = text
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter(Boolean);
+  const stem = words.slice(0, 4).join(' ');
+  const content = words.filter((w) => w.length >= 3 && !DEDUP_STOPWORDS.has(w) && !/^\d+$/.test(w));
+  const tokens = new Set(content);
+  const bigrams = new Set<string>();
+  for (let i = 0; i < content.length - 1; i++) {
+    bigrams.add(`${content[i]}_${content[i + 1]}`);
+  }
+  return { stem, tokens, bigrams };
+}
+
+function jaccardOverlap(a: Set<string>, b: Set<string>): number {
+  if (a.size === 0 || b.size === 0) return 0;
+  let inter = 0;
+  for (const x of a) {
+    if (b.has(x)) inter += 1;
+  }
+  const union = a.size + b.size - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+function isEchoOfUsedAngles(
+  candidateText: string,
+  usedStems: Set<string>,
+  usedTokenSets: Array<{ tokens: Set<string>; bigrams: Set<string> }>
+): boolean {
+  const norm = normalizeAngleTokens(candidateText);
+  if (norm.stem && usedStems.has(norm.stem)) return true;
+  // Also catch matching 3-word openings (e.g. "strong record at ...")
+  const first3 = norm.stem.split(' ').slice(0, 3).join(' ');
+  if (first3 && usedStems.has(first3)) return true;
+  for (const prev of usedTokenSets) {
+    if (jaccardOverlap(norm.tokens, prev.tokens) >= 0.55) return true;
+    if (norm.bigrams.size >= 2 && jaccardOverlap(norm.bigrams, prev.bigrams) >= 0.5) return true;
+  }
+  return false;
+}
+
+interface AngleCandidate {
+  key: string;
+  text: string;
+}
+
+function buildStewardsAngle(audit: AuditFactor[]): string | null {
+  const st = audit.find((f) => f.key === 'stewards_comments');
+  if (!st || !(st.populated ?? st.has_data) || st.score < 6.0) return null;
+  const r = (st.reason || '').replace(/^Stewards\s+(?:forgive\/excuse|note):\s*/i, '').trim();
+  if (r.length < 18 || /no data|clean stewards/i.test(r)) return null;
+  return `Has a valid forgive run from last start (${r.replace(/\.+$/, '')})`;
+}
+
+function buildRunnerCandidateAngles(
+  runner: ScoredRunner,
+  trackCondition?: string,
+  opts: { avoidDangerTautology?: boolean; slotIndex?: number } = {}
+): AngleCandidate[] {
+  const audit: AuditFactor[] =
+    runner.locked_audit_23pt && runner.locked_audit_23pt.length > 0
+      ? runner.locked_audit_23pt
+      : runner.audit_23pt || [];
+
+  const candidates: AngleCandidate[] = [];
+  const push = (key: string, raw: string | null | undefined) => {
+    if (!raw) return;
+    const clean = extractCleanCompleteClause(raw, 195);
+    if (!clean || clean.length < 18) return;
+    if (opts.avoidDangerTautology && isGenericDangerFiller(clean)) return;
+    candidates.push({ key, text: clean });
+  };
+
+  // 1. Cleaned editorial sentences (each complete sentence as its own candidate)
+  const cleanForm = cleanEditorialBlurb(runner.form_comment, runner.name);
+  const cleanAi = cleanEditorialBlurb(runner.ai_note, runner.name);
+  const baseEd = cleanForm && (!cleanAi || cleanForm.length >= cleanAi.length) ? cleanForm : cleanAi || cleanForm;
+  if (baseEd) {
+    const sents = splitCompleteSentences(baseEd);
+    sents.slice(0, 2).forEach((s, idx) => push(`editorial_${idx}`, s));
+  }
+
+  // 2. Distinct factor-based angles (ordered by runner's strongest populated angles)
+  const marketMedia = buildMarketAndMediaSentences(runner, audit);
+  marketMedia.forEach((m, idx) => push(idx === 0 ? 'market_fluc' : `media_${idx}`, m));
+
+  const formClass = buildFormClassSentence(audit);
+  if (formClass) push('class_track_distance', formClass);
+
+  const pace = buildPaceDrawSentence(runner, audit, trackCondition);
+  if (pace) push('speedmap_pace', pace);
+
+  const fitness = buildFitnessTrialSentence(runner, audit);
+  if (fitness) push('fitness_trial', fitness);
+
+  const connections = buildConnectionsSentence(runner, audit);
+  if (connections) push('connections', connections);
+
+  const stewards = buildStewardsAngle(audit);
+  if (stewards) push('stewards_comments', stewards);
+
+  // 3. Structurally distinct deterministic fallback pool (guarantees 4 unique angles even in synthetic worst-case races)
+  const barTxt = runner.barrier > 0 ? `barrier ${runner.barrier}` : 'a fair draw';
+  const wtTxt = runner.weight_carried > 0 ? `${runner.weight_carried.toFixed(1)}kg` : 'a manageable weight';
+  const jockTxt = runner.jockey || 'a capable rider';
+  const trTxt = runner.trainer || 'an in-form yard';
+  const smTxt = runner.speedmap_label ? runner.speedmap_label.toLowerCase() : 'tactical';
+  const formDigits = (runner.last_twenty_starts || '').replace(/[^0-9]/g, '');
+  const winsCount = (runner.last_twenty_starts || '').split('').filter((c) => c === '1').length;
+
+  const fallbackPool: AngleCandidate[] = [
+    { key: 'fallback_map_draw', text: `Maps to settle ${smTxt} from ${barTxt} with ${jockTxt} steering` },
+    { key: 'fallback_weight_claim', text: `Gets in cleanly at ${wtTxt} and represents ${trTxt} from ${barTxt}` },
+    { key: 'fallback_connections_jock', text: `Teams up with ${jockTxt} for the ${trTxt} stable off ${barTxt}` },
+    {
+      key: 'fallback_form_profile',
+      text:
+        formDigits.length > 0 && winsCount > 0
+          ? `Brings ${plural(winsCount, 'win')} across ${formDigits.length} recent runs and carries ${wtTxt}`
+          : formDigits.length > 0
+          ? `Lines up with ${formDigits.length} recent runs under the belt carrying ${wtTxt}`
+          : `Steps out fresh for ${trTxt} carrying ${wtTxt} from ${barTxt}`,
+    },
+    { key: 'fallback_market_shape', text: `Holds a live chance at ${runner.live_win > 1 ? `$${runner.live_win.toFixed(2)}` : 'value odds'} with ${jockTxt} aboard` },
+  ];
+
+  // Rotate fallback order by slot index so #1..#4 never pick the same fallback stem
+  const shift = (opts.slotIndex || 0) % fallbackPool.length;
+  for (let i = 0; i < fallbackPool.length; i++) {
+    candidates.push(fallbackPool[(i + shift) % fallbackPool.length]);
+  }
+
+  return candidates;
+}
+
+/**
+ * Race-wide deduplication pass across all 4 selections (#1-#4) in every race:
+ * tracks used factor keys, normalized opening stems (first 3-4 words), and word/bigram overlap (>= 0.55),
+ * switching any colliding horse to its next-best distinct scoring angle or rotated template.
+ */
+function selectDistinctTopFourAngles(
+  topFour: ScoredRunner[],
+  trackCondition?: string
+): string[] {
+  const usedKeys = new Set<string>();
+  const usedStems = new Set<string>();
+  const usedTokenSets: Array<{ tokens: Set<string>; bigrams: Set<string> }> = [];
+  const chosen: string[] = [];
+
+  topFour.forEach((runner, idx) => {
+    const candidates = buildRunnerCandidateAngles(runner, trackCondition, {
+      avoidDangerTautology: idx > 0,
+      slotIndex: idx,
+    });
+
+    // Pass 1: strictly unused factor/fallback key (editorial is horse-specific, guarded by stem/token echo) AND zero echo
+    const isKeyAvailable = (k: string) => k.startsWith('editorial_') || !usedKeys.has(k);
+    let picked = candidates.find(
+      (c) => isKeyAvailable(c.key) && !isEchoOfUsedAngles(c.text, usedStems, usedTokenSets)
+    );
+    // Pass 2: allow reused factor key only if text has zero stem/token echo
+    if (!picked) {
+      picked = candidates.find((c) => !isEchoOfUsedAngles(c.text, usedStems, usedTokenSets));
+    }
+    // Ultimate safety fallback (guaranteed unique per runner number/barrier/jockey)
+    const finalText =
+      picked?.text ||
+      `Carries ${runner.weight_carried.toFixed(1)}kg from barrier ${runner.barrier} with ${runner.jockey || 'rider TBC'} aboard`;
+
+    if (picked && !picked.key.startsWith('editorial_')) usedKeys.add(picked.key);
+    const norm = normalizeAngleTokens(finalText);
+    if (norm.stem) usedStems.add(norm.stem);
+    const first3 = norm.stem.split(' ').slice(0, 3).join(' ');
+    if (first3) usedStems.add(first3);
+    usedTokenSets.push({ tokens: norm.tokens, bigrams: norm.bigrams });
+    chosen.push(finalText);
+  });
+
+  return chosen;
 }
 
 function summarizeExpectedPace(runners: ScoredRunner[]): string {
@@ -670,41 +890,6 @@ function isGenericDangerFiller(text: string): boolean {
     return true;
   }
   return false;
-}
-
-function buildCompactAngle(
-  runner: ScoredRunner,
-  trackCondition?: string,
-  opts: { avoidDangerTautology?: boolean } = {}
-): string {
-  const full = buildRunnerSelectionBlurb(runner, { trackCondition });
-  let lead = firstSentenceOf(full, 130).replace(/\.$/, '');
-
-  // Avoid tautologies like "Main danger is #2 Elevating, who looks the immediate danger."
-  if (opts.avoidDangerTautology && isGenericDangerFiller(lead)) {
-    const audit: AuditFactor[] =
-      runner.locked_audit_23pt && runner.locked_audit_23pt.length > 0
-        ? runner.locked_audit_23pt
-        : runner.audit_23pt || [];
-    const fallback =
-      buildFormClassSentence(audit) ||
-      buildFitnessTrialSentence(runner, audit) ||
-      buildPaceDrawSentence(runner, audit, trackCondition) ||
-      buildConnectionsSentence(runner, audit) ||
-      `Draws barrier ${runner.barrier} with ${runner.jockey || 'a solid rider'} aboard`;
-    lead = firstSentenceOf(fallback, 130).replace(/\.$/, '');
-  }
-
-  // Remove redundant surface notes & flatten inner parens cleanly with zero modelling jargon
-  lead = lead
-    .replace(/\s+on\s+a\s+[A-Za-z]+\s*\d*\s+track\b/gi, '')
-    .replace(/\s*\((\d+\s+win[^()]*)\)/gi, ' with $1')
-    .replace(/\s*\((barrier\s+\d+)\)/gi, ', $1')
-    .replace(/\(([^()]+)\)/g, ', $1')
-    .replace(/\s+,/g, ',')
-    .replace(/\s+/g, ' ')
-    .trim();
-  return trimDanglingTrailingPrepositions(lead).replace(/\.$/, '');
 }
 
 const VERB_LEAD_RE =
@@ -849,32 +1034,23 @@ export function buildUnifiedRacePreview(
   // 2. Pace / tempo expectation (no bolded runner names here so Top 4 stand out cleanly once each)
   sentences.push(summarizeExpectedPace(race.scored_runners || []));
 
-  // 3. #1 Top Pick case (smoothly attaches bare-verb fragments instead of ". Is a ...")
+  // 3-6. Race-wide de-duplicated complete form angles across #1-#4 (zero duplicate stems, zero mid-clause cutoffs)
+  const distinctAngles = selectDistinctTopFourAngles(topFour.slice(0, 4), cond);
   const p1 = topFour[0];
   if (p1) {
-    const p1Angle = buildCompactAngle(p1, cond);
-    sentences.push(formatTopPickSentence(p1, p1Angle));
+    sentences.push(formatTopPickSentence(p1, distinctAngles[0] || ''));
   }
-
-  // 4. #2 Main Danger case (de-duplicated against generic "immediate danger" filler)
   const p2 = topFour[1];
   if (p2) {
-    const p2Angle = buildCompactAngle(p2, cond, { avoidDangerTautology: true });
-    sentences.push(formatRunnerClause('Main danger is', p2, p2Angle));
+    sentences.push(formatRunnerClause('Main danger is', p2, distinctAngles[1] || ''));
   }
-
-  // 5. #3 Genuine form angle
   const p3 = topFour[2];
   if (p3) {
-    const p3Angle = buildCompactAngle(p3, cond, { avoidDangerTautology: true });
-    sentences.push(formatRunnerClause('Next best is', p3, p3Angle));
+    sentences.push(formatRunnerClause('Next best is', p3, distinctAngles[2] || ''));
   }
-
-  // 6. #4 Genuine form angle
   const p4 = topFour[3];
   if (p4) {
-    const p4Angle = buildCompactAngle(p4, cond, { avoidDangerTautology: true });
-    sentences.push(formatRunnerClause('Keep safe', p4, p4Angle));
+    sentences.push(formatRunnerClause('Keep safe', p4, distinctAngles[3] || ''));
   }
 
   return sentences.join(' ');

@@ -626,6 +626,8 @@ def run_morning_ingest(
                 "prize_money": ev.get("prize_money", 0.0),
                 "positions_paid": ev.get("positions_paid", 3),
                 "scored_runners": ev["scored_runners"],
+                "scratched_runners": ev.get("scratched_runners") or [],
+                "scratched_numbers": ev.get("scratched_numbers") or [],
                 "win_selection": pricing["win_selection"],
                 "top_10": pricing["top_10"],
                 "srm_combos": pricing["srm_combos"],

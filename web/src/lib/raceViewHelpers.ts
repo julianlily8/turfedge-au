@@ -87,6 +87,155 @@ export function partitionAndSortRunners(
   return { active, scratched, favRunnerNumber };
 }
 
+export interface NormalizedScratchedRunner {
+  runner_number: number;
+  name: string;
+  barrier: number | null;
+  jockey: string;
+  trainer: string;
+  silk_url: string;
+  winDeductionCents: number | null;
+  placeDeductionCents: number | null;
+  deductionSource: 'official' | 'estimated' | null;
+  scratchTimeLabel: string | null;
+  /** Compact per-horse deduction text (e.g. "19c/$ win ded.", "0c/$ early scr.", or null when unavailable) */
+  deductionBadge: string | null;
+}
+
+export interface RaceScratchingsSummary {
+  runners: NormalizedScratchedRunner[];
+  totalWinDeductionCents: number;
+  hasAnyOfficialDeduction: boolean;
+  /** Header summary text (e.g. "2 scratched · Total win deduction: 19c/$" or "2 scratched") */
+  summaryText: string | null;
+}
+
+function formatScratchTimeSydney(iso?: string | null): string | null {
+  if (!iso) return null;
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return null;
+  try {
+    return new Intl.DateTimeFormat('en-AU', {
+      timeZone: 'Australia/Sydney',
+      hour: 'numeric',
+      minute: '2-digit',
+      hour12: true,
+    })
+      .format(d)
+      .replace(/\s+/g, ' ')
+      .toUpperCase();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Merges scratched runners cleanly across `race.scratched_runners[]`, `race.scored_runners[]`
+ * (where `is_scratched === true`), and legacy `race.scratched_numbers[]` without duplicating
+ * runner numbers or fabricating official deduction figures.
+ */
+export function buildScratchedRunnersSummary(race?: RaceDoc | null): RaceScratchingsSummary {
+  if (!race) {
+    return { runners: [], totalWinDeductionCents: 0, hasAnyOfficialDeduction: false, summaryText: null };
+  }
+
+  const byNum = new Map<number, NormalizedScratchedRunner>();
+
+  const upsert = (entry: {
+    runner_number: number;
+    name?: string;
+    barrier?: number | null;
+    jockey?: string;
+    trainer?: string;
+    silk_url?: string;
+    win_deduction_cents?: number | null;
+    place_deduction_cents?: number | null;
+    deduction_source?: 'official' | 'estimated' | null;
+    scratch_time_utc?: string | null;
+  }) => {
+    const rn = Number(entry.runner_number);
+    if (!Number.isFinite(rn) || rn <= 0) return;
+    const prev = byNum.get(rn);
+    const winC =
+      typeof entry.win_deduction_cents === 'number' && Number.isFinite(entry.win_deduction_cents) && entry.win_deduction_cents >= 0
+        ? Math.round(entry.win_deduction_cents)
+        : prev?.winDeductionCents ?? null;
+    const plC =
+      typeof entry.place_deduction_cents === 'number' && Number.isFinite(entry.place_deduction_cents) && entry.place_deduction_cents >= 0
+        ? Math.round(entry.place_deduction_cents)
+        : prev?.placeDeductionCents ?? null;
+    const src = entry.deduction_source ?? prev?.deductionSource ?? (winC !== null ? 'official' : null);
+    const timeLbl = formatScratchTimeSydney(entry.scratch_time_utc) ?? prev?.scratchTimeLabel ?? null;
+    const prefix = src === 'estimated' ? 'est. ' : '';
+    let deductionBadge: string | null = null;
+    if (winC !== null && winC > 0) {
+      const plBit = plC !== null && plC > 0 ? ` · ${plC}c/$ pl.` : '';
+      deductionBadge = `${prefix}${winC}c/$ win ded.${plBit}`;
+    } else if (winC === 0) {
+      deductionBadge = '0c/$ · early scr.';
+    }
+
+    const rawName = (entry.name || '').trim();
+    const prevName = prev?.name || '';
+    const bestName =
+      rawName && !/^Runner #\d+$/i.test(rawName)
+        ? rawName
+        : prevName || rawName || `Runner #${rn}`;
+
+    byNum.set(rn, {
+      runner_number: rn,
+      name: bestName,
+      barrier: typeof entry.barrier === 'number' && entry.barrier > 0 ? entry.barrier : prev?.barrier ?? null,
+      jockey: (entry.jockey || '').trim() && entry.jockey !== 'Unknown' ? entry.jockey!.trim() : prev?.jockey || '',
+      trainer: (entry.trainer || '').trim() || prev?.trainer || '',
+      silk_url: (entry.silk_url || '').trim() || prev?.silk_url || '',
+      winDeductionCents: winC,
+      placeDeductionCents: plC,
+      deductionSource: src,
+      scratchTimeLabel: timeLbl,
+      deductionBadge,
+    });
+  };
+
+  for (const sr of race.scored_runners || []) {
+    if (sr.is_scratched) upsert(sr);
+  }
+  for (const scr of race.scratched_runners || []) {
+    upsert(scr);
+  }
+  for (const num of race.scratched_numbers || []) {
+    const rn = Number(num);
+    if (Number.isFinite(rn) && rn > 0 && !byNum.has(rn)) {
+      upsert({ runner_number: rn, name: `Runner #${rn}` });
+    }
+  }
+
+  const runners = Array.from(byNum.values()).sort((a, b) => a.runner_number - b.runner_number);
+  const totalWinDeductionCents = runners.reduce(
+    (sum, r) => sum + (r.winDeductionCents !== null && r.winDeductionCents > 0 ? r.winDeductionCents : 0),
+    0
+  );
+  const hasAnyOfficialDeduction = runners.some(
+    (r) => r.winDeductionCents !== null && r.winDeductionCents > 0 && r.deductionSource === 'official'
+  );
+
+  let summaryText: string | null = null;
+  if (runners.length > 0) {
+    if (totalWinDeductionCents > 0) {
+      summaryText = `${runners.length} scratched · Total win deduction: ${totalWinDeductionCents}c/$`;
+    } else {
+      summaryText = `${runners.length} scratched`;
+    }
+  }
+
+  return {
+    runners,
+    totalWinDeductionCents,
+    hasAnyOfficialDeduction,
+    summaryText,
+  };
+}
+
 export interface PodiumRow {
   position: number;
   runnerNumber: number;

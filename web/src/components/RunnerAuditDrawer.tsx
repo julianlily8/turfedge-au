@@ -15,14 +15,9 @@ import {
   type FormGroupName,
 } from '../lib/plainLabels';
 import { computeRaceNoVigEdges } from '../lib/modelMetrics';
-import {
-  buildRecentStartsCaption,
-  formatStartMargin,
-  groupStartsByPrep,
-  mapLegacyTrialsToRecentStarts,
-  type GroupedRecentStarts,
-} from '../lib/recentStarts';
+import { buildRunnerSelectionBlurb } from '../lib/topFour';
 import { JockeySilk } from './JockeySilk';
+import { RecentStartsList } from './RecentStartsList';
 
 interface RunnerAuditDrawerProps {
   runner: ScoredRunner | null;
@@ -85,7 +80,7 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
   const currentPrice = runner.live_win > 1 ? runner.live_win : null;
   const formStr = formatFormString(runner.last_twenty_starts);
 
-  const marketMove = classifyRunnerMarketMove(runner);
+  const marketMove = classifyRunnerMarketMove(runner, race?.scored_runners);
   const flucChain = formatRunnerFlucStrip(runner);
   const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 6 });
   const isLockedOrResulted = Boolean(
@@ -97,26 +92,14 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
   const noVigEdge = race?.scored_runners?.length
     ? computeRaceNoVigEdges(race.scored_runners).get(runner.runner_number) ?? null
     : null;
-
-  const hasStructuredHistory = Array.isArray(runner.recent_history);
-  const raceDateIso = race?.date || '';
-  const recentGrouped: GroupedRecentStarts = hasStructuredHistory
-    ? groupStartsByPrep(runner.recent_history, raceDateIso, {
-        isDebutant: runner.is_debutant,
-        careerStarts: runner.career_starts,
-        lastTwentyStarts: runner.last_twenty_starts,
-      })
-    : groupStartsByPrep(mapLegacyTrialsToRecentStarts(runner.trial_runs), raceDateIso, {
-        isDebutant: runner.is_debutant,
-        careerStarts: runner.career_starts,
-        lastTwentyStarts: runner.last_twenty_starts,
-      });
-
-  const isLegacyFallback = !hasStructuredHistory && recentGrouped.status !== 'debutant_no_trials';
-  const recentStartsCaption = buildRecentStartsCaption(recentGrouped, {
-    hasStructuredHistory,
-    lastTwentyStarts: runner.last_twenty_starts,
+  const fullFormBlurb = buildRunnerSelectionBlurb(runner, {
+    trackCondition: race?.track_condition,
   });
+  const aiNoteTrimmed = (runner.ai_note || '').trim();
+  const showFullBlurbSeparately =
+    Boolean(fullFormBlurb) &&
+    (!aiNoteTrimmed || fullFormBlurb.toLowerCase().trim() !== aiNoteTrimmed.toLowerCase());
+  const raceDateIso = race?.date || '';
 
   return (
     <div
@@ -292,10 +275,18 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
             </div>
           )}
 
-          {runner.ai_note && (
-            <p className="mt-2 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-xs leading-snug text-[var(--ink)]">
-              {runner.ai_note}
-            </p>
+          {(aiNoteTrimmed || showFullBlurbSeparately) && (
+            <div
+              data-testid="drawer-form-summary"
+              className="mt-2 space-y-1.5 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--ink)]"
+            >
+              {aiNoteTrimmed && <p className="font-medium text-[var(--ink)]">{aiNoteTrimmed}</p>}
+              {showFullBlurbSeparately && (
+                <p className={aiNoteTrimmed ? 'text-[11.5px] text-[var(--ink-muted)]' : 'text-[var(--ink)]'}>
+                  {fullFormBlurb}
+                </p>
+              )}
+            </div>
           )}
         </div>
 
@@ -303,167 +294,12 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
         <div className="flex-1 overflow-y-auto px-5 py-4">
           {/* Recent Starts Section (up to 10 combined races / trials / jumpouts) */}
           <section className="mb-5 border-b border-[var(--hairline)] pb-4">
-            <div className="mb-2.5 flex items-center justify-between gap-2">
-              <h4 className="text-xs font-bold uppercase tracking-wider text-[var(--rated-text)]">
-                Recent Starts
-              </h4>
-              {recentGrouped.daysSinceLastRace !== null && (
-                <span className="text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
-                  {recentGrouped.daysSinceLastRace}d since last race
-                </span>
-              )}
-            </div>
-
-            {recentGrouped.status === 'debutant_no_trials' ? (
-              <div className="rounded-md border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-3 py-2.5 text-xs font-semibold text-[var(--rated-text)]">
-                {recentGrouped.bannerText}
-              </div>
-            ) : (
-              <div className="space-y-3">
-                {/* Graceful legacy race summary strip when recent_history is not yet persisted */}
-                {isLegacyFallback && (formStr || runner.days_since_last_run != null || runner.last_run_date) && (
-                  <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-3 py-2 text-xs text-[var(--ink-muted)] tabular-nums">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span>
-                        Recent form:{' '}
-                        <strong className="font-mono text-[var(--ink)]">{formStr || '—'}</strong>
-                      </span>
-                      {runner.days_since_last_run != null && runner.days_since_last_run >= 0 ? (
-                        <span>
-                          Last race:{' '}
-                          <strong className="text-[var(--ink)]">
-                            {runner.days_since_last_run}d ago
-                            {runner.last_run_date ? ` (${runner.last_run_date})` : ''}
-                          </strong>
-                        </span>
-                      ) : runner.last_run_date ? (
-                        <span>
-                          Last race: <strong className="text-[var(--ink)]">{runner.last_run_date}</strong>
-                        </span>
-                      ) : null}
-                    </div>
-                  </div>
-                )}
-
-                {recentGrouped.preps.map((prep, pIdx) => (
-                  <div key={`${prep.label}-${pIdx}`} className="space-y-1.5">
-                    {prep.topSpellBanner && (
-                      <div className="rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-2.5 py-1.5 text-[11px] font-semibold text-[var(--rated-text)] tabular-nums">
-                        {prep.topSpellBanner}
-                      </div>
-                    )}
-
-                    {(prep.starts.length > 0 || recentGrouped.status === 'debutant_with_trials') && (
-                      <>
-                        <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-                          {prep.label}
-                        </div>
-                        <div className="divide-y divide-[var(--hairline)] rounded-md border border-[var(--hairline)] bg-[var(--surface)]">
-                          {prep.starts.map((st, sIdx) => {
-                            const typeLabel =
-                              st.type === 'race' ? 'RACE' : st.type === 'jumpout' ? 'JUMPOUT' : 'TRIAL';
-                            const posText =
-                              st.finish_pos !== undefined
-                                ? st.field_size !== undefined
-                                  ? `${st.finish_pos}/${st.field_size}`
-                                  : `#${st.finish_pos}`
-                                : null;
-                            const marginText = formatStartMargin(st.margin_l, st.finish_pos);
-                            const extraBits: string[] = [];
-                            if (st.barrier !== undefined) extraBits.push(`Br ${st.barrier}`);
-                            if (st.weight_kg !== undefined) extraBits.push(`${st.weight_kg.toFixed(1)}kg`);
-                            if (st.jockey) extraBits.push(st.jockey);
-                            if (st.starting_price !== undefined && st.starting_price > 1) {
-                              extraBits.push(`SP $${st.starting_price.toFixed(2)}`);
-                            }
-
-                            return (
-                              <div key={`${st.date}-${st.track}-${sIdx}`} className="px-2.5 py-2 text-xs tabular-nums">
-                                <div className="flex items-center justify-between gap-2">
-                                  <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                                    <span
-                                      className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-bold leading-none ${
-                                        st.type === 'race'
-                                          ? 'bg-[var(--brand-petrol-btn)] text-white'
-                                          : 'border border-[var(--hairline)] bg-[var(--market-pill)] text-[var(--ink-muted)]'
-                                      }`}
-                                    >
-                                      {typeLabel}
-                                    </span>
-                                    <span className="text-[11px] text-[var(--ink-muted)]">{st.date}</span>
-                                    <span className="font-semibold text-[var(--ink)]">{st.track}</span>
-                                    {st.distance_m !== undefined && (
-                                      <span className="text-[11px] text-[var(--ink-muted)]">
-                                        {st.distance_m}m
-                                      </span>
-                                    )}
-                                    {st.track_condition && (
-                                      <span className="text-[11px] text-[var(--ink-muted)]">
-                                        {st.track_condition}
-                                      </span>
-                                    )}
-                                    {st.class_label && (
-                                      <span className="rounded bg-[var(--surface-band)] px-1 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
-                                        {st.class_label}
-                                      </span>
-                                    )}
-                                  </div>
-
-                                  {(posText || marginText) && (
-                                    <div className="shrink-0 text-right">
-                                      {posText && (
-                                        <span
-                                          className={`font-bold ${
-                                            st.finish_pos === 1
-                                              ? 'text-[var(--pos)]'
-                                              : 'text-[var(--ink)]'
-                                          }`}
-                                        >
-                                          {posText}
-                                        </span>
-                                      )}
-                                      {marginText && (
-                                        <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
-                                          {marginText}
-                                        </span>
-                                      )}
-                                    </div>
-                                  )}
-                                </div>
-
-                                {extraBits.length > 0 && (
-                                  <div className="mt-0.5 text-[10.5px] text-[var(--ink-muted)]">
-                                    {extraBits.join(' · ')}
-                                  </div>
-                                )}
-                              </div>
-                            );
-                          })}
-                        </div>
-                      </>
-                    )}
-
-                    {prep.spellBeforeBanner && (
-                      <div className="flex items-center gap-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-muted)] tabular-nums">
-                        <span className="h-px flex-1 bg-[var(--hairline)]" />
-                        <span>{prep.spellBeforeBanner}</span>
-                        <span className="h-px flex-1 bg-[var(--hairline)]" />
-                      </div>
-                    )}
-                  </div>
-                ))}
-
-                {recentStartsCaption && (
-                  <p
-                    className={`text-[11px] leading-snug text-[var(--ink-muted)] tabular-nums ${
-                      isLegacyFallback ? 'italic' : ''
-                    }`}
-                  >
-                    {recentStartsCaption}
-                  </p>
-                )}
-              </div>
-            )}
+            <RecentStartsList
+              runner={runner}
+              raceDateIso={raceDateIso}
+              maxStarts={10}
+              showHeader
+            />
           </section>
 
           <div className="divide-y divide-[var(--hairline)]">

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import re
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -717,10 +718,56 @@ class LadbrokesSource:
                     "past_performance_stats": past_perfs_stats,
                     "jockey_past_performances": jockey_perfs_list,
                     "jockey_stats": jockey_perfs_stats,
+                    **(
+                        {
+                            "win_deduction_cents": int(round(_safe_float((r.get("deduction") or {}).get("win"), 0.0) * 100)),
+                            "place_deduction_cents": int(round(_safe_float((r.get("deduction") or {}).get("place"), 0.0) * 100)),
+                            "deduction_source": "official",
+                        }
+                        if isinstance(r.get("deduction"), dict) and ("win" in r["deduction"] or "place" in r["deduction"])
+                        else {}
+                    ),
+                    **(
+                        {
+                            "scratch_time_utc": datetime.fromtimestamp(
+                                int(r.get("scratch_time") or r.get("scr_time")), tz=timezone.utc
+                            ).isoformat()
+                        }
+                        if str(r.get("scratch_time") or r.get("scr_time") or "").isdigit()
+                        and int(r.get("scratch_time") or r.get("scr_time") or 0) > 1_000_000_000
+                        else {}
+                    ),
                 }
             )
 
         runners.sort(key=lambda x: x["runner_number"])
+
+        scratched_runners: List[Dict[str, Any]] = []
+        scratched_numbers: List[int] = []
+        for rr in runners:
+            if not rr.get("is_scratched"):
+                continue
+            rn_i = int(rr["runner_number"])
+            scratched_numbers.append(rn_i)
+            s_entry: Dict[str, Any] = {
+                "runner_number": rn_i,
+                "name": rr.get("name") or f"Runner #{rn_i}",
+                "barrier": int(rr.get("barrier") or 0),
+                "jockey": rr.get("jockey") or "",
+                "trainer": rr.get("trainer") or "",
+                "silk_url": rr.get("silk_url") or "",
+                "is_scratched": True,
+            }
+            if rr.get("win_deduction_cents") is not None:
+                s_entry["win_deduction_cents"] = int(rr["win_deduction_cents"])
+                s_entry["deduction_source"] = rr.get("deduction_source") or "official"
+            if rr.get("place_deduction_cents") is not None:
+                s_entry["place_deduction_cents"] = int(rr["place_deduction_cents"])
+            if rr.get("scratch_time_utc"):
+                s_entry["scratch_time_utc"] = rr["scratch_time_utc"]
+            if float(rr.get("live_win") or 0.0) > 1.0:
+                s_entry["pre_scratch_win_odds"] = round(float(rr["live_win"]), 2)
+            scratched_runners.append(s_entry)
 
         parsed_results = [
             {
@@ -773,6 +820,8 @@ class LadbrokesSource:
             "positions_paid": int(race.get("positions_paid") or 3),
             "official_substitute": official_sub,
             "runners": runners,
+            "scratched_runners": scratched_runners,
+            "scratched_numbers": scratched_numbers,
             "results": parsed_results,
             "dividends": parsed_dividends,
         }

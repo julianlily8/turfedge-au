@@ -771,7 +771,12 @@ export function computeDataHygiene(
     if (typeof w.betfair_bsp === 'number' && w.betfair_bsp > 1.0) bspCount += 1;
   }
 
-  // Runner-level checks (#10 integrity & recent_history rollout) when auditRaces are loaded
+  // Runner-level checks (#10 integrity & recent_history rollout) strictly scoped to the active cohort's races
+  const inScopeRaceIds = new Set(races.map((s) => s.race_id || s.settlement_id).filter(Boolean));
+  const scopedAuditRaces =
+    inScopeRaceIds.size > 0
+      ? auditRaces.filter((r) => inScopeRaceIds.has(r.race_id))
+      : auditRaces;
   const auditRacesLoaded = auditRaces.length > 0;
   let activeRunners = 0;
   let recentHistoryPop = 0;
@@ -780,22 +785,47 @@ export function computeDataHygiene(
   let daysSinceRunAnomalies = 0;
 
   if (auditRacesLoaded) {
-    for (const r of auditRaces) {
+    for (const r of scopedAuditRaces) {
       for (const sr of r.scored_runners || []) {
         if (sr.is_scratched) continue;
         activeRunners += 1;
         if (Array.isArray(sr.recent_history) && sr.recent_history.length > 0) {
           recentHistoryPop += 1;
         }
-        const isDebutant = Boolean(sr.is_debutant || sr.career_starts === 0);
+        const formStr = (sr.last_twenty_starts || '').trim();
+        const hasRaceDigits = /\d/.test(formStr);
+        const isDebutant =
+          sr.is_debutant === true ||
+          sr.career_starts === 0 ||
+          (!hasRaceDigits && sr.days_since_last_run == null && !sr.last_run_date);
         if (!isDebutant) {
           nonDebutantTotal += 1;
-          if (typeof sr.days_since_last_run === 'number') {
-            if (sr.days_since_last_run > 0 && sr.days_since_last_run < 1200) {
-              daysSinceRunValid += 1;
-            } else {
-              daysSinceRunAnomalies += 1;
-            }
+          const audList =
+            sr.locked_audit_23pt && sr.locked_audit_23pt.length > 0
+              ? sr.locked_audit_23pt
+              : sr.audit_23pt || [];
+          const d10Aud = audList.find((a) => a.key === 'days_since_run');
+          const d10Reason = (d10Aud?.reason || '').toLowerCase();
+          const hasStoredDays =
+            typeof sr.days_since_last_run === 'number' &&
+            Number.isFinite(sr.days_since_last_run);
+          const isResuming = Boolean(
+            (hasStoredDays && (sr.days_since_last_run as number) > 90) ||
+              formStr.toLowerCase().endsWith('x')
+          );
+          const isMidPrepTrialOverwrite =
+            d10Reason.includes('pre-race trial') && hasRaceDigits && !isResuming;
+          const hasBadStoredDays =
+            hasStoredDays &&
+            ((sr.days_since_last_run as number) <= 0 || (sr.days_since_last_run as number) >= 1200);
+
+          if (isMidPrepTrialOverwrite || hasBadStoredDays) {
+            daysSinceRunAnomalies += 1;
+          } else if (
+            (hasStoredDays && (sr.days_since_last_run as number) > 0 && (sr.days_since_last_run as number) < 1200) ||
+            Boolean(d10Aud && (d10Aud.populated ?? d10Aud.has_data))
+          ) {
+            daysSinceRunValid += 1;
           }
         }
       }
@@ -807,8 +837,8 @@ export function computeDataHygiene(
   const bspPct = pct(bspCount, stakedRaces.length);
   const shadowPct = pct(shadowPop, shadowEligible);
   const podPct = podcastTotal > 0 ? pct(podcastPop, podcastTotal) : null;
-  const rhPct = auditRacesLoaded ? pct(recentHistoryPop, activeRunners) : null;
-  const dsrPct = auditRacesLoaded ? pct(daysSinceRunValid, nonDebutantTotal) : null;
+  const rhPct = auditRacesLoaded && activeRunners > 0 ? pct(recentHistoryPop, activeRunners) : null;
+  const dsrPct = auditRacesLoaded && nonDebutantTotal > 0 ? pct(daysSinceRunValid, nonDebutantTotal) : null;
 
   const metrics: HygieneMetric[] = [
     {
@@ -878,12 +908,12 @@ export function computeDataHygiene(
       note: !auditRacesLoaded
         ? 'Load Full-Field Audit to check runner-level #10 dates'
         : daysSinceRunAnomalies > 0
-        ? `${daysSinceRunAnomalies} non-debutants with ≤0 or stale days`
-        : `${daysSinceRunValid}/${nonDebutantTotal} non-debutants valid`,
+        ? `${daysSinceRunValid}/${nonDebutantTotal} valid · ${daysSinceRunAnomalies} trial-overwrite or stale anomalies`
+        : `${daysSinceRunValid}/${nonDebutantTotal} non-debutants valid in scope`,
     },
     {
       key: 'recent_history',
-      label: '10-Start Recent History Rollout',
+      label: 'Recent History Rollout',
       populated: recentHistoryPop,
       total: activeRunners,
       pct: rhPct,
@@ -895,8 +925,8 @@ export function computeDataHygiene(
       note: !auditRacesLoaded
         ? 'Load Full-Field Audit to inspect rollout %'
         : recentHistoryPop === 0
-        ? 'Pending pipeline 10-start backfill (0%)'
-        : `${recentHistoryPop}/${activeRunners} runners populated`,
+        ? 'Pending pipeline recent-history backfill (0%)'
+        : `${recentHistoryPop}/${activeRunners} runners in scope populated`,
     },
   ];
 

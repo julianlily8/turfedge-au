@@ -222,18 +222,27 @@ describe('modelDiagnostics', () => {
     expect(hygiene.metrics.find((m) => m.key === 'recent_history')?.status).toBe('deferred');
     expect(hygiene.versionCounts.v12).toBe(6);
 
-    // When auditRaces are loaded, recent_history & #10 checks switch from deferred to live %
+    // When auditRaces are loaded, recent_history & #10 checks are strictly scoped to in-scope race_ids!
     const sampleAudit: RaceDoc[] = [
       {
-        race_id: 'r-1',
+        race_id: docs[0].race_id || docs[0].settlement_id, // in-scope!
         scored_runners: [
-          { runner_number: 1, is_scratched: false, days_since_last_run: 14, recent_history: [] },
-          { runner_number: 2, is_scratched: false, days_since_last_run: 0, recent_history: [] },
+          { runner_number: 1, is_scratched: false, last_twenty_starts: '12x3', days_since_last_run: 14, recent_history: [] },
+          { runner_number: 2, is_scratched: false, last_twenty_starts: '456', days_since_last_run: 0, recent_history: [] },
+        ],
+      } as unknown as RaceDoc,
+      {
+        race_id: 'out-of-scope-legacy', // MUST be excluded from v1.2 cohort telemetry!
+        scored_runners: [
+          { runner_number: 1, is_scratched: false, last_twenty_starts: '123', recent_history: [] },
         ],
       } as unknown as RaceDoc,
     ];
     const hygieneFull = computeDataHygiene(docs, sampleAudit);
-    expect(hygieneFull.metrics.find((m) => m.key === 'recent_history')?.pct).toBe(0);
+    const rhMetric = hygieneFull.metrics.find((m) => m.key === 'recent_history');
+    expect(rhMetric?.label).toBe('Recent History Rollout');
+    expect(rhMetric?.total).toBe(2); // strictly in-scope (excludes out-of-scope-legacy)
+    expect(rhMetric?.pct).toBe(0);
     expect(hygieneFull.metrics.find((m) => m.key === 'days_since_run')?.status).toBe('warn');
   });
 });

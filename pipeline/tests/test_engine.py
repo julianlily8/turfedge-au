@@ -4614,6 +4614,239 @@ def test_race_preview_rejects_literal_tab_placeholder():
     )
     assert "#11 Duomo" in prompt
     assert "#tab Horse Name" not in prompt
+    assert "same descriptor/angle stem" in prompt
+
+
+def test_ra_starting_price_parser_and_stale_trial_and_deduction_fluc():
+    from pipeline.src.engine.scorer_23pt import compute_market_fluc
+    from pipeline.src.sources.racing_australia import parse_ra_form_html, parse_ra_starting_price
+
+    # 1. RA Starting Price parser NEVER matches prize money ($150,000, $152,000, ($5,400), $000)
+    assert (
+        parse_ra_starting_price(
+            "MORN 08Jun26 1600m Soft7 BM66 $60,000 ($5,400) Damien Thornton 56kg Barrier 7 Rtg 62 1st The Devil In Her 60kg, 3.25L, $11/$9.50/$9/$9.50"
+        )
+        == 9.5
+    )
+    assert (
+        parse_ra_starting_price(
+            "FLEM 03Nov26 2000m Soft5 BM80 $152,000 ($3,000) 58.5kg Barrier 12 4.48L, $14/$15/$15.20"
+        )
+        == 15.2
+    )
+    assert parse_ra_starting_price("CRAN 19Dec25 1000m Good4 BM62 $40,000 ($800) 57kg Barrier 5 5.86L, $8.50/$8/$12/$10.00") == 10.0
+    assert parse_ra_starting_price("PAKS 24Aug26 1000m Synthetic BM56 $22,000 ($550) 59.5kg Barrier 6 13.80L, $2.20F") == 2.2
+    assert parse_ra_starting_price("BRAT 06Dec25 1200m Soft6 $175,000 54kg Barrier 10 23.5L, $101") == 101.0
+    assert parse_ra_starting_price("SANH 14Nov26 2400m Heavy8 BM80 $150,000 58kg Barrier 3 6.9L, $151") == 151.0
+    assert parse_ra_starting_price("CAUL 14Oct26 2000m Good4 BM78 $130,000 58.5kg Barrier 4 6.01L, $17.50F") == 17.5
+    assert parse_ra_starting_price("MORN 28Oct26 750m Jump Out - S5 $000 Mark Zahra 0kg Barrier 0 0:42.51") is None
+
+    # Full HTML row parses real SP (not prize money) AND full 'Barrier 7' AND skips 0kg on jumpout
+    sample_html = """
+    <span class="raceNum">Race 1</span>
+    <table class="horse-form-table">
+      <span class="horse-number">11</span>
+      <span class="horse-name">Elonia</span>
+      <b>Record:</b> 7: 1-0-0
+      <table class="horse-last-start">
+        <tr class="OddRow">
+          <td class="Pos">9 of 9</td>
+          <td class="remain">PAKS 24Sep26 1000m Good4 BM56 $22,000 ($550) 58.5kg Barrier 6 11.41L, $10/$11/$12/$11</td>
+        </tr>
+        <tr class="EvenRow">
+          <td class="Pos"><I><b><font color="black">J</font></b>4 of 6</I></td>
+          <td class="remain"><I>MORN 16Sep26 800m Jump Out - S5 $000 0kg Barrier 0 0:52.89</I></td>
+        </tr>
+      </table>
+    </table>
+    """
+    parsed = parse_ra_form_html(sample_html, "2026-12-26")
+    elonia_rh = parsed["by_name"]["elonia"]["recent_history"]
+    assert elonia_rh[0]["starting_price"] == 11.0
+    assert elonia_rh[0]["barrier"] == 6
+    assert elonia_rh[1]["type"] == "jumpout"
+    assert "starting_price" not in elonia_rh[1] and "weight_kg" not in elonia_rh[1] and "barrier" not in elonia_rh[1]
+
+    # 2. Scorer strictly ignores pre-last-race & >60d trials (Toowoomba R1 #11 Elonia scenario)
+    race = _sample_race(field_size=6)
+    race["date"] = "2026-12-26"
+    race["runners"][0]["name"] = "Elonia"
+    race["runners"][0]["last_run_date"] = "2026-09-24"
+    race["runners"][0]["days_since_last_run"] = 93
+    race["runners"][0]["career_starts"] = 7
+    race["runners"][0]["last_twenty_starts"] = "8x1080x99x"
+    race["runners"][0]["trial_runs"] = [
+        {"date": "2026-09-16", "venue": "MORN", "position": 4, "starters": 6, "margin": 0.0, "kind": "JumpOut", "source": "Racing Australia JumpOut"}
+    ]
+    # Runner 2 has a valid post-last-race recent jumpout (12d ago)
+    race["runners"][1]["last_run_date"] = "2026-11-01"
+    race["runners"][1]["days_since_last_run"] = 55
+    race["runners"][1]["trial_runs"] = [
+        {"date": "2026-12-14", "venue": "CRAN", "position": 2, "starters": 7, "margin": 0.0, "kind": "JumpOut", "source": "Racing Australia JumpOut"}
+    ]
+    scored = score_race_23pt(race, {"name": "Toowoomba", "home_straight_m": 330, "turning": "Clockwise"}, {"effect": "Calm", "wind_kph": 5.0})
+    r1 = next(x for x in scored if x["runner_number"] == 1)
+    r2 = next(x for x in scored if x["runner_number"] == 2)
+    t1 = next(a for a in r1["audit_23pt"] if a["key"] == "recent_trials")
+    t2 = next(a for a in r2["audit_23pt"] if a["key"] == "recent_trials")
+    ctd1 = next(a for a in r1["audit_23pt"] if a["key"] == "class_track_distance")
+    assert t1["score"] == 5.0 and t1["populated"] is False
+    assert "no trial/jumpout since last race" in t1["reason"].lower()
+    assert t2["populated"] is True and t2["score"] > 6.5 and "jumpout" in t2["reason"].lower() and "0.0L" not in t2["reason"]
+    assert "tracked" not in ctd1["reason"].lower() and "career starts" in ctd1["reason"].lower()
+
+    # 3. Scratching-deduction-adjusted market_fluc (Toowoomba R1 ratio 1.245)
+    revantas = compute_market_fluc(12.0, 12.0, deduction_ratio=1.245)
+    elonia_mf = compute_market_fluc(35.0, 27.0, deduction_ratio=1.245)
+    aeropower = compute_market_fluc(9.5, 5.5, deduction_ratio=1.245)
+    assert revantas["direction"] == "Drifter" and revantas["fluc_pct"] < -15.0
+    assert elonia_mf["direction"] == "Steady" and abs(elonia_mf["fluc_pct"]) < 6.0
+    assert aeropower["direction"] == "Firmer" and aeropower["fluc_pct"] > 30.0
+
+    # 4. Track-code full name expansion in prose + official Ladbrokes scratching deduction capture
+    from pipeline.src.engine.scorer_23pt import expand_track_code
+    from pipeline.src.sources.ladbrokes import LadbrokesSource
+
+    assert expand_track_code("DEAG") == "Deagon"
+    assert expand_track_code("PAKS") == "Pakenham Synthetic"
+    assert expand_track_code("E FM") == "Eagle Farm"
+
+    class _StubLbHttp:
+        def get_json(self, url, params=None):
+            return {
+                "data": {
+                    "race": {"race_number": 1, "description": "Test Hcp", "distance": 1100, "track_condition": "Good4"},
+                    "runners": [
+                        {"runner_number": 1, "name": "Active Horse", "barrier": 2, "is_scratched": False, "odds": {"fixed_win": 2.5}, "flucs": [3.0, 2.5]},
+                        {
+                            "runner_number": 3,
+                            "name": "Booya Boy",
+                            "barrier": 4,
+                            "is_scratched": True,
+                            "odds": {"fixed_win": 4.0},
+                            "deduction": {"win": 0.19, "place": 0.15},
+                            "scratch_time": 1798174496,
+                        },
+                        {
+                            "runner_number": 6,
+                            "name": "Early Scr",
+                            "barrier": 7,
+                            "is_scratched": True,
+                            "odds": {"fixed_win": 0},
+                            "deduction": {"win": 0.0, "place": 0.0},
+                        },
+                    ],
+                    "results": [],
+                    "dividends": [],
+                }
+            }
+
+    ev = LadbrokesSource(_StubLbHttp()).fetch_race_event("test-rid", use_cache=False)
+    assert ev["scratched_numbers"] == [3, 6]
+    assert len(ev["scratched_runners"]) == 2
+    assert ev["scratched_runners"][0]["win_deduction_cents"] == 19
+    assert ev["scratched_runners"][0]["place_deduction_cents"] == 15
+    assert ev["scratched_runners"][0]["deduction_source"] == "official"
+    assert ev["scratched_runners"][0]["scratch_time_utc"].startswith("2026-")
+    assert ev["scratched_runners"][1]["win_deduction_cents"] == 0
+
+
+def test_apply_reassess_flipped_winner_safety_and_immutable_backup(tmp_path):
+    import pytest
+    from pipeline.scripts.apply_reassess_916 import _build_reassessed_settlement, _write_immutable_backup
+    from pipeline.scripts.backfill_price_flucs import _has_backward_fluc_tail
+
+    # 1. Backward price_flucs tail detection
+    assert _has_backward_fluc_tail({"runner_number": 5, "price_flucs": [12.0, 11.0, 20.0, 19.0, 12.0]}, {"5": 19.0}) is True
+    assert _has_backward_fluc_tail({"runner_number": 5, "price_flucs": [12.0, 11.0, 20.0, 19.0]}, {"5": 19.0}) is False
+
+    # 2. Flipped winner settles strictly on Fixed SP for the NEW runner, NEVER reuses old runner's best_tote_win or BSP,
+    #    and preserves frozen shadow_v1_0 untouched.
+    race = {
+        "race_id": "r-flip-1",
+        "date": "2026-12-10",
+        "status": "Final",
+        "results": [
+            {"position": 1, "runner_number": 2, "name": "New Winner"},
+            {"position": 2, "runner_number": 1, "name": "Old Pick"},
+        ],
+        "dividends": {"best_tote_win": {"1": 9.90}},  # Stale/other runner div must NEVER leak onto #2!
+        "final_sp_by_runner": {"1": 2.40, "2": 4.20},
+        "betfair_bsp_by_runner": {"1": 2.60, "2": 4.85},
+    }
+    frozen_shadow = {
+        "model_version": "v1.0",
+        "top_runner_number": 1,
+        "top_runner_name": "Old Pick",
+        "win_all": {"runner_number": 1, "won": False, "profit": -10.0, "betfair_bsp": 2.60},
+    }
+    orig_settlement = {
+        "settlement_id": "r-flip-1",
+        "model_version": "v1.1",
+        "win_all": {
+            "runner_number": 1,
+            "runner_name": "Old Pick",
+            "won": False,
+            "settled_odds": 2.40,
+            "betfair_bsp": 2.60,
+            "profit": -10.0,
+        },
+        "shadow_v1_0": frozen_shadow,
+    }
+    v12_scored = [
+        {"runner_number": 2, "name": "New Winner", "live_win": 3.90, "opening_win": 4.50, "rated_price": 3.40, "audit_23pt": []},
+        {"runner_number": 1, "name": "Old Pick", "live_win": 2.50, "opening_win": 2.50, "rated_price": 3.10, "audit_23pt": []},
+    ]
+    v12_priced = {
+        "win_selection": {
+            "runner_number": 2,
+            "name": "New Winner",
+            "live_price": 3.90,
+            "opening_price": 4.50,
+            "rated_price": 3.40,
+            "is_value_overlay": True,
+            "unit_stake": 10.0,
+            "skipped": False,
+            "market_fluc": {"direction": "Firmer", "fluc_pct": 15.4},
+        },
+        "exotics": {},
+    }
+    patch, diag = _build_reassessed_settlement(
+        race=race,
+        orig_settlement=orig_settlement,
+        v12_priced=v12_priced,
+        v12_scored=v12_scored,
+        scratched_set=set(),
+        pass_mode="B",
+        reassessed_at="2026-12-27T00:00:00+00:00",
+    )
+    assert diag["flipped"] is True
+    assert diag["flipped_winner"] is True
+    assert diag["flipped_winner_zero_payout"] is False
+    wa = patch["win_all"]
+    assert wa["runner_number"] == 2
+    assert wa["won"] is True
+    assert wa["settled_odds"] == 4.20
+    assert wa["settlement_price_source"] == "fixed_sp_reassessed"
+    assert wa["return"] == 42.0
+    assert wa["profit"] == 32.0
+    assert wa["betfair_bsp"] == 4.85
+    assert wa["bsp_profit"] == 38.5
+    assert wa["one_pool_win_div"] is None  # Never reused #1's 9.90!
+    assert patch["shadow_v1_0"] == frozen_shadow
+    assert patch["original_model_version"] == "v1.1"
+    assert patch["reassessed_from_version"] == "v1.1"
+    assert patch["original_win_selection"]["runner_number"] == 1
+
+    # 3. Immutable backup writes once and refuses overwrite
+    bpath = tmp_path / "immutable_backup.json"
+    written = _write_immutable_backup(str(bpath), [race], [orig_settlement], {"pass": "B"})
+    assert written == str(bpath)
+    with pytest.raises(FileExistsError):
+        _write_immutable_backup(str(bpath), [race], [orig_settlement], {"pass": "B"})
+
+
+
 
 
 

@@ -162,12 +162,80 @@ def rescore_runners_with_weights(
     return rescored
 
 
+AU_TRACK_CODE_NAMES: Dict[str, str] = {
+    # QLD
+    "DEAG": "Deagon", "DOOM": "Doomben", "E FM": "Eagle Farm", "EFM": "Eagle Farm",
+    "GCST": "Gold Coast", "GCPT": "Gold Coast Poly", "SCSI": "Sunshine Coast", "SCST": "Sunshine Coast",
+    "SCPT": "Sunshine Coast Poly", "IPSW": "Ipswich", "TWBA": "Toowoomba", "TWBI": "Toowoomba",
+    "WARW": "Warwick", "BDST": "Beaudesert", "DALB": "Dalby", "GATT": "Gatton", "KCOY": "Kilcoy",
+    "ROCK": "Rockhampton", "MKAY": "Mackay", "TOWN": "Townsville", "CRNS": "Cairns", "ROMA": "Roma",
+    "GOON": "Goondiwindi", "GYMP": "Gympie", "BBRG": "Bundaberg", "EMER": "Emerald", "BARC": "Barcaldine",
+    "CHAR": "Charleville", "CHIN": "Chinchilla", "CLER": "Clermont", "CUNN": "Cunnamulla", "ESK": "Esk",
+    "JAND": "Jandowae", "KUMB": "Kumbia", "LRCH": "Longreach", "MORV": "Morven", "NNGO": "Nanango",
+    "STAN": "Stanthorpe", "TARA": "Tara", "TEXS": "Texas", "THAN": "Thangool", "WOND": "Wondai",
+    "YEPP": "Yeppoon", "AUGA": "Augathella", "DING": "Dingo", "JUND": "Jundah",
+    # NSW / ACT
+    "RHIL": "Rosehill", "RAND": "Randwick", "KENS": "Kensington", "CANT": "Canterbury",
+    "W FM": "Warwick Farm", "WFM": "Warwick Farm", "HAWK": "Hawkesbury", "GOSF": "Gosford",
+    "WYNG": "Wyong", "K GR": "Kembla Grange", "KGR": "Kembla Grange", "NCLE": "Newcastle",
+    "BEAU": "Beaumont Newcastle", "CANB": "Canberra", "QBYN": "Queanbeyan", "GOUL": "Goulburn",
+    "WAGG": "Wagga", "WAGR": "Wagga Riverside", "ALB": "Albury", "BATH": "Bathurst", "ORAN": "Orange",
+    "DUBB": "Dubbo", "TAMW": "Tamworth", "SCNE": "Scone", "MWBK": "Muswellbrook", "COFF": "Coffs Harbour",
+    "GRAF": "Grafton", "P MQ": "Port Macquarie", "PMQ": "Port Macquarie", "TAR": "Taree",
+    "NOWR": "Nowra", "SAPH": "Sapphire Coast", "MRYA": "Moruya", "LISM": "Lismore", "BLNA": "Ballina",
+    "MWBH": "Murwillumbah", "ARMD": "Armidale", "INVL": "Inverell", "MREE": "Moree", "GUNN": "Gunnedah",
+    "GUND": "Gundagai", "COR": "Corowa", "DEN": "Deniliquin", "LEET": "Leeton", "MDGE": "Mudgee",
+    "NMNE": "Narromine", "CBLE": "Coonamble", "CBBN": "Coonabarabran", "BGRA": "Bingara", "TUNC": "Tuncurry",
+    # VIC
+    "FLEM": "Flemington", "CAUL": "Caulfield", "CAUH": "Caulfield Heath", "SANH": "Sandown",
+    "SANL": "Sandown", "MORN": "Mornington", "PAKM": "Pakenham", "PAKS": "Pakenham Synthetic",
+    "CRAN": "Cranbourne", "CTRN": "Cranbourne", "BRAT": "Ballarat", "BRTS": "Ballarat Synthetic",
+    "MOE": "Moe", "WNBL": "Warrnambool", "BDGO": "Bendigo", "GEEL": "Geelong", "SALE": "Sale",
+    "SEYM": "Seymour", "KILM": "Kilmore", "WANG": "Wangaratta", "WOD": "Wodonga", "KYNE": "Kyneton",
+    "ECHA": "Echuca", "ARAT": "Ararat", "STAW": "Stawell", "HSHM": "Horsham", "HTON": "Hamilton",
+    "MILD": "Mildura", "SW H": "Swan Hill", "SWH": "Swan Hill", "WERR": "Werribee",
+    "Y VL": "Yarra Valley", "YVL": "Yarra Valley", "TRAR": "Traralgon", "BDLE": "Bairnsdale",
+    "S CK": "Stony Creek", "SCK": "Stony Creek", "MORT": "Mortlake", "MURT": "Murtoa", "BALN": "Balnarring",
+    "AVOC": "Avoca", "CAMP": "Camperdown", "CAST": "Casterton", "CLAC": "Colac", "DON": "Donald",
+    "DUNK": "Dunkeld", "EHPE": "Edenhope", "TAT": "Tatura", "TER": "Terang", "WKBL": "Warracknabeal",
+    "WYCH": "Wycheproof", "MTNG": "Manangatang", "BBT": "Burrumbeet", "RIPN": "Ripon",
+    # SA
+    "MORP": "Morphettville", "MRPK": "Morphettville", "GAWL": "Gawler", "MUBR": "Murray Bridge",
+    "BKVA": "Balaklava", "OAKB": "Oakbank", "SBYN": "Strathalbyn", "PT L": "Port Lincoln",
+    "PT A": "Port Augusta", "MT G": "Mount Gambier", "BORD": "Bordertown", "CLRE": "Clare",
+    "NARA": "Naracoorte", "PNLA": "Penola", "HDON": "Halidon", "ROXB": "Roxby Downs",
+    # WA
+    "ASCT": "Ascot", "BLMT": "Belmont", "PINJ": "Pinjarra", "PINS": "Pinjarra", "BUNB": "Bunbury",
+    "NTHM": "Northam", "ABNY": "Albany", "GTON": "Geraldton", "KALG": "Kalgoorlie", "LARK": "Lark Hill",
+    "CARN": "Carnarvon", "COLI": "Collie", "JUNC": "Junction", "LEIN": "Leinster", "LEON": "Leonora",
+    "MT B": "Mount Barker", "NGIN": "Narrogin", "RBRN": "Roebourne", "YORK": "York", "MOOR": "Moora",
+    # TAS & NT
+    "HOB": "Hobart", "HOBT": "Hobart", "LAUN": "Launceston", "DEVS": "Devonport", "LFRD": "Longford",
+    "DRWN": "Darwin", "ALSP": "Alice Springs",
+    # NZ
+    "ELLS": "Ellerslie", "MATA": "Matamata", "TAUR": "Tauranga", "RHAM": "Riccarton",
+}
+
+
+def expand_track_code(code: Optional[str]) -> str:
+    raw = (code or "").strip()
+    if not raw:
+        return "AUS"
+    return AU_TRACK_CODE_NAMES.get(raw.upper(), raw)
+
+
 def clamp(val: float, lo: float = 0.5, hi: float = 10.0) -> float:
     return round(max(lo, min(hi, val)), 2)
 
 
-def compute_market_fluc(opening_win: float, live_win: float) -> Dict[str, Any]:
-    """Compute implied probability firming/drifting delta against opening price."""
+def compute_market_fluc(opening_win: float, live_win: float, deduction_ratio: float = 1.0) -> Dict[str, Any]:
+    """
+    Compute implied probability firming/drifting delta against opening price.
+    When `deduction_ratio` (active field sum(1/live) / sum(1/open)) is supplied and differs
+    materially from 1.0 (e.g. post-opening scratchings caused across-the-board deductions),
+    normalizes opening implied probability by `deduction_ratio` so deductions never turn an
+    entire field into false 'Firmer' signals.
+    """
     if opening_win <= 1.0 or live_win <= 1.0:
         return {
             "opening_win": opening_win,
@@ -180,8 +248,10 @@ def compute_market_fluc(opening_win: float, live_win: float) -> Dict[str, Any]:
         }
     p_open = 1.0 / opening_win
     p_live = 1.0 / live_win
-    delta_pp = (p_live - p_open) * 100.0
-    rel_pct = ((p_live - p_open) / p_open) * 100.0
+    eff_ratio = deduction_ratio if (0.75 <= deduction_ratio <= 1.65 and abs(deduction_ratio - 1.0) >= 0.05) else 1.0
+    adj_p_open = p_open * eff_ratio
+    delta_pp = (p_live - adj_p_open) * 100.0
+    rel_pct = ((p_live - adj_p_open) / adj_p_open) * 100.0
 
     if rel_pct >= 6.0 or delta_pp >= 1.8:
         direction = "Firmer"
@@ -198,6 +268,7 @@ def compute_market_fluc(opening_win: float, live_win: float) -> Dict[str, Any]:
         "implied_prob_delta_pct": round(delta_pp, 2),
         "fluc_pct": round(rel_pct, 1),
         "direction": direction,
+        "deduction_ratio": round(eff_ratio, 3),
     }
 
 
@@ -1183,6 +1254,19 @@ def score_race_23pt(
         1 for r in active_runners if any(k in (r.get("speedmap_label") or "").lower() for k in ("lead", "front"))
     )
 
+    # Active-field opening vs live overround ratio for scratching-deduction-adjusted market fluc
+    _fluc_open_sum = 0.0
+    _fluc_live_sum = 0.0
+    _fluc_pair_cnt = 0
+    for _ar in active_runners:
+        _ow = float(_ar.get("opening_win") or 0.0)
+        _lw = float(_ar.get("live_win") or 0.0)
+        if _ow > 1.0 and _lw > 1.0:
+            _fluc_open_sum += 1.0 / _ow
+            _fluc_live_sum += 1.0 / _lw
+            _fluc_pair_cnt += 1
+    field_deduction_ratio = (_fluc_live_sum / _fluc_open_sum) if (_fluc_pair_cnt >= 4 and _fluc_open_sum > 0.2) else 1.0
+
     scored_runners: List[Dict[str, Any]] = []
     for r in active_runners:
         barrier = int(r.get("barrier") or 0)
@@ -1220,7 +1304,11 @@ def score_race_23pt(
         last_twenty = _last_twenty_string(r_filtered)
         jockey_perfs = r.get("jockey_past_performances") or []
 
-        fluc = compute_market_fluc(float(r.get("opening_win") or 0.0), float(r.get("live_win") or 0.0))
+        fluc = compute_market_fluc(
+            float(r.get("opening_win") or 0.0),
+            float(r.get("live_win") or 0.0),
+            deduction_ratio=field_deduction_ratio,
+        )
 
         audit: Dict[str, Dict[str, Any]] = {}
 
@@ -1294,14 +1382,59 @@ def score_race_23pt(
             sec_has_data = bool(last_twenty)
         audit["adjusted_sectionals"] = {"score": sec_score, "has_data": sec_has_data, "reason": sec_reason}
 
-        # 7. Recent Trials & Jumpouts (Nationwide Ladbrokes trials + NSW FreeFields 21d + pre-race preview/blog trial notes)
+        # Pre-compute last official race date & days_since BEFORE #8 recent_trials so trials strictly
+        # filter to post-last-race & <= 60d recency (never scoring stale trials from a previous prep!).
+        days_since, last_run_date = _last_run_info(structured_runs or past_perfs, race_date)
+        if days_since is None:
+            stored_lrd = str(r.get("last_run_date") or "").strip()[:10]
+            if stored_lrd:
+                stored_delta = _days_between_iso(stored_lrd, race_date)
+                if stored_delta is not None and stored_delta > 0:
+                    days_since = stored_delta
+                    last_run_date = stored_lrd
+        if days_since is None and isinstance(r.get("recent_history"), list):
+            for _rh in r["recent_history"]:
+                if isinstance(_rh, dict) and _rh.get("type") == "race" and _rh.get("date"):
+                    _rh_d = str(_rh["date"]).strip()[:10]
+                    _rh_delta = _days_between_iso(_rh_d, race_date)
+                    if _rh_delta is not None and _rh_delta > 0:
+                        days_since = _rh_delta
+                        last_run_date = _rh_d
+                        break
+        if days_since is None and r.get("days_since_last_run") is not None:
+            try:
+                stored_ds = int(r["days_since_last_run"])
+                if stored_ds > 0:
+                    days_since = stored_ds
+            except (TypeError, ValueError):
+                pass
+        if not last_run_date and r.get("last_run_date"):
+            last_run_date = str(r.get("last_run_date") or "").strip()[:10] or None
+
+        # 7. Recent Trials & Jumpouts (strictly post-last-race & <= 60d recency; real jumpout vs trial wording)
         raw_trials = filter_runs_before_date(r.get("trial_runs") or [], race_date)
-        trials = list(raw_trials)
+        all_trials = list(raw_trials)
         for dt_run in detected_trials_from_runs:
-            if dt_run not in trials:
-                trials.append(dt_run)
+            if dt_run not in all_trials:
+                all_trials.append(dt_run)
         # Sort trials newest-first when dates exist
-        trials.sort(key=lambda tr: _parse_run_iso_date(tr) or "", reverse=True)
+        all_trials.sort(key=lambda tr: _parse_run_iso_date(tr) or "", reverse=True)
+
+        trials: List[Dict[str, Any]] = []
+        had_older_or_pre_race_trial = False
+        for tr in all_trials:
+            tr_iso = _parse_run_iso_date(tr)
+            tr_days = _days_between_iso(tr_iso, race_date) if tr_iso else None
+            if tr_days is not None and tr_days > 60:
+                had_older_or_pre_race_trial = True
+                continue
+            if tr_iso and last_run_date and tr_iso <= last_run_date:
+                had_older_or_pre_race_trial = True
+                continue
+            if tr_days is not None and days_since is not None and tr_days >= days_since:
+                had_older_or_pre_race_trial = True
+                continue
+            trials.append(tr)
 
         blog_notes = r.get("blog_notes") or []
         blog_trial_hit = next((b for b in blog_notes if "trial" in b.lower() or "jumpout" in b.lower() or "jump-out" in b.lower()), None)
@@ -1330,7 +1463,8 @@ def score_race_23pt(
                         t_margin = mv
                 except (TypeError, ValueError):
                     t_margin = None
-            t_venue = t0.get("venue") or t0.get("track") or r.get("state") or "AUS"
+            t_venue_raw = t0.get("venue") or t0.get("track") or r.get("state") or "AUS"
+            t_venue = expand_track_code(t_venue_raw)
             t_kind_str = f"{t0.get('kind') or ''} {t0.get('source') or ''}".lower()
             is_jumpout = "jump" in t_kind_str
             trial_lbl = "jumpout" if is_jumpout else "barrier trial"
@@ -1338,8 +1472,8 @@ def score_race_23pt(
             t_iso = _parse_run_iso_date(t0)
             t_days = _days_between_iso(t_iso, race_date)
             t_date = t_iso or t0.get("date") or "recent"
-            recency_adj = 0.3 if (t_days is not None and t_days <= 28) else (-0.3 if (t_days is not None and t_days > 60) else 0.0)
-            has_recent_cleared_trial = (t_days is None) or (t_days <= 60)
+            recency_adj = 0.3 if (t_days is not None and t_days <= 28) else 0.0
+            has_recent_cleared_trial = True
             recency_lbl = f", {t_days}d ago" if t_days is not None else ""
             margin_lbl = f", {t_margin:.1f}L margin" if t_margin is not None else ""
 
@@ -1357,6 +1491,13 @@ def score_race_23pt(
                 t_margin_short = f", {t_margin:.1f}L" if t_margin is not None else ""
                 t_reason = f"Finished {t_pos}th in {t_venue} {trial_lbl} ({t_date}{recency_lbl}{t_margin_short})."
             audit["recent_trials"] = {"score": clamp(t_score), "has_data": True, "populated": True, "reason": t_reason}
+        elif had_older_or_pre_race_trial:
+            audit["recent_trials"] = {
+                "score": NEUTRAL_SCORE,
+                "has_data": False,
+                "populated": False,
+                "reason": "No trial/jumpout since last race.",
+            }
         elif preview_trial_hit:
             has_recent_cleared_trial = True
             pt_l = combined_preview_text.lower()
@@ -1645,25 +1786,7 @@ def score_race_23pt(
                 sm_reason = f"Maps {r.get('speedmap_label')}."
         audit["speedmap_pace"] = {"score": clamp(sm_score), "has_data": bool(sm_label), "reason": sm_reason}
 
-        # 10. Days Since Last Run / Trial (strictly pre-race structured runs < race_date; first-starter / resuming trial fallback)
-        days_since, last_run_date = _last_run_info(structured_runs or past_perfs, race_date)
-        if days_since is None:
-            stored_lrd = str(r.get("last_run_date") or "").strip()[:10]
-            if stored_lrd:
-                stored_delta = _days_between_iso(stored_lrd, race_date)
-                if stored_delta is not None and stored_delta > 0:
-                    days_since = stored_delta
-                    last_run_date = stored_lrd
-        if days_since is None and r.get("days_since_last_run") is not None:
-            try:
-                stored_ds = int(r["days_since_last_run"])
-                if stored_ds > 0:
-                    days_since = stored_ds
-            except (TypeError, ValueError):
-                pass
-        if not last_run_date and r.get("last_run_date"):
-            last_run_date = str(r.get("last_run_date") or "").strip()[:10] or None
-
+        # 10. Days Since Last Run / Trial (days_since & last_run_date pre-computed above; debutant / resuming trial fallback)
         career_starts_raw = r.get("career_starts")
         career_starts_val: Optional[int] = None
         if career_starts_raw is not None:
@@ -2057,7 +2180,8 @@ def score_race_23pt(
                 win_rate = wins_total / starts_total
                 place_rate = places_total / starts_total
                 ctd_score = clamp(4.2 + win_rate * 10.0 + place_rate * 3.5)
-                ctd_reason = f"{wins_total}W-{places_total - wins_total}P from last {starts_total} tracked starts (Win {win_rate*100:.0f}%)."
+                scope_lbl = "career starts" if (career_starts_val is not None and career_starts_val == starts_total) else "recent starts"
+                ctd_reason = f"{wins_total}W-{places_total - wins_total}P from last {starts_total} {scope_lbl} (Win {win_rate*100:.0f}%)."
             else:
                 ctd_score = NEUTRAL_SCORE
                 ctd_reason = "Unraced debutant — neutral class/distance baseline."

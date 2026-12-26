@@ -101,7 +101,10 @@ describe('Formline plain-English helpers & deterministic silks', () => {
 
     expect(
       cleanFactorReason('1W-0P from last 1 tracked starts (Win 100%).', true, 'class_track_distance')
-    ).toBe('1 win, 0 placings from 1 tracked start (100% win rate).');
+    ).toBe('1 win, 0 placings from 1 recent start (100% win rate).');
+    expect(
+      cleanFactorReason('1W-0P from last 7 career starts (Win 14%).', true, 'class_track_distance')
+    ).toBe('1 win, 0 placings from 7 career starts (14% win rate).');
 
     expect(
       cleanFactorReason('Rail +4.5m Entire. (Pent: 6.24) provides fair surface.', true, 'rail_placement')
@@ -288,5 +291,39 @@ describe('Formline plain-English helpers & deterministic silks', () => {
     expect(a1.body).toMatch(/^#[0-9A-F]{6}$/i);
     expect(a1.cap).toMatch(/^#[0-9A-F]{6}$/i);
     expect(a1).not.toEqual(b1);
+  });
+
+  it('normalizes OPEN -> MARKET moves against scratching deductions so an entire field never turns Firming', () => {
+    // Toowoomba R1 2026-12-26 active book after #3 and #6 scratched (sum_open=1.013 -> sum_live=1.261, ratio=1.245)
+    const field = [
+      { opening_win: 1.95, live_win: 1.75, is_scratched: false },
+      { opening_win: 9.5, live_win: 5.5, is_scratched: false },
+      { opening_win: 8.5, live_win: 6.5, is_scratched: false },
+      { opening_win: 9.5, live_win: 8.5, is_scratched: false },
+      { opening_win: 12.0, live_win: 12.0, is_scratched: false }, // #5 Revantas
+      { opening_win: 41.0, live_win: 17.0, is_scratched: false },
+      { opening_win: 35.0, live_win: 27.0, is_scratched: false }, // #11 Elonia
+      { opening_win: 51.0, live_win: 31.0, is_scratched: false },
+      { opening_win: 61.0, live_win: 41.0, is_scratched: false },
+    ] as unknown as ScoredRunner[];
+
+    const revantas = classifyRunnerMarketMove(field[4], field);
+    const elonia = classifyRunnerMarketMove(field[6], field);
+    const aeropower = classifyRunnerMarketMove(field[1], field);
+    expect(revantas.direction).toBe('drifting');
+    expect(revantas.pillLabel).toBe('Drifting');
+    expect(elonia.direction).toBe('steady');
+    expect(elonia.pillLabel).toBeNull();
+    expect(aeropower.direction).toBe('firming');
+    expect(aeropower.pillLabel).toBe('Firming');
+  });
+
+  it('expands raw AU RA track codes (DEAG -> Deagon, PAKS -> Pakenham Synthetic, MORN -> Mornington) in prose', () => {
+    expect(
+      cleanFactorReason('2nd in DEAG barrier trial (2026-12-15, 11d ago, 0.4L margin).', true, 'recent_trials')
+    ).toBe('2nd in Deagon barrier trial (2026-12-15, 11d ago, 0.4L margin).');
+    expect(
+      cleanFactorReason('Won PAKS jumpout (2026-12-10, 16d ago).', true, 'recent_trials')
+    ).toBe('Won Pakenham Synthetic jumpout (2026-12-10, 16d ago).');
   });
 });

@@ -21,14 +21,16 @@ import {
   splitPreviewBoldSegments,
 } from '../lib/topFour';
 import {
+  buildScratchedRunnersSummary,
   extractRaceResultsPodium,
   formatPositionMedal,
   partitionAndSortRunners,
   type PodiumRow,
   type RunnerSortMode,
 } from '../lib/raceViewHelpers';
-import { groupStartsByPrep, mapLegacyTrialsToRecentStarts } from '../lib/recentStarts';
+import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
+import { RecentStartsList } from './RecentStartsList';
 
 interface DesktopRaceViewProps {
   race: RaceDoc;
@@ -69,10 +71,13 @@ export function DesktopRaceView({
   const trackCond = race.track_condition || meeting.track_condition;
   const jumpTime = formatJumpTimeSydney(race.advertised_start);
 
-  const { active: activeRunners, scratched: scratchedRunners, favRunnerNumber } = useMemo(
+  const { active: activeRunners, favRunnerNumber } = useMemo(
     () => partitionAndSortRunners(race.scored_runners || [], sortMode, noVigEdges),
     [race.scored_runners, sortMode, noVigEdges]
   );
+
+  const scratchedSummary = useMemo(() => buildScratchedRunnersSummary(race), [race]);
+  const scratchedRunners = scratchedSummary.runners;
 
   const podiumData = useMemo(() => extractRaceResultsPodium(race), [race]);
   const hasAnyPlaceOdds = useMemo(
@@ -301,11 +306,25 @@ export function DesktopRaceView({
           </div>
 
           {/* Column Header */}
-          <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-band)]/70 px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-            <span>
-              Runner ({activeRunners.length}
-              {scratchedRunners.length > 0 ? ` · ${scratchedRunners.length} Scr` : ''})
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-band)]/70 px-4 py-2 text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span>
+                Runner ({activeRunners.length}
+                {scratchedRunners.length > 0 ? ` · ${scratchedRunners.length} Scr` : ''})
+              </span>
+              {scratchedSummary.summaryText && (
+                <span
+                  data-testid="race-deduction-chip"
+                  className="inline-flex items-center gap-1 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2 py-0.5 text-[10.5px] font-semibold normal-case tracking-normal text-[var(--ink-muted)] tabular-nums"
+                >
+                  <span>{scratchedSummary.summaryText}</span>
+                  <InfoPopover
+                    label="Scratching deductions explained"
+                    content="Bookmaker scratching deductions apply to earlier fixed-odds tickets and re-frame surviving prices. Formline adjusts OPEN → MARKET moves for field deductions so Firming/Drifting reflects real money."
+                  />
+                </span>
+              )}
+            </div>
             <div className="flex shrink-0 items-center gap-1.5 pr-5 xl:gap-2">
               <span className="w-[58px] text-center xl:w-[64px]">Open</span>
               <span className="hidden w-[96px] text-center lg:inline-block xl:w-[138px]">Flucs</span>
@@ -320,8 +339,8 @@ export function DesktopRaceView({
               const isTopPick = Boolean(winSel && winSel.runner_number === runner.runner_number);
               const isFav = favRunnerNumber === runner.runner_number;
               const noVigEdge = noVigEdges.get(runner.runner_number) ?? null;
-              const marketMove = classifyRunnerMarketMove(runner);
-              const tag = getRunnerSingleTag(runner, winSel, noVigEdge);
+              const marketMove = classifyRunnerMarketMove(runner, race.scored_runners);
+              const tag = getRunnerSingleTag(runner, winSel, noVigEdge, race.scored_runners);
               const formStr = formatFormString(runner.last_twenty_starts);
               const finishPos = finishPosByRunner.get(runner.runner_number);
               const compositeInt = getDisplayCompositeScore(runner);
@@ -340,22 +359,6 @@ export function DesktopRaceView({
               const inlineBlurb = expandForm
                 ? buildRunnerSelectionBlurb(runner, { trackCondition: trackCond })
                 : '';
-              const inlineRecent = expandForm
-                ? groupStartsByPrep(
-                    Array.isArray(runner.recent_history)
-                      ? runner.recent_history
-                      : mapLegacyTrialsToRecentStarts(runner.trial_runs),
-                    race.date || '',
-                    {
-                      isDebutant: runner.is_debutant,
-                      careerStarts: runner.career_starts,
-                      lastTwentyStarts: runner.last_twenty_starts,
-                    }
-                  )
-                : null;
-              const snippetStarts = inlineRecent
-                ? inlineRecent.preps.flatMap((p) => p.starts).slice(0, 3)
-                : [];
 
               return (
                 <div
@@ -635,7 +638,7 @@ export function DesktopRaceView({
 
                   {/* Inline Expand Form Panel */}
                   {expandForm && (
-                    <div className="border-t border-[var(--hairline)]/60 bg-[var(--surface-band)] px-4 py-2.5 pl-[58px] text-xs">
+                    <div className="border-t border-[var(--hairline)]/60 bg-[var(--surface-band)] px-4 py-3 pl-[58px] text-xs">
                       <p className="leading-relaxed text-[var(--ink-muted)]">{inlineBlurb}</p>
                       {formatRunnerFlucStrip(runner) && (
                         <div className="mt-1.5 text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
@@ -643,28 +646,15 @@ export function DesktopRaceView({
                           {formatRunnerFlucStrip(runner)}
                         </div>
                       )}
-                      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)] tabular-nums">
-                          {inlineRecent?.status === 'debutant_no_trials' ? (
-                            <span className="font-medium text-[var(--rated-text)]">
-                              Debutant — no prior trials on record
-                            </span>
-                          ) : snippetStarts.length > 0 ? (
-                            snippetStarts.map((st, idx) => (
-                              <span
-                                key={`${st.date}-${idx}`}
-                                className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-1.5 py-0.5 text-[10.5px]"
-                              >
-                                <strong className="uppercase text-[var(--ink)]">{st.type}</strong> {st.date}{' '}
-                                {st.track}
-                                {st.finish_pos ? ` (${st.finish_pos}${st.field_size ? `/${st.field_size}` : ''})` : ''}
-                              </span>
-                            ))
-                          ) : runner.days_since_last_run != null ? (
-                            <span>Last race: {runner.days_since_last_run}d ago</span>
-                          ) : null}
-                        </div>
-
+                      <div className="mt-2.5">
+                        <RecentStartsList
+                          runner={runner}
+                          raceDateIso={race.date || ''}
+                          maxStarts={5}
+                          compact
+                        />
+                      </div>
+                      <div className="mt-2 flex justify-end">
                         <button
                           type="button"
                           onClick={(e) => {
@@ -684,15 +674,21 @@ export function DesktopRaceView({
 
             {/* Scratched Runners Grouped Dimmed at Bottom */}
             {scratchedRunners.length > 0 && (
-              <div className="bg-[var(--surface-band)]/60">
-                <div className="border-b border-[var(--hairline)]/70 px-4 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-                  Scratched ({scratchedRunners.length})
+              <div data-testid="scratched-runners-section" className="bg-[var(--surface-band)]/60">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)]/70 px-4 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                  <span>Scratched ({scratchedRunners.length})</span>
+                  {scratchedSummary.totalWinDeductionCents > 0 && (
+                    <span className="font-semibold normal-case tracking-normal tabular-nums">
+                      Total win deduction: {scratchedSummary.totalWinDeductionCents}c/$
+                    </span>
+                  )}
                 </div>
                 <div className="divide-y divide-[var(--hairline)]/60">
                   {scratchedRunners.map((runner) => (
                     <div
                       key={runner.runner_number}
-                      className="flex items-center justify-between gap-3 px-4 py-2 opacity-55"
+                      data-testid={`scratched-runner-${runner.runner_number}`}
+                      className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 opacity-65"
                     >
                       <div className="flex min-w-0 items-center gap-3">
                         <JockeySilk
@@ -703,17 +699,28 @@ export function DesktopRaceView({
                         />
                         <div className="min-w-0">
                           <span className="truncate text-sm font-medium text-[var(--ink-muted)] line-through">
-                            {runner.runner_number}. {runner.name} ({runner.barrier})
+                            {runner.runner_number}. {runner.name}
+                            {runner.barrier ? ` (${runner.barrier})` : ''}
                           </span>
-                          <div className="text-[11px] text-[var(--ink-muted)]">
-                            {runner.jockey || 'TBC'}
-                            {runner.trainer ? ` · ${runner.trainer}` : ''}
-                          </div>
+                          {(runner.jockey || runner.trainer || runner.scratchTimeLabel) && (
+                            <div className="truncate text-[11px] text-[var(--ink-muted)]">
+                              {[runner.jockey, runner.trainer, runner.scratchTimeLabel ? `Scr ${runner.scratchTimeLabel}` : '']
+                                .filter(Boolean)
+                                .join(' · ')}
+                            </div>
+                          )}
                         </div>
                       </div>
-                      <span className="rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
-                        Scratched
-                      </span>
+                      <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
+                        {runner.deductionBadge && (
+                          <span className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]">
+                            {runner.deductionBadge}
+                          </span>
+                        )}
+                        <span className="rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
+                          Scratched
+                        </span>
+                      </div>
                     </div>
                   ))}
                 </div>

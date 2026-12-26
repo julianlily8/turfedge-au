@@ -141,10 +141,10 @@ export function MobileResultsView({
 
   const activeFilterChips = useMemo(() => {
     const chips: { dim: BreakdownDimension | 'date'; label: string; value: string }[] = [];
-    if (sliceFilter.state) chips.push({ dim: 'state', label: sliceFilter.state, value: sliceFilter.state });
-    if (sliceFilter.oddsBand) chips.push({ dim: 'odds', label: sliceFilter.oddsBand, value: sliceFilter.oddsBand });
-    if (sliceFilter.conditionBand) chips.push({ dim: 'condition', label: sliceFilter.conditionBand, value: sliceFilter.conditionBand });
-    if (sliceFilter.distanceBand) chips.push({ dim: 'distance', label: sliceFilter.distanceBand, value: sliceFilter.distanceBand });
+    sliceFilter.state.forEach((v) => chips.push({ dim: 'state', label: v, value: v }));
+    sliceFilter.oddsBand.forEach((v) => chips.push({ dim: 'odds', label: v, value: v }));
+    sliceFilter.conditionBand.forEach((v) => chips.push({ dim: 'condition', label: v, value: v }));
+    sliceFilter.distanceBand.forEach((v) => chips.push({ dim: 'distance', label: v, value: v }));
     if (sliceFilter.date) chips.push({ dim: 'date', label: sliceFilter.date, value: sliceFilter.date });
     return chips;
   }, [sliceFilter]);
@@ -160,11 +160,20 @@ export function MobileResultsView({
   };
 
   const isSliceSelected = (dim: BreakdownDimension, key: string): boolean => {
-    if (dim === 'state') return sliceFilter.state === key;
-    if (dim === 'odds') return sliceFilter.oddsBand === key;
-    if (dim === 'condition') return sliceFilter.conditionBand === key;
-    return sliceFilter.distanceBand === key;
+    if (dim === 'state') return sliceFilter.state.includes(key);
+    if (dim === 'odds') return sliceFilter.oddsBand.includes(key);
+    if (dim === 'condition') return sliceFilter.conditionBand.includes(key);
+    return sliceFilter.distanceBand.includes(key);
   };
+
+  const activeDimSelectionCount =
+    activeDimension === 'state'
+      ? sliceFilter.state.length
+      : activeDimension === 'odds'
+      ? sliceFilter.oddsBand.length
+      : activeDimension === 'condition'
+      ? sliceFilter.conditionBand.length
+      : sliceFilter.distanceBand.length;
 
   const sortedTickets = useMemo(
     () =>
@@ -699,9 +708,21 @@ export function MobileResultsView({
             })}
           </div>
 
-          <p className="mt-2 text-[11px] text-[var(--ink-muted)]">
-            Tap any row to filter dashboard · Tap again to clear · Bars = POT %
-          </p>
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <p className="text-[11px] text-[var(--ink-muted)]">
+              Tap one or more rows to combine · Tap again to remove
+            </p>
+            {activeDimSelectionCount > 0 && (
+              <button
+                type="button"
+                data-testid="breakdown-clear-dim"
+                onClick={() => onToggleSlice(activeDimension, '__ALL__')}
+                className="rounded border border-[var(--brand-coral)]/50 bg-[var(--value-tint)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--brand-coral)]"
+              >
+                All ({activeDimSelectionCount} selected)
+              </button>
+            )}
+          </div>
 
           <div className="mt-2.5 space-y-2" data-testid="breakdown-rows">
             {activeDimRows.length === 0 ? (

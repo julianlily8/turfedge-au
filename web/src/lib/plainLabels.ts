@@ -303,6 +303,85 @@ function formatThousands(n: number): string {
   return n.toLocaleString('en-AU');
 }
 
+export const AU_TRACK_CODE_NAMES: Record<string, string> = {
+  // QLD
+  DEAG: 'Deagon', DOOM: 'Doomben', 'E FM': 'Eagle Farm', EFM: 'Eagle Farm',
+  GCST: 'Gold Coast', GCPT: 'Gold Coast Poly', SCSI: 'Sunshine Coast', SCST: 'Sunshine Coast',
+  SCPT: 'Sunshine Coast Poly', IPSW: 'Ipswich', TWBA: 'Toowoomba', TWBI: 'Toowoomba',
+  WARW: 'Warwick', BDST: 'Beaudesert', DALB: 'Dalby', GATT: 'Gatton', KCOY: 'Kilcoy',
+  ROCK: 'Rockhampton', MKAY: 'Mackay', TOWN: 'Townsville', CRNS: 'Cairns', ROMA: 'Roma',
+  GOON: 'Goondiwindi', GYMP: 'Gympie', BBRG: 'Bundaberg', EMER: 'Emerald', BARC: 'Barcaldine',
+  CHAR: 'Charleville', CHIN: 'Chinchilla', CLER: 'Clermont', CUNN: 'Cunnamulla', ESK: 'Esk',
+  JAND: 'Jandowae', KUMB: 'Kumbia', LRCH: 'Longreach', MORV: 'Morven', NNGO: 'Nanango',
+  STAN: 'Stanthorpe', TARA: 'Tara', TEXS: 'Texas', THAN: 'Thangool', WOND: 'Wondai',
+  YEPP: 'Yeppoon', AUGA: 'Augathella', DING: 'Dingo', JUND: 'Jundah',
+  // NSW / ACT
+  RHIL: 'Rosehill', RAND: 'Randwick', KENS: 'Kensington', CANT: 'Canterbury',
+  'W FM': 'Warwick Farm', WFM: 'Warwick Farm', HAWK: 'Hawkesbury', GOSF: 'Gosford',
+  WYNG: 'Wyong', 'K GR': 'Kembla Grange', KGR: 'Kembla Grange', NCLE: 'Newcastle',
+  BEAU: 'Beaumont Newcastle', CANB: 'Canberra', QBYN: 'Queanbeyan', GOUL: 'Goulburn',
+  WAGG: 'Wagga', WAGR: 'Wagga Riverside', ALB: 'Albury', BATH: 'Bathurst', ORAN: 'Orange',
+  DUBB: 'Dubbo', TAMW: 'Tamworth', SCNE: 'Scone', MWBK: 'Muswellbrook', COFF: 'Coffs Harbour',
+  GRAF: 'Grafton', 'P MQ': 'Port Macquarie', PMQ: 'Port Macquarie', TAR: 'Taree',
+  NOWR: 'Nowra', SAPH: 'Sapphire Coast', MRYA: 'Moruya', LISM: 'Lismore', BLNA: 'Ballina',
+  MWBH: 'Murwillumbah', ARMD: 'Armidale', INVL: 'Inverell', MREE: 'Moree', GUNN: 'Gunnedah',
+  GUND: 'Gundagai', COR: 'Corowa', DEN: 'Deniliquin', LEET: 'Leeton', MDGE: 'Mudgee',
+  NMNE: 'Narromine', CBLE: 'Coonamble', CBBN: 'Coonabarabran', BGRA: 'Bingara', TUNC: 'Tuncurry',
+  // VIC
+  FLEM: 'Flemington', CAUL: 'Caulfield', CAUH: 'Caulfield Heath', SANH: 'Sandown',
+  SANL: 'Sandown', MORN: 'Mornington', PAKM: 'Pakenham', PAKS: 'Pakenham Synthetic',
+  CRAN: 'Cranbourne', CTRN: 'Cranbourne', BRAT: 'Ballarat', BRTS: 'Ballarat Synthetic',
+  MOE: 'Moe', WNBL: 'Warrnambool', BDGO: 'Bendigo', GEEL: 'Geelong', SALE: 'Sale',
+  SEYM: 'Seymour', KILM: 'Kilmore', WANG: 'Wangaratta', WOD: 'Wodonga', KYNE: 'Kyneton',
+  ECHA: 'Echuca', ARAT: 'Ararat', STAW: 'Stawell', HSHM: 'Horsham', HTON: 'Hamilton',
+  MILD: 'Mildura', 'SW H': 'Swan Hill', SWH: 'Swan Hill', WERR: 'Werribee',
+  'Y VL': 'Yarra Valley', YVL: 'Yarra Valley', TRAR: 'Traralgon', BDLE: 'Bairnsdale',
+  'S CK': 'Stony Creek', SCK: 'Stony Creek', MORT: 'Mortlake', MURT: 'Murtoa', BALN: 'Balnarring',
+  AVOC: 'Avoca', CAMP: 'Camperdown', CAST: 'Casterton', CLAC: 'Colac', DON: 'Donald',
+  DUNK: 'Dunkeld', EHPE: 'Edenhope', TAT: 'Tatura', TER: 'Terang', WKBL: 'Warracknabeal',
+  WYCH: 'Wycheproof', MTNG: 'Manangatang', BBT: 'Burrumbeet', RIPN: 'Ripon',
+  // SA
+  MORP: 'Morphettville', MRPK: 'Morphettville', GAWL: 'Gawler', MUBR: 'Murray Bridge',
+  BKVA: 'Balaklava', OAKB: 'Oakbank', SBYN: 'Strathalbyn', 'PT L': 'Port Lincoln',
+  'PT A': 'Port Augusta', 'MT G': 'Mount Gambier', BORD: 'Bordertown', CLRE: 'Clare',
+  NARA: 'Naracoorte', PNLA: 'Penola', HDON: 'Halidon', ROXB: 'Roxby Downs',
+  // WA
+  ASCT: 'Ascot', BLMT: 'Belmont', PINJ: 'Pinjarra', PINS: 'Pinjarra', BUNB: 'Bunbury',
+  NTHM: 'Northam', ABNY: 'Albany', GTON: 'Geraldton', KALG: 'Kalgoorlie', LARK: 'Lark Hill',
+  CARN: 'Carnarvon', COLI: 'Collie', JUNC: 'Junction', LEIN: 'Leinster', LEON: 'Leonora',
+  'MT B': 'Mount Barker', NGIN: 'Narrogin', RBRN: 'Roebourne', YORK: 'York', MOOR: 'Moora',
+  // TAS & NT
+  HOB: 'Hobart', HOBT: 'Hobart', LAUN: 'Launceston', DEVS: 'Devonport', LFRD: 'Longford',
+  DRWN: 'Darwin', ALSP: 'Alice Springs',
+  // NZ
+  ELLS: 'Ellerslie', MATA: 'Matamata', TAUR: 'Tauranga', RHAM: 'Riccarton',
+};
+
+export function expandTrackCode(code?: string | null): string {
+  const raw = (code || '').trim();
+  if (!raw) return '';
+  return AU_TRACK_CODE_NAMES[raw.toUpperCase()] || raw;
+}
+
+const TRACK_CODE_PROSE_KEYS = Object.keys(AU_TRACK_CODE_NAMES)
+  .filter((k) => k.length >= 3)
+  .sort((a, b) => b.length - a.length)
+  .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+
+const TRACK_CODE_IN_PROSE_RE = new RegExp(
+  `\\b(${TRACK_CODE_PROSE_KEYS.join('|')})(?=\\s+(?:trial|barrier\\s+trial|jumpout|jump-out|run|start|win|effort|form|maiden|handicap|sprint|cup|races?\\b))`,
+  'g'
+);
+
+/**
+ * Replaces raw uppercase RA track codes leaking inside prose sentences (e.g. "DEAG trial" -> "Deagon trial",
+ * "MORN jumpout" -> "Mornington jumpout") while leaving dense RecentStartsList badges untouched.
+ */
+export function expandTrackCodesInProse(text?: string | null): string {
+  if (!text) return '';
+  return text.replace(TRACK_CODE_IN_PROSE_RE, (match) => AU_TRACK_CODE_NAMES[match] || match);
+}
+
 export function cleanFactorReason(
   reason?: string,
   hasData?: boolean,
@@ -349,17 +428,22 @@ export function cleanFactorReason(
     }
   }
 
-  // 4. Class, Track & Distance: "1W-0P from last 1 tracked starts (Win 100%)."
-  if (factorKey === 'class_track_distance' || /\d+W[-/]\d+P\s+from\s+last\s+\d+\s+tracked\s+starts?/i.test(s)) {
+  // 4. Class, Track & Distance: "1W-0P from last 1 tracked/recent/career starts (Win 100%)."
+  if (
+    factorKey === 'class_track_distance' ||
+    /\d+W[-/]\d+P\s+from\s+(?:last\s+)?\d+\s+(?:tracked|recent|career)\s+starts?/i.test(s)
+  ) {
     const ctdMatch = s.match(
-      /(\d+)W[-/](\d+)P\s+from\s+last\s+(\d+)\s+tracked\s+starts?(?:\s*\(Win\s+([\d.]+)%\))?/i
+      /(\d+)W[-/](\d+)P\s+from\s+(?:last\s+)?(\d+)\s+(tracked|recent|career)\s+starts?(?:\s*\(Win\s+([\d.]+)%\))?/i
     );
     if (ctdMatch) {
       const w = Number(ctdMatch[1]);
       const p = Number(ctdMatch[2]);
       const st = Number(ctdMatch[3]);
-      const pct = ctdMatch[4] ? ` (${Math.round(Number(ctdMatch[4]))}% win rate)` : '';
-      return `${formatWinsPlacesText(w, p)} from ${st} tracked ${st === 1 ? 'start' : 'starts'}${pct}.`;
+      const rawScope = (ctdMatch[4] || '').toLowerCase();
+      const scopeWord = rawScope === 'career' ? 'career' : 'recent';
+      const pct = ctdMatch[5] ? ` (${Math.round(Number(ctdMatch[5]))}% win rate)` : '';
+      return `${formatWinsPlacesText(w, p)} from ${st} ${scopeWord} ${st === 1 ? 'start' : 'starts'}${pct}.`;
     }
   }
 
@@ -496,8 +580,9 @@ export function cleanFactorReason(
       .replace(/\(\s*\)/g, '');
   }
 
-  // 10. Strip "(neutral 5.0)" / "(neutral)" boilerplate and Title-Case ALL-CAPS sire names like "PROISIR (AUS)"
+  // 10. Strip "(neutral 5.0)" / "(neutral)" boilerplate, expand RA track codes in prose, and Title-Case ALL-CAPS sire names
   s = s.replace(/\s*\(\s*neutral(?:\s+5(?:\.0)?)?\s*\)/gi, '');
+  s = expandTrackCodesInProse(s);
   s = normalizeAllCapsSireNames(s);
 
   s = fixSingularPlural(s);
@@ -571,12 +656,51 @@ export interface RunnerMarketMove {
 }
 
 /**
+ * Computes active-field opening vs. live overround ratio (`sum(1/live) / sum(1/open)`).
+ * When post-opening scratchings cause across-the-board deductions (ratio differs from 1.0 by >= 5%),
+ * dividing each runner's raw open/live shift by this ratio isolates genuine market support from deductions.
+ */
+export function computeFieldDeductionRatio(
+  raceRunners?: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'is_scratched' | 'market_fluc'>[]
+): number {
+  if (!Array.isArray(raceRunners) || raceRunners.length < 4) return 1.0;
+  let openSum = 0;
+  let liveSum = 0;
+  let count = 0;
+  for (const r of raceRunners) {
+    if (r.is_scratched) continue;
+    const ow =
+      typeof r.opening_win === 'number' && Number.isFinite(r.opening_win) && r.opening_win > 1.0
+        ? r.opening_win
+        : typeof r.market_fluc?.opening_win === 'number' && r.market_fluc.opening_win > 1.0
+        ? r.market_fluc.opening_win
+        : 0;
+    const lw =
+      typeof r.live_win === 'number' && Number.isFinite(r.live_win) && r.live_win > 1.0
+        ? r.live_win
+        : typeof r.market_fluc?.live_win === 'number' && r.market_fluc.live_win > 1.0
+        ? r.market_fluc.live_win
+        : 0;
+    if (ow > 1.0 && lw > 1.0) {
+      openSum += 1 / ow;
+      liveSum += 1 / lw;
+      count += 1;
+    }
+  }
+  if (count < 4 || openSum <= 0.2) return 1.0;
+  const ratio = liveSum / openSum;
+  return ratio >= 0.75 && ratio <= 1.65 && Math.abs(ratio - 1.0) >= 0.05 ? ratio : 1.0;
+}
+
+/**
  * Single source of truth for OPEN -> MARKET movement used by Racecard row pills
  * (Desktop, Tablet & Mobile) AND RunnerAuditDrawer `Market move:` readouts.
- * Uses consistent >= +10% (Firming) / <= -10% (Drifting) implied-probability shift.
+ * Uses consistent >= +10% (Firming) / <= -10% (Drifting) implied-probability shift,
+ * normalized against active-field scratching deductions when `raceRunners` is supplied.
  */
 export function classifyRunnerMarketMove(
-  runner: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'market_fluc'>
+  runner: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'market_fluc'>,
+  raceRunners?: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'is_scratched' | 'market_fluc'>[]
 ): RunnerMarketMove {
   const openVal =
     typeof runner.opening_win === 'number' && Number.isFinite(runner.opening_win) && runner.opening_win > 1.0
@@ -591,15 +715,17 @@ export function classifyRunnerMarketMove(
       ? runner.market_fluc.live_win
       : null;
 
+  const dedRatio = computeFieldDeductionRatio(raceRunners);
   let movePct = 0;
   if (openVal !== null && liveVal !== null) {
-    movePct = Math.round(((openVal / liveVal) - 1) * 1000) / 10;
+    movePct = Math.round(((openVal / liveVal) / dedRatio - 1) * 1000) / 10;
   } else if (typeof runner.market_fluc?.fluc_pct === 'number' && Number.isFinite(runner.market_fluc.fluc_pct)) {
     movePct = Math.round(runner.market_fluc.fluc_pct * 10) / 10;
   }
 
   const pricePair =
     openVal !== null && liveVal !== null ? `$${openVal.toFixed(2)} to $${liveVal.toFixed(2)}` : '';
+  const dedNote = dedRatio !== 1.0 ? ' (adjusted for scratchings)' : '';
 
   if (movePct >= MARKET_MOVE_THRESHOLD_PCT) {
     return {
@@ -608,8 +734,8 @@ export function classifyRunnerMarketMove(
       drawerLabel: 'Firming',
       movePct,
       tooltip: pricePair
-        ? `Implied win chance rose ${Math.abs(Math.round(movePct))}% as odds shortened from ${pricePair}`
-        : `Firming (+${Math.round(movePct)}%)`,
+        ? `Implied win chance rose ${Math.abs(Math.round(movePct))}% as odds shortened from ${pricePair}${dedNote}`
+        : `Firming (+${Math.round(movePct)}%)${dedNote}`,
     };
   }
   if (movePct <= -MARKET_MOVE_THRESHOLD_PCT) {
@@ -619,8 +745,8 @@ export function classifyRunnerMarketMove(
       drawerLabel: 'Drifting',
       movePct,
       tooltip: pricePair
-        ? `Implied win chance fell ${Math.abs(Math.round(movePct))}% as odds drifted from ${pricePair}`
-        : `Drifting (${Math.round(movePct)}%)`,
+        ? `Implied win chance fell ${Math.abs(Math.round(movePct))}% as odds drifted from ${pricePair}${dedNote}`
+        : `Drifting (${Math.round(movePct)}%)${dedNote}`,
     };
   }
   return {
@@ -628,7 +754,7 @@ export function classifyRunnerMarketMove(
     pillLabel: null,
     drawerLabel: 'Steady',
     movePct,
-    tooltip: pricePair ? `Steady in betting (${pricePair})` : 'Steady in betting',
+    tooltip: pricePair ? `Steady in betting (${pricePair})${dedNote}` : `Steady in betting${dedNote}`,
   };
 }
 
@@ -778,7 +904,8 @@ export interface RunnerSingleTag {
 export function getRunnerSingleTag(
   runner: ScoredRunner,
   winSel?: WinSelection | null,
-  _noVigEdge?: RunnerNoVigEdge | null
+  _noVigEdge?: RunnerNoVigEdge | null,
+  raceRunners?: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'is_scratched' | 'market_fluc'>[]
 ): RunnerSingleTag | null {
   const isTopSelection = Boolean(winSel && winSel.runner_number === runner.runner_number);
   if (isTopSelection && winSel?.skipped) {
@@ -790,7 +917,7 @@ export function getRunnerSingleTag(
   if (runner.live_win > 15 && runner.rank === 1) {
     return { label: 'Over $15 · Watch', tone: 'watch' };
   }
-  const move = classifyRunnerMarketMove(runner);
+  const move = classifyRunnerMarketMove(runner, raceRunners);
   if (move.pillLabel === 'Firming') {
     return { label: 'Firming', tone: 'firming', title: move.tooltip };
   }

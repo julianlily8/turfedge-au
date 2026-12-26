@@ -106,6 +106,25 @@ export interface ScoredRunner {
   is_debutant?: boolean | null;
   recent_history?: RecentStart[];
   trial_runs?: LegacyTrialRun[];
+  win_deduction_cents?: number | null;
+  place_deduction_cents?: number | null;
+  scratch_time_utc?: string | null;
+  deduction_source?: 'official' | 'estimated' | null;
+}
+
+export interface ScratchedRunnerInfo {
+  runner_number: number;
+  name: string;
+  barrier?: number;
+  jockey?: string;
+  trainer?: string;
+  silk_url?: string;
+  is_scratched: true;
+  win_deduction_cents?: number | null;
+  place_deduction_cents?: number | null;
+  scratch_time_utc?: string | null;
+  pre_scratch_win_odds?: number | null;
+  deduction_source?: 'official' | 'estimated' | null;
 }
 
 export interface WinSelection {
@@ -278,6 +297,8 @@ export interface RaceDoc {
   weather: WeatherInfo;
   meeting_bias: MeetingBias;
   scored_runners: ScoredRunner[];
+  scratched_runners?: ScratchedRunnerInfo[];
+  scratched_numbers?: number[];
   win_selection: WinSelection | null;
   top_10: Top10Entry[];
   srm_combos: SrmCombo[];

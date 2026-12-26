@@ -381,6 +381,8 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 "wind_kph": meeting_wind_kph,
                 "meeting_bias": race_bias,
                 "scored_runners": live_ev["scored_runners"],
+                "scratched_runners": live_ev.get("scratched_runners") or [],
+                "scratched_numbers": live_ev.get("scratched_numbers") or [],
                 "win_selection": pricing["win_selection"],
                 "top_10": pricing["top_10"],
                 "srm_combos": pricing["srm_combos"],

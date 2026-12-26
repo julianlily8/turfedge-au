@@ -28,10 +28,10 @@ import { JockeySilk } from './JockeySilk';
 import { ResultsEquityChart } from './ResultsEquityChart';
 
 export interface ActiveSliceFilter {
-  state: string | null;
-  oddsBand: string | null;
-  conditionBand: string | null;
-  distanceBand: string | null;
+  state: string[];
+  oddsBand: string[];
+  conditionBand: string[];
+  distanceBand: string[];
   date: string | null;
 }
 
@@ -177,10 +177,10 @@ export function DesktopResultsView({
 
   const activeFilterChips = useMemo(() => {
     const chips: { dim: BreakdownDimension | 'date'; label: string; value: string }[] = [];
-    if (sliceFilter.state) chips.push({ dim: 'state', label: `State: ${sliceFilter.state}`, value: sliceFilter.state });
-    if (sliceFilter.oddsBand) chips.push({ dim: 'odds', label: `Odds: ${sliceFilter.oddsBand}`, value: sliceFilter.oddsBand });
-    if (sliceFilter.conditionBand) chips.push({ dim: 'condition', label: `Track: ${sliceFilter.conditionBand}`, value: sliceFilter.conditionBand });
-    if (sliceFilter.distanceBand) chips.push({ dim: 'distance', label: `Dist: ${sliceFilter.distanceBand}`, value: sliceFilter.distanceBand });
+    sliceFilter.state.forEach((v) => chips.push({ dim: 'state', label: `State: ${v}`, value: v }));
+    sliceFilter.oddsBand.forEach((v) => chips.push({ dim: 'odds', label: `Odds: ${v}`, value: v }));
+    sliceFilter.conditionBand.forEach((v) => chips.push({ dim: 'condition', label: `Track: ${v}`, value: v }));
+    sliceFilter.distanceBand.forEach((v) => chips.push({ dim: 'distance', label: `Dist: ${v}`, value: v }));
     if (sliceFilter.date) chips.push({ dim: 'date', label: `Date: ${sliceFilter.date}`, value: sliceFilter.date });
     return chips;
   }, [sliceFilter]);
@@ -235,11 +235,20 @@ export function DesktopResultsView({
   };
 
   const isSliceSelected = (dim: BreakdownDimension, key: string): boolean => {
-    if (dim === 'state') return sliceFilter.state === key;
-    if (dim === 'odds') return sliceFilter.oddsBand === key;
-    if (dim === 'condition') return sliceFilter.conditionBand === key;
-    return sliceFilter.distanceBand === key;
+    if (dim === 'state') return sliceFilter.state.includes(key);
+    if (dim === 'odds') return sliceFilter.oddsBand.includes(key);
+    if (dim === 'condition') return sliceFilter.conditionBand.includes(key);
+    return sliceFilter.distanceBand.includes(key);
   };
+
+  const activeDimSelectionCount =
+    activeDimension === 'state'
+      ? sliceFilter.state.length
+      : activeDimension === 'odds'
+      ? sliceFilter.oddsBand.length
+      : activeDimension === 'condition'
+      ? sliceFilter.conditionBand.length
+      : sliceFilter.distanceBand.length;
 
   return (
     <div className="space-y-3.5" data-testid="desktop-results-view">
@@ -737,11 +746,23 @@ export function DesktopResultsView({
         <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4 lg:col-span-7">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h2 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
-                Performance Breakdown
-              </h2>
+              <div className="flex items-center gap-2">
+                <h2 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
+                  Performance Breakdown
+                </h2>
+                {activeDimSelectionCount > 0 && (
+                  <button
+                    type="button"
+                    data-testid="breakdown-clear-dim"
+                    onClick={() => onToggleSlice(activeDimension, '__ALL__')}
+                    className="rounded border border-[var(--brand-coral)]/50 bg-[var(--value-tint)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--brand-coral)] transition hover:bg-[var(--brand-coral)] hover:text-white"
+                  >
+                    All ({activeDimSelectionCount} selected)
+                  </button>
+                )}
+              </div>
               <p className="text-[11px] text-[var(--ink-muted)]">
-                Click any row to filter dashboard · Click again to clear · Bars = POT %
+                Select one or more rows to combine · Click again to remove · Bars = POT %
               </p>
             </div>
             <div

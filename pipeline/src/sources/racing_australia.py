@@ -196,6 +196,45 @@ def _normalize_track_cond_token(raw: str) -> str:
     return s[0].upper() + s[1:].lower()
 
 
+_PRIZE_MONEY_RE = re.compile(r"\(\s*\$\d[\d,]*(?:\.\d+)?\s*\)|\$\d{1,3}(?:,\d{3})+(?:\.\d+)?|\$0{2,}\b")
+_SP_CHAIN_RE = re.compile(r"\$(\d+(?:\.\d+)?)(?:F|EF)?(?:\s*/\s*\$?(\d+(?:\.\d+)?)(?:F|EF)?)+", re.IGNORECASE)
+_SP_SINGLE_TAIL_RE = re.compile(r"\$(\d+(?:\.\d+)?)(?:F|EF)?\s*$", re.IGNORECASE)
+
+
+def parse_ra_starting_price(rem_txt: str) -> Optional[float]:
+    """
+    Extract the official Starting Price (SP) from a Racing Australia Form.aspx row,
+    NEVER matching prize money (e.g. '$150,000', '($5,400)', '$000').
+    RA rows end with odds chains like '$11/$9.50/$9/$9.50' (final price = SP) or
+    a trailing single price like '$15.20', '$2.20F', '$101', '$17.50F'.
+    """
+    if not rem_txt:
+        return None
+    cleaned = _PRIZE_MONEY_RE.sub(" ", rem_txt).strip()
+    # 1. Prefer RA's slash-delimited market chain ($open/$mid/$mid/$sp) -> take the LAST valid price
+    chains = list(_SP_CHAIN_RE.finditer(cleaned))
+    if chains:
+        raw_chain = chains[-1].group(0)
+        parts = re.findall(r"(\d+(?:\.\d+)?)", raw_chain)
+        if parts:
+            try:
+                val = round(float(parts[-1]), 2)
+                if val > 1.0:
+                    return val
+            except ValueError:
+                pass
+    # 2. Fallback: trailing single SP token at end of row (e.g. "$15.20", "$2.20F", "$101", "$17.50F")
+    tail_m = _SP_SINGLE_TAIL_RE.search(cleaned)
+    if tail_m:
+        try:
+            val = round(float(tail_m.group(1)), 2)
+            if val > 1.0:
+                return val
+        except ValueError:
+            pass
+    return None
+
+
 def _parse_ra_start_row(pos_raw_html: str, rem_raw_html: str, cutoff_dt: Any) -> Optional[Tuple[bool, Dict[str, Any], Dict[str, Any]]]:
     """
     Parse one <tr class="OddRow|EvenRow"> from RA FreeFields `horse-last-start` or `HorseFullForm.aspx`.
@@ -252,13 +291,13 @@ def _parse_ra_start_row(pos_raw_html: str, rem_raw_html: str, cutoff_dt: Any) ->
     if margin_val == 0.0 and finish_pos > 1:
         margin_val = None
 
-    sp_m = re.search(r"\$(\d+(?:\.\d+)?)", rem_txt)
-    sp_val = round(float(sp_m.group(1)), 2) if sp_m and float(sp_m.group(1)) > 1.0 else None
+    sp_val = None if is_trial else parse_ra_starting_price(rem_txt)
 
     wt_m = re.search(r"\b(\d{2}(?:\.\d)?)kg\b", rem_txt, re.I)
-    wt_val = round(float(wt_m.group(1)), 1) if wt_m else None
+    wt_raw = round(float(wt_m.group(1)), 1) if wt_m else None
+    wt_val = wt_raw if (wt_raw is not None and wt_raw >= 40.0) else None
 
-    bar_m = re.search(r"\b(?:Bar|Br)\.?\s*(\d{1,2})\b", rem_txt, re.I)
+    bar_m = re.search(r"\b(?:Barrier|Bar|Br)\.?\s*(\d{1,2})\b", rem_txt, re.I)
     bar_val = int(bar_m.group(1)) if bar_m else None
 
     rh_entry: Dict[str, Any] = {

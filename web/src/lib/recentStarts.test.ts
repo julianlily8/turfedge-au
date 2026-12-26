@@ -152,6 +152,25 @@ describe('groupStartsByPrep', () => {
       'Showing 1 jumpout on record · Full per-start race rows (date, track, class, SP, margin) will appear once start-history ingestion is live.'
     );
     expect(caption).not.toContain('Showing 1 tracked start');
+
+    // Structured history caption uses plain "Last N runs (incl. X jumpouts)" with ZERO "tracked" jargon
+    const structuredGrouped = groupStartsByPrep(
+      [
+        { type: 'race', date: '2026-09-24', track: 'MOE', distance_m: 1000, finish_pos: 9, field_size: 9 },
+        { type: 'jumpout', date: '2026-09-16', track: 'MORN', distance_m: 800, finish_pos: 4, field_size: 6 },
+        { type: 'race', date: '2026-08-24', track: 'PAKS', distance_m: 1000, finish_pos: 9, field_size: 9 },
+        { type: 'jumpout', date: '2026-08-11', track: 'PAKS', distance_m: 750, finish_pos: 3, field_size: 8 },
+        { type: 'race', date: '2026-01-11', track: 'WNBL', distance_m: 1200, finish_pos: 12, field_size: 12 },
+      ],
+      '2026-12-26',
+      { isDebutant: false, lastTwentyStarts: '8x1080x99x' }
+    );
+    const structuredCaption = buildRecentStartsCaption(structuredGrouped, {
+      hasStructuredHistory: true,
+      lastTwentyStarts: '8x1080x99x',
+    });
+    expect(structuredCaption).toBe('Last 5 runs (incl. 2 jumpouts)');
+    expect(structuredCaption).not.toContain('tracked');
   });
 
   it('deduplicates RECENT TRIALS rows sharing exact (date, margin) keeping the richer row with distance and field size', () => {

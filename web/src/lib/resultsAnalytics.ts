@@ -13,12 +13,20 @@ export type ResultsTimeframe = 'today' | '7d' | '30d' | 'all';
 export type BreakdownDimension = 'state' | 'odds' | 'condition' | 'distance';
 export type ResultOutcomeFilter = 'all' | 'won' | 'lost' | 'skipped';
 
+export type SliceFilterValue = string | string[] | null;
+
 export interface DashboardSliceFilter {
-  state: string | null;
-  oddsBand: string | null;
-  conditionBand: string | null;
-  distanceBand: string | null;
+  state: SliceFilterValue;
+  oddsBand: SliceFilterValue;
+  conditionBand: SliceFilterValue;
+  distanceBand: SliceFilterValue;
   date: string | null;
+}
+
+export function normalizeSliceValues(val: SliceFilterValue): string[] {
+  if (!val) return [];
+  if (Array.isArray(val)) return val.filter((v) => typeof v === 'string' && v.trim().length > 0);
+  return val.trim() ? [val] : [];
 }
 
 export interface ReconciledReturnsSummary {
@@ -811,33 +819,44 @@ export function filterSettlementsBySlice(
   stateLookup: Map<string, string>,
   excludeDimension?: BreakdownDimension | 'date'
 ): SettlementDoc[] {
-  const activeState = excludeDimension === 'state' ? null : slice.state;
-  const activeOdds = excludeDimension === 'odds' ? null : slice.oddsBand;
-  const activeCond = excludeDimension === 'condition' ? null : slice.conditionBand;
-  const activeDist = excludeDimension === 'distance' ? null : slice.distanceBand;
+  const activeStates = excludeDimension === 'state' ? [] : normalizeSliceValues(slice.state);
+  const activeOdds = excludeDimension === 'odds' ? [] : normalizeSliceValues(slice.oddsBand);
+  const activeConds = excludeDimension === 'condition' ? [] : normalizeSliceValues(slice.conditionBand);
+  const activeDists = excludeDimension === 'distance' ? [] : normalizeSliceValues(slice.distanceBand);
   const activeDate = excludeDimension === 'date' ? null : slice.date;
 
-  if (!activeState && !activeOdds && !activeCond && !activeDist && !activeDate) {
+  if (
+    activeStates.length === 0 &&
+    activeOdds.length === 0 &&
+    activeConds.length === 0 &&
+    activeDists.length === 0 &&
+    !activeDate
+  ) {
     return settlements;
   }
 
+  const stateSet = activeStates.length > 0 ? new Set(activeStates) : null;
+  const oddsSet = activeOdds.length > 0 ? new Set(activeOdds) : null;
+  const condSet = activeConds.length > 0 ? new Set(activeConds) : null;
+  const distSet = activeDists.length > 0 ? new Set(activeDists) : null;
+
   return settlements.filter((s) => {
     if (activeDate && s.date !== activeDate) return false;
-    if (activeState && resolveSettlementState(s, stateLookup) !== activeState) return false;
+    if (stateSet && !stateSet.has(resolveSettlementState(s, stateLookup))) return false;
 
     // Non-race docs (e.g. passive quaddies) only filter by date/state; drop when race-specific slices apply
     if (s.kind !== 'race') {
-      return !activeOdds && !activeCond && !activeDist;
+      return !oddsSet && !condSet && !distSet;
     }
 
-    if (activeCond && (s.track_condition_band || 'Good').trim() !== activeCond) return false;
-    if (activeDist && (s.distance_band || 'Sprint').trim() !== activeDist) return false;
+    if (condSet && !condSet.has((s.track_condition_band || 'Good').trim())) return false;
+    if (distSet && !distSet.has((s.distance_band || 'Sprint').trim())) return false;
 
-    if (activeOdds) {
+    if (oddsSet) {
       const w = s.win_all;
       if (!isWinBetStaked(w)) return false;
       const band = classifyOddsBand(w.live_price || w.settled_odds);
-      if (band !== activeOdds) return false;
+      if (!band || !oddsSet.has(band)) return false;
     }
 
     return true;

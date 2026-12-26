@@ -122,7 +122,8 @@ describe('cleanEditorialBlurb & Sportsbet-style buildRunnerSelectionBlurb', () =
     expect(blurb).not.toMatch(/\(\d+\.\d\/10\)/);
     expect(blurb).not.toContain('Bayes SR');
     expect(blurb).not.toContain('0.0L');
-    expect(blurb).toContain('2 wins and 3 placings from 7 tracked starts');
+    expect(blurb).toContain('2 wins and 3 placings from 7 recent starts');
+    expect(blurb).not.toContain('tracked starts');
     expect(blurb).toContain('Maps midfield from an inside draw (barrier 1) on a Good 4 track.');
     expect(blurb).toContain('Peak 13-day spacing off a runner-up Cranbourne jumpout.');
     expect(blurb).toContain('Ridden by Billy Egan (8 wins, 20 placings from last 50) for Ciaron Maher.');
@@ -490,5 +491,170 @@ describe('buildRaceContextNote', () => {
     const looksPreview = buildUnifiedRacePreview(heavyRaces[1], meeting, [looksTop1, top4[1]]);
     expect(looksPreview).toContain('#4 Sharp Mover gets the nod on top and looks well placed down in grade');
     expect(looksPreview).not.toContain('. Looks well placed');
+  });
+
+  it('deduplicates angles race-wide across all 4 Top-4 horses and prevents mid-clause truncation in worst-case races', () => {
+    const meeting = {
+      meeting_slug: 'sandown',
+      name: 'Sandown',
+      track_condition: 'Good4',
+      rail_position: 'True',
+    } as unknown as MeetingDoc;
+
+    // Synthetic worst-case race: ALL 4 runners share the exact same top factor & identical form_comment stem
+    const sharedAudit = [
+      {
+        key: 'class_track_distance',
+        label: 'Class, Track & Distance',
+        category: 'Performance',
+        weight: 5.72,
+        score: 8.6,
+        weighted_points: 4.9,
+        has_data: true,
+        populated: true,
+        reason: '2W-1P from last 9 recent starts (Win 22%).',
+      },
+    ];
+    const sharedComment = 'Strong record at the class, track and distance with solid recent runs.';
+    const identicalTop4 = [
+      makeRunner({
+        runner_number: 1,
+        name: 'Alpha Star',
+        barrier: 2,
+        weight_carried: 59.0,
+        jockey: 'Jamie Kah',
+        trainer: 'Ciaron Maher',
+        speedmap_label: 'Leader',
+        live_win: 3.1,
+        form_comment: sharedComment,
+        locked_audit_23pt: sharedAudit,
+      }),
+      makeRunner({
+        runner_number: 2,
+        name: 'Jackknife',
+        barrier: 6,
+        weight_carried: 57.5,
+        jockey: 'Blake Shinn',
+        trainer: 'Chris Waller',
+        speedmap_label: 'On-Pace',
+        live_win: 4.2,
+        // Long sentence that previously got hard-sliced mid-clause ("...and the class.")
+        form_comment:
+          'JACKKNIFE (2) has been building nicely through his grades this preparation with two sharp closing efforts against strong opposition and looks ready to handle both the trip and the class rise at peak fitness.',
+        locked_audit_23pt: sharedAudit,
+      }),
+      makeRunner({
+        runner_number: 3,
+        name: 'Gamma Express',
+        barrier: 9,
+        weight_carried: 56.0,
+        jockey: 'Mark Zahra',
+        trainer: 'Peter Moody',
+        speedmap_label: 'Midfield',
+        live_win: 5.5,
+        form_comment: sharedComment,
+        locked_audit_23pt: sharedAudit,
+      }),
+      makeRunner({
+        runner_number: 4,
+        name: 'Delta Force',
+        barrier: 11,
+        weight_carried: 55.0,
+        jockey: 'Craig Williams',
+        trainer: 'Ben Hayes',
+        speedmap_label: 'Backmarker',
+        live_win: 7.0,
+        form_comment: sharedComment,
+        locked_audit_23pt: sharedAudit,
+      }),
+    ];
+
+    const race = {
+      race_id: 'sandown-worst-case-r4',
+      race_number: 4,
+      name: 'BM78 Handicap',
+      distance: 1600,
+      track_condition: 'Good4',
+      rail_position: 'True',
+      scored_runners: identicalTop4,
+    } as unknown as RaceDoc;
+
+    const preview = buildUnifiedRacePreview(race, meeting, identicalTop4);
+    expect(preview).not.toContain('tracked starts');
+    expect(preview).not.toMatch(/\band\s+the\s+class\.$/i);
+    // All 4 runners appear once each
+    expect(preview).toContain('#1 Alpha Star');
+    expect(preview).toContain('#2 Jackknife');
+    expect(preview).toContain('#3 Gamma Express');
+    expect(preview).toContain('#4 Delta Force');
+
+    // "Strong record at the class" must NOT repeat across multiple horses in the same race
+    const strongRecordMatches = preview.match(/strong record at the class/gi) || [];
+    expect(strongRecordMatches.length).toBeLessThanOrEqual(1);
+
+    // Extract the 4 per-runner sentences and verify all 4 angle openings after the runner name are distinct
+    const runnerClauses = [
+      preview.match(/#1 Alpha Star[^.]+[.!?]/),
+      preview.match(/#2 Jackknife[^.]+[.!?]/),
+      preview.match(/#3 Gamma Express[^.]+[.!?]/),
+      preview.match(/#4 Delta Force[^.]+[.!?]/),
+    ].map((m) => (m ? m[0] : ''));
+    expect(runnerClauses.every((c) => c.length > 25)).toBe(true);
+    const angleStems = runnerClauses.map((c) =>
+      c
+        .replace(/^#\d+\s+[A-Za-z\s]+?(?:gets the nod on top(?:\s+and|\s+—|\.)|,\s*who|\s*—)\s*/i, '')
+        .toLowerCase()
+        .split(/\s+/)
+        .slice(0, 3)
+        .join(' ')
+    );
+    expect(new Set(angleStems).size).toBe(4);
+  });
+
+  it('calibrates form copy honestly (no false "Consistent" on 1W-0P/10 or "Strong record at class/track/distance" on 2W-0P/9) and expands DEAG -> Deagon', () => {
+    const tapil = makeRunner({
+      runner_number: 1,
+      name: 'Tapildoodledo',
+      last_twenty_starts: '68000x1090',
+      form_comment: '',
+      ai_note: '',
+      locked_audit_23pt: [
+        { key: 'class_track_distance', label: 'CTD', category: 'Perf', weight: 5.72, score: 5.5, weighted_points: 3.1, has_data: true, populated: true, reason: '1W-0P from last 10 recent starts (Win 10%).' },
+      ],
+    });
+    const elJasor = makeRunner({
+      runner_number: 5,
+      name: 'El Jasor',
+      last_twenty_starts: 'x02045792',
+      form_comment: '',
+      ai_note: '',
+      locked_audit_23pt: [
+        { key: 'class_track_distance', label: 'CTD', category: 'Perf', weight: 5.72, score: 5.2, weighted_points: 2.9, has_data: true, populated: true, reason: '0W-2P from last 9 recent starts (Win 0%).' },
+        { key: 'recent_trials', label: 'Trials', category: 'Perf', weight: 4.57, score: 6.4, weighted_points: 2.9, has_data: true, populated: true, reason: '3rd in DEAG barrier trial (2026-12-15, 11d ago).' },
+      ],
+    });
+    const kickOn = makeRunner({
+      runner_number: 7,
+      name: 'Kick On Command',
+      last_twenty_starts: '11x758560',
+      form_comment: '',
+      ai_note: '',
+      locked_audit_23pt: [
+        { key: 'class_track_distance', label: 'CTD', category: 'Perf', weight: 5.72, score: 7.1, weighted_points: 4.0, has_data: true, populated: true, reason: '2W-0P from last 9 recent starts (Win 22%).' },
+      ],
+    });
+
+    const tapilBlurb = buildRunnerSelectionBlurb(tapil);
+    const jasorBlurb = buildRunnerSelectionBlurb(elJasor);
+    const kickBlurb = buildRunnerSelectionBlurb(kickOn);
+
+    expect(tapilBlurb).toContain('One win from 10 recent starts');
+    expect(tapilBlurb).not.toMatch(/consistent/i);
+    expect(jasorBlurb).toContain('Limited placed form (2 placings from 9 recent starts)');
+    expect(jasorBlurb).not.toMatch(/consistent/i);
+    expect(jasorBlurb).toContain('Deagon');
+    expect(jasorBlurb).not.toContain('DEAG');
+    expect(kickBlurb).toContain('2 wins from 9 recent starts');
+    expect(kickBlurb).not.toMatch(/strong record at the class/i);
   });
 });

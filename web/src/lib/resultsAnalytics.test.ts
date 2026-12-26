@@ -345,7 +345,16 @@ describe('resultsAnalytics', () => {
     expect(qldSummary.stakedBets).toBe(0);
     expect(qldSummary.skippedCount).toBe(1);
 
-    // 4. Clearing restores full cohort
+    // 4. Multi-select union: State = ['VIC', 'NSW'] combines both cleanly with ZERO double-counting
+    const vicNswSlice: DashboardSliceFilter = { ...empty, state: ['VIC', 'NSW'] };
+    const vicNswDocs = filterSettlementsBySlice(docs, vicNswSlice, stateLookup);
+    const vicNswSummary = computeReconciledSummary(vicNswDocs, {});
+    expect(vicNswDocs).toHaveLength(3); // 2 VIC + 1 NSW (excludes QLD)
+    expect(vicNswSummary.stakedBets).toBe(3);
+    expect(vicNswSummary.wins).toBe(1);
+    expect(vicNswSummary.netProfit).toBe(-8); // +12 -10 -10
+
+    // 5. Clearing restores full cohort
     const fullSummary = computeReconciledSummary(
       filterSettlementsBySlice(docs, empty, stateLookup),
       {}

@@ -68,6 +68,7 @@ def run_backfill_recent_history_v12(
     apply_mode: bool = False,
     snapshot_json: Optional[str] = None,
     delay_seconds: float = 4.0,
+    refresh: bool = False,
 ) -> Dict[str, Any]:
     """
     Idempotently backfill structured `recent_history` on `model_version == "v1.2"` races
@@ -111,15 +112,16 @@ def run_backfill_recent_history_v12(
         if "sandown" in m_name.lower():
             aliases.extend(["Sportsbet Sandown Lakeside", "Sandown Lakeside", "Sandown Hillside"])
 
-        # Skip fetching RA if every active runner in the meeting already has recent_history
-        needs_fetch = False
-        for r in m_races:
-            for sr in r.get("scored_runners") or []:
-                if not sr.get("is_scratched") and not (isinstance(sr.get("recent_history"), list) and len(sr["recent_history"]) > 0):
-                    needs_fetch = True
+        # Skip fetching RA only when not forcing refresh and every active runner already has recent_history
+        needs_fetch = bool(refresh)
+        if not needs_fetch:
+            for r in m_races:
+                for sr in r.get("scored_runners") or []:
+                    if not sr.get("is_scratched") and not (isinstance(sr.get("recent_history"), list) and len(sr["recent_history"]) > 0):
+                        needs_fetch = True
+                        break
+                if needs_fetch:
                     break
-            if needs_fetch:
-                break
 
         if not needs_fetch:
             meetings_ok.append({"date": d, "state": state, "meeting": m_name, "status": "already_populated"})
@@ -159,24 +161,28 @@ def run_backfill_recent_history_v12(
 
                 if isinstance(rec, dict) and not is_scr:
                     existing_rh = sr_c.get("recent_history")
-                    if not (isinstance(existing_rh, list) and len(existing_rh) > 0):
+                    should_update_rh = refresh or not (isinstance(existing_rh, list) and len(existing_rh) > 0)
+                    if should_update_rh:
                         rh = sanitize_recent_history_rows(rec.get("recent_history"), race_date=d, max_items=10)
                         for row in rh:
                             if str(row.get("date") or "") >= d:
                                 lookahead_violations += 1
-                        if rh:
+                        if rh and rh != existing_rh:
+                            prev_sps = [x.get("starting_price") for x in (existing_rh or []) if isinstance(x, dict) and x.get("type") == "race"][:4]
+                            new_sps = [x.get("starting_price") for x in rh if x.get("type") == "race"][:4]
                             sr_c["recent_history"] = rh
                             changed = True
                             runners_updated += 1
                             m_runners_updated += 1
-                            if len(samples) < 5:
+                            if len(samples) < 8:
                                 samples.append(
                                     {
                                         "date": d,
                                         "race": f"{m_name} R{rnum}",
                                         "runner": sr_c.get("name"),
                                         "rows": len(rh),
-                                        "latest_start_date": rh[0].get("date"),
+                                        "before_sps": prev_sps,
+                                        "after_sps": new_sps,
                                         "first_row": rh[0],
                                     }
                                 )
@@ -237,6 +243,7 @@ def main() -> None:
     p.add_argument("--apply", action="store_true", default=False)
     p.add_argument("--snapshot-json", default=None)
     p.add_argument("--delay", type=float, default=4.0)
+    p.add_argument("--refresh", action="store_true", default=False)
     args = p.parse_args()
     apply_mode = bool(args.apply and not args.dry_run)
     res = run_backfill_recent_history_v12(
@@ -245,6 +252,7 @@ def main() -> None:
         apply_mode=apply_mode,
         snapshot_json=args.snapshot_json,
         delay_seconds=args.delay,
+        refresh=args.refresh,
     )
     print(json.dumps(res, indent=2))
 

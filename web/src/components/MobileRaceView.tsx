@@ -21,13 +21,16 @@ import {
   splitPreviewBoldSegments,
 } from '../lib/topFour';
 import {
+  buildScratchedRunnersSummary,
   extractRaceResultsPodium,
   formatPositionMedal,
   partitionAndSortRunners,
   type PodiumRow,
   type RunnerSortMode,
 } from '../lib/raceViewHelpers';
+import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
+import { RecentStartsList } from './RecentStartsList';
 
 interface MobileRaceViewProps {
   dates: string[];
@@ -101,10 +104,12 @@ export function MobileRaceView({
     setResultedTab('results');
   }, [activeRace?.race_id]);
 
-  const { active: activeRunners, scratched: scratchedRunners, favRunnerNumber } = useMemo(
+  const { active: activeRunners, favRunnerNumber } = useMemo(
     () => partitionAndSortRunners(activeRace?.scored_runners || [], sortMode, noVigEdges),
     [activeRace?.scored_runners, sortMode, noVigEdges]
   );
+  const scratchedSummary = useMemo(() => buildScratchedRunnersSummary(activeRace), [activeRace]);
+  const scratchedRunners = scratchedSummary.runners;
 
   const podiumData = useMemo(
     () => (activeRace ? extractRaceResultsPodium(activeRace) : { podium: [], fullField: [], topPickOutcome: null }),
@@ -262,7 +267,8 @@ export function MobileRaceView({
         {/* Compact 4-way Sort Bar */}
         <div className="flex items-center justify-between gap-2">
           <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-            Runners ({activeRunners.length})
+            Runners ({activeRunners.length}
+            {scratchedRunners.length > 0 ? ` · ${scratchedRunners.length} Scr` : ''})
           </span>
           <div className="inline-flex rounded-md border border-[var(--hairline)] bg-[var(--surface)] p-0.5 text-[11px] font-semibold">
             {MOBILE_SORT_OPTIONS.map((opt) => (
@@ -282,6 +288,19 @@ export function MobileRaceView({
           </div>
         </div>
 
+        {scratchedSummary.summaryText && (
+          <div
+            data-testid="race-deduction-chip"
+            className="flex items-center justify-between gap-2 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-1.5 text-[11px] font-semibold text-[var(--ink-muted)] tabular-nums"
+          >
+            <span>{scratchedSummary.summaryText}</span>
+            <InfoPopover
+              label="Scratching deductions explained"
+              content="Bookmaker scratching deductions apply to earlier fixed-odds tickets and re-frame surviving prices. Formline adjusts OPEN → MARKET moves for field deductions automatically."
+            />
+          </div>
+        )}
+
         {/* Card-Per-Runner List */}
         {activeRunners.map((runner) => {
           const isTopPick = Boolean(winSel && winSel.runner_number === runner.runner_number);
@@ -294,7 +313,7 @@ export function MobileRaceView({
             activeRace.final_sp_by_runner?.[runner.runner_number as unknown as string];
           const spVal = isResulted && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
           const compositeInt = getDisplayCompositeScore(runner);
-          const marketMove = classifyRunnerMarketMove(runner);
+          const marketMove = classifyRunnerMarketMove(runner, activeRace.scored_runners);
           const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 4 });
           const inlineFlucStrip = formatRunnerFlucStrip(runner, { maxPoints: 4 });
           const isUnderMinFloor =
@@ -520,9 +539,9 @@ export function MobileRaceView({
                 </div>
               )}
 
-              {/* Optional Expand Form Blurb Strip */}
+              {/* Optional Expand Form Blurb Strip + Latest 5 Structured Recent Starts */}
               {expandForm && (
-                <div className="border-t border-[var(--hairline)]/70 bg-[var(--surface-band)] px-3 py-2 text-xs">
+                <div className="border-t border-[var(--hairline)]/70 bg-[var(--surface-band)] px-3 py-2.5 text-xs">
                   <p className="leading-relaxed text-[var(--ink-muted)]">
                     {buildRunnerSelectionBlurb(runner, { trackCondition: trackCond })}
                   </p>
@@ -532,6 +551,14 @@ export function MobileRaceView({
                       {formatRunnerFlucStrip(runner)}
                     </div>
                   )}
+                  <div className="mt-2">
+                    <RecentStartsList
+                      runner={runner}
+                      raceDateIso={activeRace.date || ''}
+                      maxStarts={5}
+                      compact
+                    />
+                  </div>
                   <button
                     type="button"
                     onClick={() => onSelectRunner(runner)}
@@ -547,16 +574,37 @@ export function MobileRaceView({
 
         {/* Scratched Runners Compact Footer */}
         {scratchedRunners.length > 0 && (
-          <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-band)]/70">
-            <div className="border-b border-[var(--hairline)] px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-              Scratched ({scratchedRunners.length})
+          <div
+            data-testid="scratched-runners-section"
+            className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-band)]/70"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] px-3 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+              <span>Scratched ({scratchedRunners.length})</span>
+              {scratchedSummary.totalWinDeductionCents > 0 && (
+                <span className="font-semibold normal-case tracking-normal tabular-nums">
+                  Total win ded.: {scratchedSummary.totalWinDeductionCents}c/$
+                </span>
+              )}
             </div>
             <div className="divide-y divide-[var(--hairline)]/60">
               {scratchedRunners.map((runner) => (
-                <div key={runner.runner_number} className="flex items-center justify-between gap-2 px-3 py-2 opacity-60">
-                  <span className="truncate text-xs text-[var(--ink-muted)] line-through">
-                    {runner.runner_number}. {runner.name} ({runner.barrier})
-                  </span>
+                <div
+                  key={runner.runner_number}
+                  data-testid={`scratched-runner-${runner.runner_number}`}
+                  className="flex items-center justify-between gap-2 px-3 py-2 opacity-65"
+                >
+                  <div className="min-w-0">
+                    <span className="block truncate text-xs text-[var(--ink-muted)] line-through">
+                      {runner.runner_number}. {runner.name}
+                      {runner.barrier ? ` (${runner.barrier})` : ''}
+                    </span>
+                    {runner.deductionBadge && (
+                      <span className="mt-0.5 block text-[10px] font-medium text-[var(--ink-muted)] tabular-nums">
+                        {runner.deductionBadge}
+                        {runner.scratchTimeLabel ? ` · Scr ${runner.scratchTimeLabel}` : ''}
+                      </span>
+                    )}
+                  </div>
                   <span className="shrink-0 rounded bg-[var(--market-pill)] px-1.5 py-0.5 text-[9.5px] font-semibold uppercase text-[var(--ink-muted)]">
                     Scr
                   </span>

@@ -81,10 +81,10 @@ function useIsMdUp(): boolean {
 }
 
 const EMPTY_SLICE: ActiveSliceFilter = {
-  state: null,
-  oddsBand: null,
-  conditionBand: null,
-  distanceBand: null,
+  state: [],
+  oddsBand: [],
+  conditionBand: [],
+  distanceBand: [],
   date: null,
 };
 
@@ -147,16 +147,14 @@ export function TabProfitability({
   };
 
   const handleToggleSlice = (dim: BreakdownDimension | 'date', value: string) => {
+    const toggleList = (cur: string[], val: string) =>
+      val === '__ALL__' ? [] : cur.includes(val) ? cur.filter((x) => x !== val) : [...cur, val];
     setSliceFilter((prev) => {
-      if (dim === 'state') return { ...prev, state: prev.state === value ? null : value };
-      if (dim === 'odds') return { ...prev, oddsBand: prev.oddsBand === value ? null : value };
-      if (dim === 'condition') {
-        return { ...prev, conditionBand: prev.conditionBand === value ? null : value };
-      }
-      if (dim === 'distance') {
-        return { ...prev, distanceBand: prev.distanceBand === value ? null : value };
-      }
-      return { ...prev, date: prev.date === value ? null : value };
+      if (dim === 'state') return { ...prev, state: toggleList(prev.state, value) };
+      if (dim === 'odds') return { ...prev, oddsBand: toggleList(prev.oddsBand, value) };
+      if (dim === 'condition') return { ...prev, conditionBand: toggleList(prev.conditionBand, value) };
+      if (dim === 'distance') return { ...prev, distanceBand: toggleList(prev.distanceBand, value) };
+      return { ...prev, date: value === '__ALL__' || prev.date === value ? null : value };
     });
   };
 

@@ -124,7 +124,17 @@ export function buildRecentStartsCaption(
 
   if (opts.hasStructuredHistory) {
     if (grouped.totalShown > 0 && grouped.totalShown < MAX_RECENT_STARTS) {
-      return `Showing ${grouped.totalShown} tracked start${grouped.totalShown === 1 ? '' : 's'} (races, trials & jumpouts)`;
+      const allShown = grouped.preps.flatMap((p) => p.starts);
+      const racesShown = allShown.filter((s) => s.type === 'race');
+      const nonRaces = allShown.filter((s) => s.type !== 'race');
+      if (racesShown.length === 0 && nonRaces.length > 0) {
+        return `Showing ${formatTrialJumpoutCount(nonRaces)} on record`;
+      }
+      const runWord = grouped.totalShown === 1 ? 'run' : 'runs';
+      if (nonRaces.length > 0) {
+        return `Last ${grouped.totalShown} ${runWord} (incl. ${formatTrialJumpoutCount(nonRaces)})`;
+      }
+      return `Last ${grouped.totalShown} ${runWord}`;
     }
     return null;
   }

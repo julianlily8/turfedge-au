@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
+  buildScratchedRunnersSummary,
   extractRaceResultsPodium,
   formatPositionMedal,
   partitionAndSortRunners,
@@ -100,5 +101,39 @@ describe('extractRaceResultsPodium', () => {
     expect(data.podium[3].marginText).toBeNull(); // 0.0L suppressed for 4th!
     expect(data.topPickOutcome?.label).toBe('Top Pick #1 · 2nd');
     expect(formatPositionMedal(5)).toBe('5th');
+  });
+});
+
+describe('buildScratchedRunnersSummary', () => {
+  it('sums per-horse win deductions (2c + 7c + 10c = 19c/$), handles 0c/$ early scratchings, omits missing c/$, and merges legacy scratched_numbers', () => {
+    const race = {
+      race_id: 'twba-r1',
+      scored_runners: [
+        makeRunner({ runner_number: 1, name: 'Active One', is_scratched: false }),
+        makeRunner({ runner_number: 2, name: 'Active Two', is_scratched: false }),
+        makeRunner({ runner_number: 8, name: 'Late Scr No Ded', is_scratched: true }),
+      ],
+      scratched_runners: [
+        { runner_number: 3, name: 'Scr Two Cents', is_scratched: true as const, win_deduction_cents: 2, deduction_source: 'official' as const },
+        { runner_number: 4, name: 'Scr Seven Cents', is_scratched: true as const, win_deduction_cents: 7, place_deduction_cents: 5, deduction_source: 'official' as const },
+        { runner_number: 5, name: 'Scr Ten Cents', is_scratched: true as const, win_deduction_cents: 10, deduction_source: 'official' as const },
+        { runner_number: 6, name: 'Early Zero', is_scratched: true as const, win_deduction_cents: 0, deduction_source: 'official' as const },
+      ],
+      scratched_numbers: [3, 4, 5, 6, 8, 9],
+    } as unknown as RaceDoc;
+
+    const summary = buildScratchedRunnersSummary(race);
+    expect(summary.runners.map((r) => r.runner_number)).toEqual([3, 4, 5, 6, 8, 9]);
+    expect(summary.totalWinDeductionCents).toBe(19);
+    expect(summary.summaryText).toBe('6 scratched · Total win deduction: 19c/$');
+    expect(summary.runners.find((r) => r.runner_number === 4)?.deductionBadge).toBe('7c/$ win ded. · 5c/$ pl.');
+    expect(summary.runners.find((r) => r.runner_number === 6)?.deductionBadge).toBe('0c/$ · early scr.');
+    // Missing/null deduction omits c/$ cleanly (never fabricates!)
+    expect(summary.runners.find((r) => r.runner_number === 8)?.deductionBadge).toBeNull();
+    // Legacy scratched_numbers-only entry still surfaces cleanly at the bottom
+    expect(summary.runners.find((r) => r.runner_number === 9)?.name).toBe('Runner #9');
+    expect(summary.runners.find((r) => r.runner_number === 9)?.deductionBadge).toBeNull();
+    // Active partition stays strictly active-only
+    expect(partitionAndSortRunners(race.scored_runners, 'rating').active.map((r) => r.runner_number)).toEqual([1, 2]);
   });
 });
