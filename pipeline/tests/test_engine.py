@@ -4589,6 +4589,34 @@ def test_same_pool_fixed_sp_and_recent_history_v12_sanitizer():
     assert cleaned[1]["margin_l"] == 0.21
 
 
+def test_race_preview_rejects_literal_tab_placeholder():
+    from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer, sanitize_race_preview
+
+    bad = (
+        "Expect an honest tempo up front. #tab Duomo maps right behind the leaders and brings strong trial form, "
+        "while #tab Hello Dolly Diva shapes as the main danger."
+    )
+    assert sanitize_race_preview(bad) is None
+    assert sanitize_race_preview(bad.replace("#tab", "#TAB")) is None
+
+    good = (
+        "Expect an honest tempo up front. #11 Duomo maps right behind the leaders and brings strong trial form, "
+        "while #4 Hello Dolly Diva shapes as the main danger."
+    )
+    sanitized = sanitize_race_preview(good)
+    assert sanitized is not None and "#11 Duomo" in sanitized and "#4 Hello Dolly Diva" in sanitized
+
+    prompt = GeminiBatchAnalyzer(api_key="test-key")._build_meeting_prompt(
+        meeting_name="Eagle Farm",
+        weather={"effect": "Calm"},
+        meeting_bias={"label": "Neutral"},
+        races=[],
+    )
+    assert "#11 Duomo" in prompt
+    assert "#tab Horse Name" not in prompt
+
+
+
 
 
 

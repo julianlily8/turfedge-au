@@ -24,6 +24,7 @@ _JARGON_BLOCK_RE = re.compile(
     r"\b(?:bayes(?:\s+sr)?|no-?vig|model\s+lean|fair\s+market|\+?ev\b|rating\s+\d+(?:\.\d+)?/100|rated\s+\$\d)",
     re.IGNORECASE,
 )
+_LITERAL_TAB_RE = re.compile(r"#tab\b", re.IGNORECASE)
 _DANGLING_PREP_RE = re.compile(
     r"\s+\b(?:at|in|for|of|to|by|with|on|from|into|over|under|as|and|or|the|a|an)\s*$",
     re.IGNORECASE,
@@ -44,7 +45,7 @@ def sanitize_race_preview(raw: Any, max_chars: int = 650) -> Optional[str]:
         text = text.replace("**", "").replace("__", "").strip()
         if len(text) < 40:
             return None
-        if _JARGON_BLOCK_RE.search(text):
+        if _JARGON_BLOCK_RE.search(text) or _LITERAL_TAB_RE.search(text):
             return None
         if len(text) > max_chars:
             cut = text[: max_chars - 1]
@@ -163,12 +164,14 @@ class GeminiBatchAnalyzer:
             "for every runner discussed or implicated in venue/race previews, market movers, stable mail, or trackwork notes, assign a grounded non-neutral score (!= 5.0, e.g. 5.6-8.2 positive or 3.0-4.4 negative) "
             "citing the exact outlet/channel and cue; reserve 5.0 strictly for runners not discussed or implicated.\n"
             "4. For non-NSW runners with neutral 5.0 gaps in recent_trials, gear_changes, or injury_history, if TURF_PRESS_RSS_INTEL or race_preview_note explicitly reports a grounded pre-race trial/jumpout, gear addition/removal, or vet/injury update, score that factor and cite the source.\n"
-            "5. Also write an optional `race_preview` per race: a natural, plain-English 3-5 sentence Australian racing preview covering genuine expected tempo/pace, the #1 top pick angle (citing `#tab Horse Name`), the main danger (`#tab Horse Name`), and 1-2 other key chances. "
+            "5. Also write an optional `race_preview` per race: a natural, plain-English 3-5 sentence Australian racing preview covering genuine expected tempo/pace, the leading contender angle, the main danger, and 1-2 other key chances. "
+            "Whenever naming a horse, ALWAYS prefix it with its actual integer `runner_number` from `runners` (concrete example: `#11 Duomo`, `#4 Hello Dolly Diva` — NEVER write literal placeholder text like `#tab`). "
+            "Use varied, natural Australian racing phrasing across races (do not repeat stock wording like 'is the top pick' verbatim in every race). "
             "STRICT `race_preview` RULES: raw plain text ONLY (no markdown asterisks); ZERO modelling jargon (never write 'Rating X/100', 'Bayes', 'EV', 'no-vig', 'fair market', 'model lean', or 'rated $X'); "
             "ZERO repetitive rail/pent/calm-wind header boilerplate (mention track or wind ONLY if extreme Heavy surface or strong wind); ZERO bracket dumps; ZERO trailing dangling prepositions.\n"
             "6. ALTERNATE-RACE SCRATCHING GUARD: Every runner in this payload is ACTIVE in today's race. NEVER penalize an active runner (on stewards_comments, injury_history, trainer_jockey_commentary, or turf_press_intel) simply because form/news text mentions it was scratched from a different race or venue to run here instead.\n"
             "7. Return valid JSON ONLY matching this exact schema:\n"
-            '{"races": [{"race_id": "string", "race_summary": "1-2 sentence synthesis", "race_preview": "3-5 sentence natural Australian racing preview citing #tab Horse Name", "runners": [{'
+            '{"races": [{"race_id": "string", "race_summary": "1-2 sentence synthesis", "race_preview": "3-5 sentence natural Australian racing preview using real integer saddlecloth numbers e.g. #11 Duomo", "runners": [{'
             '"runner_number": 1, "summary_note": "1 concise sentence", '
             '"factor_overrides": {"pedigree_suitability": {"score": 6.5, "reason": "..."}, '
             '"stewards_comments": {"score": 5.0, "reason": "No data available"}, '
