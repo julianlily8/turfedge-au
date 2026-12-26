@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
+  areAllMeetingsMainTracks,
+  buildAwaitingResultList,
   buildBestLeansList,
   buildDayRecap,
   buildMarketMovers,
@@ -11,19 +13,36 @@ import { buildDemoPreviewData } from './sampleData';
 import type { RaceDoc } from './types';
 
 describe('todayAnalytics', () => {
-  it('orders Next to Jump chronologically across meetings and excludes resulted races', () => {
+  it('orders Next to Jump chronologically, excludes past-jumped races into Awaiting Result, and excludes them from Standout Prices & Movers', () => {
     const demo = buildDemoPreviewData();
     const now = Date.now();
     const ntj = buildNextToJumpList(demo.races, now, 8);
+    const awaiting = buildAwaitingResultList(demo.races, now);
 
-    // Demo has 3 upcoming (Randwick R6 +4m, Sandown R4 +14m, Eagle Farm R5 +36m) and 2 resulted
+    // Demo has 3 open upcoming (Randwick R6 +4m, Sandown R4 +14m, Eagle Farm R5 +36m) + 1 awaiting (Sandown R3 -5m)
     expect(ntj).toHaveLength(3);
     expect(ntj[0].meetingName).toBe('Royal Randwick');
     expect(ntj[0].raceNumber).toBe(6);
     expect(ntj[0].countdown.urgency).toBe('imminent');
     expect(ntj[1].meetingName).toBe('Sandown');
+    expect(ntj[1].raceNumber).toBe(4);
     expect(ntj[1].countdown.urgency).toBe('soon');
     expect(ntj[2].meetingName).toBe('Eagle Farm');
+
+    // Past-jumped Sandown R3 moves into Awaiting Result and is excluded from Next to Jump & Movers
+    expect(awaiting).toHaveLength(1);
+    expect(awaiting[0].meetingName).toBe('Sandown');
+    expect(awaiting[0].raceNumber).toBe(3);
+
+    const moversWithNow = buildMarketMovers(demo.races, { minMovePct: 10, nowMs: now });
+    expect(
+      [...moversWithNow.firmers, ...moversWithNow.drifters].some(
+        (m) => m.runnerName === 'Just Jumped Fav'
+      )
+    ).toBe(false);
+
+    // All 3 demo meetings are Core 5 (NSW, VIC, QLD) -> Main Tracks note should trigger
+    expect(areAllMeetingsMainTracks(demo.meetings, demo.races)).toBe(true);
   });
 
   it('rejects pre-3B $251/$151 bogus is_value_overlay cap artifacts and hides $21+ longshots by default', () => {
@@ -45,6 +64,8 @@ describe('todayAnalytics', () => {
     });
     expect(withLongshots.items.some((i) => i.runnerName === 'Longshot Value')).toBe(true);
     expect(withLongshots.items.some((i) => i.runnerName === 'Pre3B Cap Roughie')).toBe(false);
+    expect(withLongshots.totalVisibleCount).toBe(withLongshots.items.length);
+    expect(withLongshots.totalVisibleCount).toBeGreaterThan(defaultLeans.totalVisibleCount);
   });
 
   it('computes Firmers and Drifters accurately while excluding scratched runners and <10% noise', () => {
@@ -71,7 +92,8 @@ describe('todayAnalytics', () => {
     expect(randwick.state).toBe('NSW');
     expect(randwick.resultedCount).toBe(1);
     expect(randwick.upcomingCount).toBe(1);
-    expect(randwick.biasSummary).toContain('Inside');
+    expect(randwick.biasSummary).toContain('Inside barriers favoured');
+    expect(randwick.biasSummary).not.toContain('Pace=');
     expect(randwick.podcastMentions).toHaveLength(1);
     expect(randwick.podcastMentions[0].runnerName).toBe('Harbour Sovereign');
 

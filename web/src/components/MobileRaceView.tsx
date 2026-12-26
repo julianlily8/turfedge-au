@@ -1,11 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, Upload, Wind } from 'lucide-react';
+import { ChevronDown, ChevronUp, Wind } from 'lucide-react';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
 import type { RunnerNoVigEdge } from '../lib/modelMetrics';
 import {
   formatFormString,
   formatJumpTimeSydney,
   formatRailPosition,
+  formatRunnerFlucStrip,
   formatSkipLabel,
   formatTrackCondition,
 } from '../lib/plainLabels';
@@ -14,6 +15,7 @@ import {
   buildUnifiedRacePreview,
   formatTopFourSelections,
   getDisplayCompositeScore,
+  splitPreviewBoldSegments,
 } from '../lib/topFour';
 import {
   extractRaceResultsPodium,
@@ -40,8 +42,6 @@ interface MobileRaceViewProps {
   error?: string | null;
   onRetry?: () => void;
   onSelectRunner: (runner: ScoredRunner) => void;
-  showDropzone: boolean;
-  onToggleDropzone: () => void;
   onOpenRatingsHelp?: () => void;
 }
 
@@ -77,12 +77,9 @@ export function MobileRaceView({
   error = null,
   onRetry,
   onSelectRunner,
-  showDropzone,
-  onToggleDropzone,
   onOpenRatingsHelp,
 }: MobileRaceViewProps) {
   const [showTop4, setShowTop4] = useState<boolean>(true);
-  const [showOpenMoves, setShowOpenMoves] = useState<boolean>(false);
   const [fastForm, setFastForm] = useState<boolean>(false);
   const [expandForm, setExpandForm] = useState<boolean>(false);
   const [overviewOpen, setOverviewOpen] = useState<boolean>(false);
@@ -126,6 +123,10 @@ export function MobileRaceView({
         ? buildUnifiedRacePreview(activeRace, activeMeeting, topFourRunners, noVigEdges)
         : '',
     [activeRace, activeMeeting, topFourRunners, noVigEdges]
+  );
+  const previewSegments = useMemo(
+    () => splitPreviewBoldSegments(unifiedPreview, activeRace?.scored_runners || []),
+    [unifiedPreview, activeRace?.scored_runners]
   );
 
   const renderTop4FourUpCard = (expandOverviewByDefault: boolean) => {
@@ -226,11 +227,20 @@ export function MobileRaceView({
             )}
             {isOverviewShown && (
               <p
+                data-testid="unified-race-preview"
                 className={`px-3 pb-3 text-xs leading-relaxed text-[var(--ink-muted)] ${
                   expandOverviewByDefault ? 'pt-2.5' : 'border-t border-[var(--hairline)]/60 pt-2'
                 }`}
               >
-                {unifiedPreview}
+                {previewSegments.map((seg, idx) =>
+                  seg.bold ? (
+                    <strong key={idx} className="font-semibold text-[var(--ink)]">
+                      {seg.text}
+                    </strong>
+                  ) : (
+                    <span key={idx}>{seg.text}</span>
+                  )
+                )}
               </p>
             )}
           </div>
@@ -394,29 +404,31 @@ export function MobileRaceView({
                 </div>
               </div>
 
-              {/* Optional Open / Moves Strip */}
-              {showOpenMoves && runner.opening_win > 1 && runner.live_win > 1 && (
-                <div className="flex items-center justify-between border-t border-[var(--hairline)]/70 bg-[var(--surface-band)] px-3 py-1.5 text-[11px] tabular-nums">
-                  <span className="text-[var(--ink-muted)]">
-                    Open:{' '}
-                    <strong className="text-[var(--ink)]">
-                      ${runner.opening_win.toFixed(2)} → ${runner.live_win.toFixed(2)}
-                    </strong>
-                  </span>
-                  <span
-                    className={`font-semibold ${
-                      flucDir === 'Firmer'
-                        ? 'text-[var(--pos)]'
-                        : flucDir === 'Drifter'
-                        ? 'text-[var(--neg)]'
-                        : 'text-[var(--ink-muted)]'
-                    }`}
-                  >
-                    {flucDir}
-                    {Math.abs(flucPct) >= 1 ? ` (${flucPct > 0 ? '+' : ''}${flucPct.toFixed(0)}%)` : ''}
-                  </span>
-                </div>
-              )}
+              {/* Compact Open → Current Move Strip (shown cleanly whenever odds opened > $1 and moved) */}
+              {runner.opening_win > 1 &&
+                runner.live_win > 1 &&
+                Math.abs(runner.opening_win - runner.live_win) >= 0.05 && (
+                  <div className="flex items-center justify-between border-t border-[var(--hairline)]/70 bg-[var(--surface-band)] px-3 py-1.5 text-[11px] tabular-nums">
+                    <span className="text-[var(--ink-muted)]">
+                      Open:{' '}
+                      <strong className="text-[var(--ink)]">
+                        ${runner.opening_win.toFixed(2)} → ${runner.live_win.toFixed(2)}
+                      </strong>
+                    </span>
+                    <span
+                      className={`font-semibold ${
+                        flucDir === 'Firmer'
+                          ? 'text-[var(--pos)]'
+                          : flucDir === 'Drifter'
+                          ? 'text-[var(--neg)]'
+                          : 'text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      {flucDir}
+                      {Math.abs(flucPct) >= 1 ? ` (${flucPct > 0 ? '+' : ''}${flucPct.toFixed(0)}%)` : ''}
+                    </span>
+                  </div>
+                )}
 
               {/* Optional Fast Form Strip */}
               {fastForm && (
@@ -448,6 +460,12 @@ export function MobileRaceView({
                   <p className="leading-relaxed text-[var(--ink-muted)]">
                     {buildRunnerSelectionBlurb(runner, { trackCondition: trackCond })}
                   </p>
+                  {formatRunnerFlucStrip(runner) && (
+                    <div className="mt-1.5 text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
+                      <span className="font-semibold text-[var(--ink)]">Flucs: </span>
+                      {formatRunnerFlucStrip(runner)}
+                    </div>
+                  )}
                   <button
                     type="button"
                     onClick={() => onSelectRunner(runner)}
@@ -597,20 +615,6 @@ export function MobileRaceView({
               </option>
             ))}
           </select>
-
-          <button
-            type="button"
-            onClick={onToggleDropzone}
-            aria-label={showDropzone ? 'Close upload' : 'Upload card'}
-            title="Upload Card"
-            className={`inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-md border transition ${
-              showDropzone
-                ? 'border-[var(--brand-petrol-btn)] bg-[var(--brand-petrol-btn)] text-white'
-                : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
-            }`}
-          >
-            <Upload className="h-4 w-4" />
-          </button>
         </div>
 
         {/* Horizontally Scrollable R1..R10 Pill Strip (hidden scrollbar) */}
@@ -671,7 +675,7 @@ export function MobileRaceView({
         <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-5 py-10 text-center">
           <p className="text-sm font-semibold text-[var(--ink)]">No racecards available for this date.</p>
           <p className="mt-1 text-xs text-[var(--ink-muted)]">
-            Australian cards publish each morning, or tap the upload icon above.
+            Australian cards publish each morning — pick another date above to browse past cards.
           </p>
         </div>
       ) : (
@@ -796,7 +800,6 @@ export function MobileRaceView({
                   <div className="overflow-x-auto">
                     <div className="flex min-w-max items-center gap-1.5 pb-0.5">
                       {[
-                        { label: 'Open / Moves', active: showOpenMoves, toggle: () => setShowOpenMoves((v) => !v) },
                         { label: 'Fast Form', active: fastForm, toggle: () => setFastForm((v) => !v) },
                         { label: 'Expand Form', active: expandForm, toggle: () => setExpandForm((v) => !v) },
                       ].map((chip) => (
@@ -863,7 +866,6 @@ export function MobileRaceView({
                 <div className="flex min-w-max items-center gap-1 pb-0.5 min-[390px]:gap-1.5">
                   {[
                     { label: 'Top 4', active: showTop4, toggle: () => setShowTop4((v) => !v) },
-                    { label: 'Open / Moves', active: showOpenMoves, toggle: () => setShowOpenMoves((v) => !v) },
                     { label: 'Fast Form', active: fastForm, toggle: () => setFastForm((v) => !v) },
                     { label: 'Expand Form', active: expandForm, toggle: () => setExpandForm((v) => !v) },
                   ].map((chip) => (

@@ -1,12 +1,12 @@
 import { useMemo, useState } from 'react';
 import { Calendar, ChevronDown, ChevronUp, RotateCcw, Search, X } from 'lucide-react';
 import type { ModelVersionView, OddsOverrideMap } from '../lib/profitability';
-import type { ClvAndCalibrationSummary } from '../lib/modelMetrics';
 import type {
   AllDimensionBreakdowns,
   BreakdownDimension,
   DailyPnlEntry,
   EquitySeriesResult,
+  ExoticsEquitySeriesResult,
   ReconciledReturnsSummary,
   ResultOutcomeFilter,
   ResultsTimeframe,
@@ -32,8 +32,8 @@ interface Props {
   showTrackedExotics: boolean;
   onToggleTrackedExotics: () => void;
   passiveExotics: PassiveExoticSummaryItem[];
+  exoticsEquitySeries: ExoticsEquitySeriesResult | null;
   summary: ReconciledReturnsSummary;
-  clvCal: ClvAndCalibrationSummary;
   equitySeries: EquitySeriesResult;
   breakdowns: AllDimensionBreakdowns;
   dailyEntries: DailyPnlEntry[];
@@ -51,6 +51,7 @@ interface Props {
   onResetOverrides: () => void;
   isDark: boolean;
   onOpenRatingsHelp?: () => void;
+  onNavigateModel?: () => void;
 }
 
 const TIMEFRAME_PILLS: { key: ResultsTimeframe; label: string }[] = [
@@ -103,8 +104,8 @@ export function MobileResultsView({
   showTrackedExotics,
   onToggleTrackedExotics,
   passiveExotics,
+  exoticsEquitySeries,
   summary,
-  clvCal,
   equitySeries,
   breakdowns,
   dailyEntries,
@@ -122,10 +123,20 @@ export function MobileResultsView({
   onResetOverrides,
   isDark,
   onOpenRatingsHelp,
+  onNavigateModel,
 }: Props) {
   const [subTab, setSubTab] = useState<MobileSubTab>('overview');
   const [activeDimension, setActiveDimension] = useState<BreakdownDimension>('state');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [chartMode, setChartMode] = useState<'top_picks' | 'exotics'>('top_picks');
+
+  const effectiveChartMode: 'top_picks' | 'exotics' =
+    showTrackedExotics && exoticsEquitySeries ? chartMode : 'top_picks';
+
+  const bestDay = useMemo(() => {
+    if (dailyEntries.length === 0) return null;
+    return dailyEntries.reduce((best, cur) => (cur.netProfit > best.netProfit ? cur : best), dailyEntries[0]);
+  }, [dailyEntries]);
 
   const activeFilterChips = useMemo(() => {
     const chips: { dim: BreakdownDimension | 'date'; label: string; value: string }[] = [];
@@ -240,52 +251,134 @@ export function MobileResultsView({
 
       {/* Compact Hero P/L + Equity Chart Card */}
       <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
-        <div>
-          <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-            Top Picks · $10 Flat
+        <div className="flex items-start justify-between gap-2">
+          <div>
+            {effectiveChartMode === 'exotics' && exoticsEquitySeries ? (
+              <>
+                <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                  <span>Exotics · {fmtWholeOrDec(exoticsEquitySeries.totalStaked)} staked</span>
+                  {!exoticsEquitySeries.hasLegacySeries && (
+                    <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] normal-case">
+                      v1.2 only
+                    </span>
+                  )}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-2">
+                  <span
+                    data-testid="hero-net-pnl"
+                    className={`font-display text-2xl font-bold tracking-tight tabular-nums ${
+                      exoticsEquitySeries.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                    }`}
+                  >
+                    {fmtSigned(exoticsEquitySeries.netProfit)}
+                  </span>
+                  <span
+                    data-testid="hero-pot"
+                    className={`rounded border px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                      exoticsEquitySeries.potPct >= 0
+                        ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                        : 'border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
+                    }`}
+                  >
+                    {fmtSignedPot(exoticsEquitySeries.potPct)} POT
+                  </span>
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                  Top Picks · $10 Flat
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-baseline gap-2">
+                  <span
+                    data-testid="hero-net-pnl"
+                    className={`font-display text-2xl font-bold tracking-tight tabular-nums ${
+                      summary.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                    }`}
+                  >
+                    {fmtSigned(summary.netProfit)}
+                  </span>
+                  <span
+                    data-testid="hero-pot"
+                    className={`rounded border px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
+                      summary.potPct >= 0
+                        ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                        : 'border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
+                    }`}
+                  >
+                    {fmtSignedPot(summary.potPct)} POT
+                  </span>
+                </div>
+              </>
+            )}
           </div>
-          <div className="mt-0.5 flex flex-wrap items-baseline gap-2">
-            <span
-              data-testid="hero-net-pnl"
-              className={`font-display text-2xl font-bold tracking-tight tabular-nums ${
-                summary.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
-              }`}
+
+          {showTrackedExotics && exoticsEquitySeries && (
+            <div
+              className="inline-flex shrink-0 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5"
+              role="group"
+              aria-label="Chart mode"
+              data-testid="chart-mode-switcher"
             >
-              {fmtSigned(summary.netProfit)}
-            </span>
-            <span
-              data-testid="hero-pot"
-              className={`rounded border px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
-                summary.potPct >= 0
-                  ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
-                  : 'border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
-              }`}
-            >
-              {fmtSignedPot(summary.potPct)} POT
-            </span>
-          </div>
+              <button
+                type="button"
+                onClick={() => setChartMode('top_picks')}
+                className={`min-h-[34px] rounded px-2 text-[11px] font-semibold ${
+                  effectiveChartMode === 'top_picks' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                }`}
+              >
+                Top Picks
+              </button>
+              <button
+                type="button"
+                onClick={() => setChartMode('exotics')}
+                className={`min-h-[34px] rounded px-2 text-[11px] font-semibold ${
+                  effectiveChartMode === 'exotics' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                }`}
+              >
+                Exotics
+              </button>
+            </div>
+          )}
         </div>
 
         <p
           data-testid="reconciled-count"
           className="mt-1 text-[11px] tabular-nums text-[var(--ink-muted)]"
         >
-          {summary.resultedRaces} resulted · {summary.stakedBets} staked
-          {summary.skippedCount > 0 ? ` (${summary.skippedCount} skipped)` : ''}
+          {effectiveChartMode === 'exotics' && exoticsEquitySeries
+            ? `${exoticsEquitySeries.totalBets} tickets · ${exoticsEquitySeries.totalWins} wins · Ret ${fmtWholeOrDec(
+                exoticsEquitySeries.totalReturn
+              )}`
+            : `${summary.resultedRaces} resulted · ${summary.stakedBets} staked${
+                summary.skippedCount > 0 ? ` (${summary.skippedCount} skipped)` : ''
+              }`}
         </p>
 
-        {/* Touch-Friendly Equity Curve (shown prominently on Overview; collapses on Breakdowns/Settled for immediate above-the-fold content) */}
+        {/* Touch-Friendly Equity Curve */}
         {subTab === 'overview' && (
           <div className="mt-2.5">
-            <ResultsEquityChart
-              points={equitySeries.points}
-              netProfit={summary.netProfit}
-              showLegacy={showLegacyOverlay}
-              hasLegacySeries={equitySeries.hasLegacySeries}
-              isDark={isDark}
-              height={172}
-              compact
-            />
+            {effectiveChartMode === 'exotics' && exoticsEquitySeries ? (
+              <ResultsEquityChart
+                points={exoticsEquitySeries.points}
+                netProfit={exoticsEquitySeries.netProfit}
+                showLegacy={showLegacyOverlay}
+                hasLegacySeries={exoticsEquitySeries.hasLegacySeries}
+                isDark={isDark}
+                height={172}
+                compact
+              />
+            ) : (
+              <ResultsEquityChart
+                points={equitySeries.points}
+                netProfit={summary.netProfit}
+                showLegacy={showLegacyOverlay}
+                hasLegacySeries={equitySeries.hasLegacySeries}
+                isDark={isDark}
+                height={172}
+                compact
+              />
+            )}
           </div>
         )}
 
@@ -370,99 +463,77 @@ export function MobileResultsView({
       {/* SUB-TAB 1: OVERVIEW */}
       {subTab === 'overview' && (
         <div className="space-y-3">
-          {/* 2-Up Returns (Variance) & Model Health (Edge) Cards */}
-          <div className="grid grid-cols-2 gap-2.5">
-            <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3">
-              <div className="flex items-center justify-between gap-1">
-                <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
-                  Returns
-                </h2>
-                <span className="text-[9px] font-semibold uppercase text-[var(--ink-muted)]">
-                  Variance
-                </span>
-              </div>
-              <div className="mt-2 space-y-1.5 text-xs tabular-nums">
-                <div>
-                  <div className="text-[10px] text-[var(--ink-muted)]">Strike Rate</div>
-                  <div className="font-bold text-[var(--ink)]">
-                    {summary.strikeRatePct.toFixed(1)}%{' '}
-                    <span className="font-normal text-[var(--ink-muted)]">
-                      ({summary.wins}/{summary.stakedBets})
-                    </span>
-                  </div>
-                </div>
-                <div>
-                  <div className="text-[10px] text-[var(--ink-muted)]">Staked / Ret</div>
-                  <div className="font-semibold text-[var(--ink)]">
-                    {fmtWholeOrDec(summary.totalStaked)} / {fmtWholeOrDec(summary.totalReturn)}
-                  </div>
-                </div>
-              </div>
-            </section>
+          {/* Plain-English Returns Snapshot (zero modelling jargon) */}
+          <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
+            <div className="flex items-center justify-between gap-2">
+              <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
+                Returns Snapshot
+              </h2>
+              <span className="text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
+                $10 Flat
+              </span>
+            </div>
 
-            <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3">
-              <div className="flex items-center justify-between gap-1">
-                <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
-                  Model Health
-                </h2>
-                <span className="text-[9px] font-semibold uppercase text-[var(--rated-text)]">
-                  Edge
-                </span>
-              </div>
-              <div className="mt-2 space-y-1.5 text-xs tabular-nums">
-                <div>
-                  <div className="text-[10px] text-[var(--ink-muted)]">CLV vs. SP</div>
-                  <div
-                    className={`font-bold ${
-                      clvCal.meanClvPct === null
-                        ? 'text-[var(--ink-muted)]'
-                        : clvCal.meanClvPct >= 0
-                        ? 'text-[var(--pos)]'
-                        : 'text-[var(--neg)]'
-                    }`}
-                  >
-                    {clvCal.meanClvPct === null ? '—' : fmtSignedPot(clvCal.meanClvPct)}{' '}
-                    <span className="text-[10px] font-normal text-[var(--ink-muted)]">
-                      ({clvCal.clvSampleCount}/{summary.stakedBets})
-                    </span>
-                  </div>
+            <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs tabular-nums">
+              <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-2.5 py-2">
+                <div className="text-[10px] text-[var(--ink-muted)]">Strike Rate</div>
+                <div className="font-bold text-[var(--ink)]">
+                  {summary.strikeRatePct.toFixed(1)}%{' '}
+                  <span className="font-normal text-[var(--ink-muted)]">
+                    ({summary.wins}/{summary.stakedBets})
+                  </span>
                 </div>
-                <div>
-                  <div className="text-[10px] text-[var(--ink-muted)]">Log-Loss · Brier</div>
-                  <div className="font-semibold text-[var(--ink)]">
-                    {clvCal.logLoss !== null ? clvCal.logLoss.toFixed(3) : '—'} ·{' '}
-                    {clvCal.brier !== null ? clvCal.brier.toFixed(3) : '—'}
-                  </div>
-                  {clvCal.logLossDelta !== null && clvCal.pairedShadowCount > 0 && (
-                    <div
-                      title={`Same-pick calibration delta across ${clvCal.pairedShadowCount} shared-pick races (negative = better)`}
-                      className={`mt-0.5 text-[10px] font-semibold ${
-                        clvCal.logLossDelta <= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
-                      }`}
-                    >
-                      vs. Legacy {clvCal.logLossDelta > 0 ? '+' : ''}
-                      {clvCal.logLossDelta.toFixed(3)}{' '}
-                      <span className="font-normal text-[var(--ink-muted)]">
-                        ({clvCal.pairedShadowCount} shared)
-                      </span>
-                    </div>
-                  )}
-                </div>
-                {summary.bspSampleCount > 0 && summary.bspPotPct !== null && (
-                  <div className="border-t border-[var(--hairline)] pt-1 text-[10px] text-[var(--ink-muted)]">
-                    BSP ({summary.bspSampleCount}):{' '}
-                    <span
-                      className={`font-semibold ${
-                        summary.bspPotPct >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
-                      }`}
-                    >
-                      {fmtSignedPot(summary.bspPotPct)}
-                    </span>
-                  </div>
-                )}
               </div>
-            </section>
-          </div>
+              <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-2.5 py-2">
+                <div className="text-[10px] text-[var(--ink-muted)]">Avg Win Odds</div>
+                <div className="font-bold text-[var(--ink)]">
+                  {summary.avgWinOdds !== null ? `$${summary.avgWinOdds.toFixed(2)}` : '—'}
+                </div>
+              </div>
+              <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-2.5 py-2">
+                <div className="text-[10px] text-[var(--ink-muted)]">Best Day</div>
+                <div
+                  className={`font-bold ${
+                    bestDay && bestDay.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                  }`}
+                >
+                  {bestDay ? fmtSigned(bestDay.netProfit) : '—'}
+                </div>
+              </div>
+              <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-2.5 py-2">
+                <div className="text-[10px] text-[var(--ink-muted)]">Biggest Win</div>
+                <div className="font-bold text-[var(--pos)]">
+                  {summary.biggestWin ? fmtSigned(summary.biggestWin.netProfit) : '—'}
+                </div>
+              </div>
+              <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-2.5 py-2">
+                <div className="text-[10px] text-[var(--ink-muted)]">Staked / Ret</div>
+                <div className="font-semibold text-[var(--ink)]">
+                  {fmtWholeOrDec(summary.totalStaked)} / {fmtWholeOrDec(summary.totalReturn)}
+                </div>
+              </div>
+              <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-2.5 py-2">
+                <div className="text-[10px] text-[var(--ink-muted)]">Longest Run</div>
+                <div className="font-bold text-[var(--ink)]">
+                  {summary.longestLosingRun} {summary.longestLosingRun === 1 ? 'loss' : 'losses'}
+                </div>
+              </div>
+            </div>
+
+            {onNavigateModel && (
+              <div className="mt-2.5 border-t border-[var(--hairline)] pt-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={onNavigateModel}
+                  data-testid="results-to-model-link"
+                  className="text-left font-medium text-[var(--ink-muted)]"
+                >
+                  Want accuracy &amp; version comparisons?{' '}
+                  <span className="font-semibold text-[var(--rated-text)]">View Model tab →</span>
+                </button>
+              </div>
+            )}
+          </section>
 
           {/* Recent Form Strip */}
           {equitySeries.recentForm.length > 0 && (

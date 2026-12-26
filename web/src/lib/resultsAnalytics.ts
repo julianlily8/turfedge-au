@@ -1,12 +1,13 @@
-import type { RaceDoc, SettlementDoc, SettledWinBet } from './types';
+import type { RaceDoc, SettlementDoc, SettledExoticBet, SettledWinBet } from './types';
 import {
+  PASSIVE_SHADOW_CATEGORIES,
   formatOrdinal,
   getSettlementModelVersion,
   overrideKey,
   resolveSettlementState,
   type OddsOverrideMap,
 } from './profitability';
-import { formatSkipLabel, formatTrackCondition } from './plainLabels';
+import { PLAIN_CATEGORY_LABELS, formatSkipLabel, formatTrackCondition } from './plainLabels';
 
 export type ResultsTimeframe = 'today' | '7d' | '30d' | 'all';
 export type BreakdownDimension = 'state' | 'odds' | 'condition' | 'distance';
@@ -34,10 +35,28 @@ export interface ReconciledReturnsSummary {
   strikeRatePct: number;
   /** Mean settled odds across winning staked bets (null when 0 wins) */
   avgWinOdds: number | null;
+  /** Largest single-race winning profit across staked bets */
+  biggestWin: { netProfit: number; odds: number; label: string } | null;
+  /** Longest consecutive losing streak among chronological staked bets */
+  longestLosingRun: number;
   /** Strictly computed from real betfair_bsp > 1.0 records only; 0 when unavailable */
   bspSampleCount: number;
   bspNetProfit: number | null;
   bspPotPct: number | null;
+}
+
+export interface ExoticsEquitySeriesResult {
+  points: EquityPoint[];
+  totalBets: number;
+  totalWins: number;
+  totalStaked: number;
+  totalReturn: number;
+  netProfit: number;
+  potPct: number;
+  hasLegacySeries: boolean;
+  legacyPairedCount: number;
+  legacyNetProfit: number;
+  legacyPotPct: number;
 }
 
 export interface EquityPoint {
@@ -236,13 +255,24 @@ export function computeReconciledSummary(
   let totalReturn = 0;
   let winOddsSum = 0;
   let winOddsCount = 0;
+  let biggestWin: { netProfit: number; odds: number; label: string } | null = null;
+  let longestLosingRun = 0;
+  let currentLosingRun = 0;
 
   let bspSampleCount = 0;
   let bspStaked = 0;
   let bspRet = 0;
 
-  for (const s of settlements) {
-    if (s.kind !== 'race') continue;
+  const orderedRaces = settlements
+    .filter((s) => s.kind === 'race')
+    .sort(
+      (a, b) =>
+        (a.date || '').localeCompare(b.date || '') ||
+        (a.meeting_slug || '').localeCompare(b.meeting_slug || '') ||
+        (a.race_number || 0) - (b.race_number || 0)
+    );
+
+  for (const s of orderedRaces) {
     resultedRaces += 1;
 
     const w = s.win_all;
@@ -259,12 +289,24 @@ export function computeReconciledSummary(
     stakedBets += 1;
     if (w.won) {
       wins += 1;
+      currentLosingRun = 0;
       if (eff.odds > 1.0) {
         winOddsSum += eff.odds;
         winOddsCount += 1;
       }
+      if (!biggestWin || eff.profit > biggestWin.netProfit) {
+        biggestWin = {
+          netProfit: eff.profit,
+          odds: eff.odds,
+          label: `${s.meeting_name} R${s.race_number ?? ''} · #${w.runner_number} ${w.runner_name}`.trim(),
+        };
+      }
     } else {
       losses += 1;
+      currentLosingRun += 1;
+      if (currentLosingRun > longestLosingRun) {
+        longestLosingRun = currentLosingRun;
+      }
     }
     totalStaked += eff.stake;
     totalReturn += eff.ret;
@@ -300,9 +342,152 @@ export function computeReconciledSummary(
     potPct,
     strikeRatePct,
     avgWinOdds,
+    biggestWin,
+    longestLosingRun,
     bspSampleCount,
     bspNetProfit,
     bspPotPct,
+  };
+}
+
+/**
+ * Builds a dedicated cumulative P/L series strictly for Tracked Exotics / Multis / Quaddies
+ * (never blended into Top Picks Win). Tracks paired shadow_v1_0 exotics only when genuinely present.
+ */
+export function buildExoticsEquitySeries(
+  settlements: SettlementDoc[],
+  allowLegacyComparison: boolean
+): ExoticsEquitySeriesResult {
+  const ordered = [...settlements].sort(
+    (a, b) =>
+      (a.date || '').localeCompare(b.date || '') ||
+      (a.meeting_slug || '').localeCompare(b.meeting_slug || '') ||
+      (a.race_number || 99) - (b.race_number || 99)
+  );
+
+  const uniqueDates = new Set(ordered.map((s) => s.date).filter(Boolean));
+  const multiDay = uniqueDates.size > 1;
+  const points: EquityPoint[] = [];
+
+  let totalBets = 0;
+  let totalWins = 0;
+  let totalStaked = 0;
+  let totalReturn = 0;
+  let cumProfit = 0;
+  let legacyCumProfit = 0;
+  let legacyStaked = 0;
+  let legacyPairedCount = 0;
+
+  const readExoticStake = (bet: SettledExoticBet): number => {
+    const eff =
+      typeof bet.effective_stake === 'number' && bet.effective_stake >= 0
+        ? bet.effective_stake
+        : bet.stake;
+    return Number.isFinite(eff) ? eff : 0;
+  };
+
+  for (const s of ordered) {
+    const shortLabel = multiDay
+      ? formatShortCalendarDate(s.date).shortDate
+      : s.kind === 'quaddie'
+      ? 'Quaddie'
+      : `R${s.race_number ?? ''}`;
+
+    const ticketDefs: { key: string; bet?: SettledExoticBet | null; shadowBet?: SettledExoticBet | null }[] = [];
+
+    if (s.kind === 'quaddie' && s.quaddie) {
+      ticketDefs.push({
+        key: 'quaddie',
+        bet: s.quaddie,
+        shadowBet: allowLegacyComparison ? s.shadow_v1_0?.quaddie : null,
+      });
+    } else if (s.kind === 'race') {
+      const findSrm = (list: SettlementDoc['srm'], legs: number): SettledExoticBet | null => {
+        const hit = (list || []).find((x) => x.leg_count === legs);
+        return hit ? (hit as unknown as SettledExoticBet) : null;
+      };
+      for (const catKey of PASSIVE_SHADOW_CATEGORIES) {
+        if (catKey === 'quaddie') continue;
+        if (catKey === 'exacta') {
+          ticketDefs.push({ key: catKey, bet: s.exacta, shadowBet: allowLegacyComparison ? s.shadow_v1_0?.exacta : null });
+        } else if (catKey === 'trifecta') {
+          ticketDefs.push({ key: catKey, bet: s.trifecta, shadowBet: allowLegacyComparison ? s.shadow_v1_0?.trifecta : null });
+        } else if (catKey === 'first4') {
+          ticketDefs.push({ key: catKey, bet: s.first4, shadowBet: allowLegacyComparison ? s.shadow_v1_0?.first4 : null });
+        } else if (catKey === 'srm_2leg') {
+          ticketDefs.push({ key: catKey, bet: findSrm(s.srm, 2), shadowBet: allowLegacyComparison ? findSrm(s.shadow_v1_0?.srm, 2) : null });
+        } else if (catKey === 'srm_3leg') {
+          ticketDefs.push({ key: catKey, bet: findSrm(s.srm, 3), shadowBet: allowLegacyComparison ? findSrm(s.shadow_v1_0?.srm, 3) : null });
+        } else if (catKey === 'srm_4leg') {
+          ticketDefs.push({ key: catKey, bet: findSrm(s.srm, 4), shadowBet: allowLegacyComparison ? findSrm(s.shadow_v1_0?.srm, 4) : null });
+        }
+      }
+    }
+
+    for (const def of ticketDefs) {
+      const bet = def.bet;
+      if (!bet || bet.void || bet.skipped) continue;
+      const stake = readExoticStake(bet);
+      if (stake <= 0) continue;
+
+      const ret = bet.won ? bet.return : 0;
+      const profit = round2(ret - stake);
+      totalBets += 1;
+      if (bet.won) totalWins += 1;
+      totalStaked = round2(totalStaked + stake);
+      totalReturn = round2(totalReturn + ret);
+      cumProfit = round2(cumProfit + profit);
+
+      let legacyProfit: number | null = null;
+      const sh = def.shadowBet;
+      if (allowLegacyComparison && getSettlementModelVersion(s) !== 'v1.0' && sh && !sh.void && !sh.skipped) {
+        const shStake = readExoticStake(sh);
+        if (shStake > 0) {
+          legacyProfit = round2((sh.won ? sh.return : 0) - shStake);
+          legacyCumProfit = round2(legacyCumProfit + legacyProfit);
+          legacyStaked = round2(legacyStaked + shStake);
+          legacyPairedCount += 1;
+        }
+      }
+
+      const raceLabel =
+        s.kind === 'quaddie'
+          ? `${s.meeting_name} Quaddie`
+          : `${s.meeting_name} R${s.race_number ?? ''}`.trim();
+
+      points.push({
+        index: points.length + 1,
+        settlementId: `${s.settlement_id}:${def.key}`,
+        date: s.date,
+        shortLabel,
+        raceLabel,
+        pickLabel: `${PLAIN_CATEGORY_LABELS[def.key] || def.key} · $${stake.toFixed(0)} stake`,
+        odds: 0,
+        outcome: bet.won ? 'W' : 'L',
+        raceProfit: profit,
+        cumProfit,
+        legacyRaceProfit: legacyProfit,
+        legacyCumProfit: legacyPairedCount > 0 ? legacyCumProfit : null,
+      });
+    }
+  }
+
+  const netProfit = round2(totalReturn - totalStaked);
+  const potPct = totalStaked > 0 ? round1((netProfit / totalStaked) * 100) : 0;
+  const legacyPotPct = legacyStaked > 0 ? round1((legacyCumProfit / legacyStaked) * 100) : 0;
+
+  return {
+    points,
+    totalBets,
+    totalWins,
+    totalStaked,
+    totalReturn,
+    netProfit,
+    potPct,
+    hasLegacySeries: allowLegacyComparison && legacyPairedCount > 0,
+    legacyPairedCount,
+    legacyNetProfit: round2(legacyCumProfit),
+    legacyPotPct,
   };
 }
 

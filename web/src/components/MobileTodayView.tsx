@@ -3,6 +3,8 @@ import {
   ArrowDownRight,
   ArrowRight,
   ArrowUpRight,
+  ChevronDown,
+  ChevronUp,
   Clock,
   Mic,
 } from 'lucide-react';
@@ -30,7 +32,9 @@ export function MobileTodayView({
   onRetry,
   totalMeetings,
   upcomingCount,
+  awaitingResult,
   resultedCount,
+  allMeetingsAreMain,
   nextToJump,
   bestLeans,
   includeLongshots,
@@ -45,10 +49,20 @@ export function MobileTodayView({
 }: TodayViewProps) {
   const [subTab, setSubTab] = useState<MobileTodayTab>('overview');
   const [moverMode, setMoverMode] = useState<'firmers' | 'drifters'>('firmers');
+  const [showAllStandout, setShowAllStandout] = useState<boolean>(false);
+  const [awaitingOpen, setAwaitingOpen] = useState<boolean>(false);
+  const [expandedIntelSlugs, setExpandedIntelSlugs] = useState<Record<string, boolean>>({});
 
-  const totalRaces = upcomingCount + resultedCount;
-  const isAllCompleted = !loading && upcomingCount === 0 && resultedCount > 0;
+  const toggleMeetingIntel = (slug: string) => {
+    setExpandedIntelSlugs((prev) => ({ ...prev, [slug]: !prev[slug] }));
+  };
+
+  const totalRaces = upcomingCount + awaitingResult.length + resultedCount;
+  const isAllCompleted = !loading && upcomingCount === 0 && awaitingResult.length === 0 && resultedCount > 0;
   const activeMovers = moverMode === 'firmers' ? movers.firmers : movers.drifters;
+  const totalStandout = bestLeans.totalVisibleCount;
+  const visibleStandout = showAllStandout ? bestLeans.items : bestLeans.items.slice(0, 10);
+  const edgeTooltip = 'Our rated price vs. market odds after removing bookie margin';
 
   return (
     <div className="space-y-3" data-testid="mobile-today-view">
@@ -95,7 +109,11 @@ export function MobileTodayView({
         </span>
         {upcomingCount > 0 ? (
           <span className="font-semibold text-[var(--rated-text)]">
-            {bestLeans.items.length} leans · {movers.firmers.length} firmers
+            {totalStandout} standout · {movers.firmers.length} firmers
+          </span>
+        ) : awaitingResult.length > 0 ? (
+          <span className="font-semibold text-[var(--ink-muted)]">
+            {awaitingResult.length} awaiting result
           </span>
         ) : (
           <span className="font-semibold text-[var(--pos)]">Day Complete</span>
@@ -140,7 +158,7 @@ export function MobileTodayView({
             {(
               [
                 { key: 'overview', label: 'Next' },
-                { key: 'leans', label: `Leans (${bestLeans.items.length})` },
+                { key: 'leans', label: `Prices (${totalStandout})` },
                 { key: 'movers', label: 'Movers' },
                 { key: 'tracks', label: 'Tracks' },
               ] as { key: MobileTodayTab; label: string }[]
@@ -241,82 +259,132 @@ export function MobileTodayView({
                       <span className="text-[11px] text-[var(--ink-muted)]">Swipe →</span>
                     </div>
 
-                    <div
-                      data-testid="next-to-jump-grid"
-                      className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1"
-                    >
-                      {nextToJump.map((item) => {
-                        const badgeClass =
-                          item.countdown.urgency === 'imminent'
-                            ? 'border-[var(--brand-coral)] bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
-                            : item.countdown.urgency === 'soon'
-                            ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
-                            : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]';
+                    {nextToJump.length === 0 ? (
+                      <div className="rounded-lg border border-dashed border-[var(--hairline)] bg-[var(--surface)] px-4 py-5 text-center text-xs text-[var(--ink-muted)]">
+                        Remaining races have jumped and are awaiting official results.
+                      </div>
+                    ) : (
+                      <div
+                        data-testid="next-to-jump-grid"
+                        className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1"
+                      >
+                        {nextToJump.map((item) => {
+                          const badgeClass =
+                            item.countdown.urgency === 'imminent'
+                              ? 'border-[var(--brand-coral)] bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
+                              : item.countdown.urgency === 'soon'
+                              ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                              : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]';
 
-                        return (
-                          <button
-                            key={item.raceId}
-                            type="button"
-                            onClick={() => onJumpToRace(item.meetingSlug, item.raceId)}
-                            className="card-lift flex min-h-[104px] w-[240px] shrink-0 flex-col justify-between rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3 text-left"
-                          >
-                            <div className="flex items-start justify-between gap-2">
-                              <div className="min-w-0">
-                                <div className="truncate text-xs font-bold text-[var(--ink)]">
-                                  {item.meetingName} R{item.raceNumber}
+                          return (
+                            <button
+                              key={item.raceId}
+                              type="button"
+                              onClick={() => onJumpToRace(item.meetingSlug, item.raceId)}
+                              className="card-lift flex min-h-[104px] w-[240px] shrink-0 flex-col justify-between rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3 text-left"
+                            >
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="min-w-0">
+                                  <div className="truncate text-xs font-bold text-[var(--ink)]">
+                                    {item.meetingName} R{item.raceNumber}
+                                  </div>
+                                  <div className="text-[11px] text-[var(--ink-muted)]">
+                                    {item.state ? `${item.state} · ` : ''}
+                                    {item.distance}m · {item.trackCondition}
+                                  </div>
                                 </div>
-                                <div className="text-[11px] text-[var(--ink-muted)]">
-                                  {item.state ? `${item.state} · ` : ''}
-                                  {item.distance}m · {item.trackCondition}
-                                </div>
+                                <span
+                                  className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${badgeClass}`}
+                                >
+                                  {item.countdown.label}
+                                </span>
                               </div>
-                              <span
-                                className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${badgeClass}`}
-                              >
-                                {item.countdown.label}
-                              </span>
-                            </div>
 
-                            {item.topPick && (
-                              <div className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--hairline)] pt-2">
-                                <div className="flex min-w-0 items-center gap-2">
-                                  <JockeySilk
-                                    runnerName={item.topPick.name}
-                                    runnerNumber={item.topPick.runnerNumber}
-                                    silkUrl={item.topPick.silkUrl}
-                                    size={30}
-                                  />
-                                  <div className="min-w-0">
-                                    <div className="truncate text-xs font-semibold text-[var(--ink)]">
-                                      #{item.topPick.runnerNumber} {item.topPick.name}
-                                    </div>
-                                    <div className="text-[10px] tabular-nums text-[var(--ink-muted)]">
-                                      ${item.topPick.liveWin.toFixed(2)} · Rated $
-                                      {item.topPick.ratedPrice.toFixed(2)}
+                              {item.topPick && (
+                                <div className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--hairline)] pt-2">
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <JockeySilk
+                                      runnerName={item.topPick.name}
+                                      runnerNumber={item.topPick.runnerNumber}
+                                      silkUrl={item.topPick.silkUrl}
+                                      size={30}
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="truncate text-xs font-semibold text-[var(--ink)]">
+                                        #{item.topPick.runnerNumber} {item.topPick.name}
+                                      </div>
+                                      <div className="text-[10px] tabular-nums text-[var(--ink-muted)]">
+                                        ${item.topPick.liveWin.toFixed(2)} · Rated $
+                                        {item.topPick.ratedPrice.toFixed(2)}
+                                      </div>
                                     </div>
                                   </div>
                                 </div>
-                              </div>
-                            )}
-                          </button>
-                        );
-                      })}
-                    </div>
+                              )}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+
+                    {/* Collapsible Awaiting Result Strip */}
+                    {awaitingResult.length > 0 && (
+                      <div
+                        data-testid="awaiting-result-strip"
+                        className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)]"
+                      >
+                        <button
+                          type="button"
+                          aria-expanded={awaitingOpen}
+                          onClick={() => setAwaitingOpen((v) => !v)}
+                          className="flex min-h-[38px] w-full items-center justify-between px-3 py-1.5 text-left text-xs font-semibold text-[var(--ink-muted)]"
+                        >
+                          <span>
+                            Awaiting Result ({awaitingResult.length}{' '}
+                            {awaitingResult.length === 1 ? 'race' : 'races'})
+                          </span>
+                          {awaitingOpen ? (
+                            <ChevronUp className="h-3.5 w-3.5" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5" />
+                          )}
+                        </button>
+                        {awaitingOpen && (
+                          <div className="space-y-1.5 border-t border-[var(--hairline)] p-2.5">
+                            {awaitingResult.map((item) => (
+                              <button
+                                key={item.raceId}
+                                type="button"
+                                onClick={() => onJumpToRace(item.meetingSlug, item.raceId)}
+                                className="flex w-full items-center justify-between rounded border border-[var(--hairline)] bg-[var(--surface-band)]/60 px-2.5 py-1.5 text-left text-xs"
+                              >
+                                <span className="font-semibold text-[var(--ink)]">
+                                  {item.meetingName} R{item.raceNumber}
+                                </span>
+                                <span className="text-[11px] tabular-nums text-[var(--ink-muted)]">
+                                  {item.countdown.label}
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
                   </section>
 
-                  {/* Top 3 Quick Best Leans preview */}
-                  {bestLeans.items.length > 0 && (
+                  {/* Top 3 Quick Standout Prices preview */}
+                  {totalStandout > 0 && (
                     <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
                       <div className="flex items-center justify-between gap-2">
                         <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
-                          Top Model Leans
+                          Standout Prices
                         </h2>
                         <button
                           type="button"
                           onClick={() => setSubTab('leans')}
                           className="min-h-[34px] text-xs font-semibold text-[var(--brand-coral-text)]"
                         >
-                          See all ({bestLeans.items.length})
+                          See all ({totalStandout})
                         </button>
                       </div>
                       <div className="mt-2 space-y-2">
@@ -345,8 +413,11 @@ export function MobileTodayView({
                                 </div>
                               </div>
                             </div>
-                            <span className="shrink-0 rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2 py-0.5 text-xs font-bold tabular-nums text-[var(--rated-text)]">
-                              +{item.edgePct.toFixed(1)}%
+                            <span
+                              title={edgeTooltip}
+                              className="shrink-0 rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2 py-0.5 text-xs font-bold tabular-nums text-[var(--rated-text)]"
+                            >
+                              +{Math.round(item.edgePct)}% edge
                             </span>
                           </button>
                         ))}
@@ -358,9 +429,27 @@ export function MobileTodayView({
             </div>
           )}
 
-          {/* SUB-TAB 2: BEST LEANS */}
+          {/* SUB-TAB 2: STANDOUT PRICES */}
           {subTab === 'leans' && (
             <section className="space-y-2.5">
+              <div className="px-0.5">
+                <h2
+                  data-testid="standout-prices-heading"
+                  className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]"
+                >
+                  Standout Prices (
+                  {totalStandout > 10 && !showAllStandout ? `10 of ${totalStandout}` : totalStandout})
+                </h2>
+                <p className="text-[11px] text-[var(--ink-muted)]">
+                  Horses our ratings price shorter than current odds ($1.50+)
+                </p>
+                {allMeetingsAreMain && (
+                  <p className="mt-0.5 text-[10.5px] italic text-[var(--ink-muted)]">
+                    All meetings today are Main Tracks
+                  </p>
+                )}
+              </div>
+
               <div className="flex items-center gap-2">
                 <button
                   type="button"
@@ -372,7 +461,7 @@ export function MobileTodayView({
                       : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
                   }`}
                 >
-                  Main Tracks Only
+                  Main Tracks
                 </button>
                 <button
                   type="button"
@@ -381,24 +470,21 @@ export function MobileTodayView({
                   data-testid="toggle-longshots"
                   className={`min-h-[40px] flex-1 rounded-md border text-xs font-semibold ${
                     includeLongshots
-                      ? 'border-[var(--brand-coral)] bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
+                      ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
                       : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
                   }`}
                 >
-                  $21+ Longshots
-                  {bestLeans.hiddenLongshotCount > 0 && !includeLongshots
-                    ? ` (${bestLeans.hiddenLongshotCount})`
-                    : ''}
+                  $21+ Longshots ({bestLeans.hiddenLongshotCount})
                 </button>
               </div>
 
               <div className="space-y-2" data-testid="best-leans-list">
-                {bestLeans.items.length === 0 ? (
+                {visibleStandout.length === 0 ? (
                   <div className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] py-8 text-center text-xs text-[var(--ink-muted)]">
-                    No upcoming runners meet the +2.0% vs. fair threshold.
+                    No upcoming runners are priced shorter than current odds under these filters.
                   </div>
                 ) : (
-                  bestLeans.items.map((item) => (
+                  visibleStandout.map((item) => (
                     <button
                       key={`${item.raceId}-${item.runnerNumber}`}
                       type="button"
@@ -422,19 +508,44 @@ export function MobileTodayView({
                           </div>
                         </div>
                       </div>
-                      <span className="shrink-0 rounded-md border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2 py-1 text-xs font-bold tabular-nums text-[var(--rated-text)]">
-                        +{item.edgePct.toFixed(1)}%
+                      <span
+                        title={edgeTooltip}
+                        className="shrink-0 rounded-md border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2 py-1 text-xs font-bold tabular-nums text-[var(--rated-text)]"
+                      >
+                        +{Math.round(item.edgePct)}% edge
                       </span>
                     </button>
                   ))
                 )}
               </div>
+
+              {totalStandout > 10 && (
+                <button
+                  type="button"
+                  data-testid="standout-expand-btn"
+                  onClick={() => setShowAllStandout((v) => !v)}
+                  className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] text-xs font-semibold text-[var(--ink)]"
+                >
+                  {showAllStandout ? (
+                    <>
+                      Show top 10 <ChevronUp className="h-3.5 w-3.5" />
+                    </>
+                  ) : (
+                    <>
+                      Show all {totalStandout} <ChevronDown className="h-3.5 w-3.5" />
+                    </>
+                  )}
+                </button>
+              )}
             </section>
           )}
 
           {/* SUB-TAB 3: MARKET MOVERS */}
           {subTab === 'movers' && (
             <section className="space-y-2.5">
+              <p className="px-0.5 text-[11px] text-[var(--ink-muted)]">
+                Biggest early odds moves (open → now) vs. our rated price
+              </p>
               <div className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-1">
                 <button
                   type="button"
@@ -459,11 +570,19 @@ export function MobileTodayView({
               <div className="space-y-2" data-testid="market-movers-list">
                 {activeMovers.length === 0 ? (
                   <div className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] py-8 text-center text-xs text-[var(--ink-muted)]">
-                    No significant {moverMode} (≥10% shift) yet.
+                    No big {moverMode} across upcoming races yet.
                   </div>
                 ) : (
                   activeMovers.map((m) => {
                     const isFirmer = m.direction === 'firmer';
+                    const contextLabel =
+                      m.ratedContext === 'toward_rated'
+                        ? 'still above our price'
+                        : m.ratedContext === 'past_rated'
+                        ? 'now shorter than our price'
+                        : m.ratedContext === 'above_rated'
+                        ? 'now above our price'
+                        : 'still shorter than our price';
                     return (
                       <button
                         key={`${m.raceId}-${m.runnerNumber}`}
@@ -485,6 +604,9 @@ export function MobileTodayView({
                             <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
                               {m.meetingName} R{m.raceNumber} · ${m.openingWin.toFixed(2)} → $
                               {m.liveWin.toFixed(2)}
+                            </div>
+                            <div className="text-[10.5px] text-[var(--ink-muted)]">
+                              Rated ${m.ratedPrice.toFixed(2)} ({contextLabel})
                             </div>
                           </div>
                         </div>
@@ -511,73 +633,93 @@ export function MobileTodayView({
             </section>
           )}
 
-          {/* SUB-TAB 4: TRACKS & INTEL */}
+          {/* SUB-TAB 4: TRACKS & BIAS */}
           {subTab === 'tracks' && (
             <div className="space-y-2.5" data-testid="meeting-snapshots-grid">
-              {meetingSnapshots.map((m) => (
-                <div
-                  key={m.meetingSlug}
-                  className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5"
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <button
-                      type="button"
-                      onClick={() =>
-                        onJumpToRace(m.meetingSlug, m.firstUpcomingRaceId || m.firstRaceId || '')
-                      }
-                      className="text-left"
-                    >
-                      <div className="flex items-center gap-1.5">
-                        <span className="font-display text-base font-bold text-[var(--ink)]">
-                          {m.displayName}
-                        </span>
-                        {m.state && (
-                          <span className="rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                            {m.state}
+              {meetingSnapshots.map((m) => {
+                const notesOpen = Boolean(expandedIntelSlugs[m.meetingSlug]);
+                return (
+                  <div
+                    key={m.meetingSlug}
+                    className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onJumpToRace(m.meetingSlug, m.firstUpcomingRaceId || m.firstRaceId || '')
+                        }
+                        className="text-left"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          <span className="font-display text-base font-bold text-[var(--ink)]">
+                            {m.displayName}
                           </span>
+                          {m.state && (
+                            <span className="rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                              {m.state}
+                            </span>
+                          )}
+                        </div>
+                      </button>
+                      <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]">
+                        {m.resultedCount}/{m.totalCount} done
+                      </span>
+                    </div>
+                    <div className="mt-1 text-xs text-[var(--ink)]">
+                      <span className="font-semibold">{m.trackCondition}</span> · {m.railPosition}
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                      {m.weatherLine}
+                      {m.windEffect ? ` · ${m.windEffect}` : ''}
+                    </div>
+                    {m.biasSummary && (
+                      <div className="mt-2 rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-2.5 py-1.5 text-[11px] leading-snug text-[var(--ink)]">
+                        <span className="font-semibold text-[var(--rated-text)]">Track pattern: </span>
+                        {m.biasSummary}
+                      </div>
+                    )}
+                    {m.podcastMentions.length > 0 && (
+                      <div className="mt-2">
+                        <button
+                          type="button"
+                          aria-expanded={notesOpen}
+                          onClick={() => toggleMeetingIntel(m.meetingSlug)}
+                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)]"
+                        >
+                          <Mic className="h-3 w-3 text-[var(--brand-coral)]" />
+                          <span>
+                            {m.podcastMentions.length}{' '}
+                            {m.podcastMentions.length === 1 ? 'preview note' : 'preview notes'}
+                          </span>
+                          {notesOpen ? (
+                            <ChevronUp className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                          ) : (
+                            <ChevronDown className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                          )}
+                        </button>
+                        {notesOpen && (
+                          <div className="mt-1.5 space-y-1.5">
+                            {m.podcastMentions.map((pm) => (
+                              <button
+                                key={`${pm.raceId}-${pm.runnerNumber}`}
+                                type="button"
+                                onClick={() => onJumpToRace(m.meetingSlug, pm.raceId, pm.runnerNumber)}
+                                className="block w-full rounded border border-[var(--hairline)] bg-[var(--surface-band)]/50 px-2.5 py-1.5 text-left text-[11px] leading-relaxed"
+                              >
+                                <strong className="text-[var(--ink)]">
+                                  R{pm.raceNumber} #{pm.runnerNumber} {pm.runnerName}:
+                                </strong>{' '}
+                                <span className="text-[var(--ink-muted)]">{pm.snippet}</span>
+                              </button>
+                            ))}
+                          </div>
                         )}
                       </div>
-                    </button>
-                    <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]">
-                      {m.resultedCount}/{m.totalCount} done
-                    </span>
+                    )}
                   </div>
-                  <div className="mt-1 text-xs text-[var(--ink)]">
-                    <span className="font-semibold">{m.trackCondition}</span> · {m.railPosition}
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                    {m.weatherLine}
-                    {m.windEffect ? ` · ${m.windEffect}` : ''}
-                  </div>
-                  {m.biasSummary && (
-                    <div className="mt-2 rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-2.5 py-1.5 text-[11px] text-[var(--ink)]">
-                      <span className="font-semibold text-[var(--rated-text)]">Bias: </span>
-                      {m.biasSummary}
-                    </div>
-                  )}
-                  {m.podcastMentions.length > 0 && (
-                    <div className="mt-2 space-y-1">
-                      <div className="flex items-center gap-1 text-[10px] font-bold uppercase text-[var(--ink-muted)]">
-                        <Mic className="h-3 w-3 text-[var(--brand-coral)]" />
-                        Preview Intel
-                      </div>
-                      {m.podcastMentions.map((pm) => (
-                        <button
-                          key={`${pm.raceId}-${pm.runnerNumber}`}
-                          type="button"
-                          onClick={() => onJumpToRace(m.meetingSlug, pm.raceId, pm.runnerNumber)}
-                          className="block w-full truncate rounded border border-[var(--hairline)] bg-[var(--surface-band)]/50 px-2 py-1.5 text-left text-[11px]"
-                        >
-                          <strong className="text-[var(--ink)]">
-                            R{pm.raceNumber} #{pm.runnerNumber} {pm.runnerName}:
-                          </strong>{' '}
-                          <span className="text-[var(--ink-muted)]">{pm.snippet}</span>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </>

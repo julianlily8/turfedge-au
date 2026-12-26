@@ -15,9 +15,9 @@ import {
   type ProfitabilityFilters,
 } from '../lib/profitability';
 import { PLAIN_CATEGORY_LABELS } from '../lib/plainLabels';
-import { computeClvAndCalibration } from '../lib/modelMetrics';
 import {
   buildEquityCurveSeries,
+  buildExoticsEquitySeries,
   buildSettledTicketRows,
   computeCrossFilteredBreakdowns,
   computeDailyPnlEntries,
@@ -47,6 +47,7 @@ interface Props {
   onRequestAuditRaces?: () => void;
   isDark?: boolean;
   onOpenRatingsHelp?: () => void;
+  onNavigateModel?: () => void;
 }
 
 function getTodaySydneyIso(): string {
@@ -94,6 +95,7 @@ export function TabProfitability({
   loading = false,
   isDark = false,
   onOpenRatingsHelp,
+  onNavigateModel,
 }: Props) {
   const isMdUp = useIsMdUp();
   const todayIso = useMemo(() => getTodaySydneyIso(), []);
@@ -234,17 +236,7 @@ export function TabProfitability({
     [dashboardScoped, overrides]
   );
 
-  // 6. Model Health (CLV vs Closing SP + Log-Loss & Brier vs Legacy shadow)
-  const clvCal = useMemo(
-    () =>
-      computeClvAndCalibration(dashboardScoped, {
-        compareShadow: modelView === 'v1.2' || modelView === 'v1.1',
-        auditRaces,
-      }),
-    [dashboardScoped, modelView, auditRaces]
-  );
-
-  // 7. Equity Curve + Legacy paired benchmark + Recent Form strip
+  // 6. Equity Curve + Legacy paired benchmark + Recent Form strip
   const equitySeries = useMemo(
     () =>
       buildEquityCurveSeries(
@@ -253,6 +245,18 @@ export function TabProfitability({
         modelView === 'v1.2' || modelView === 'v1.1'
       ),
     [dashboardScoped, overrides, modelView]
+  );
+
+  // 6b. Dedicated Tracked Exotics Equity Series (isolated from Top Picks Win)
+  const exoticsEquitySeries = useMemo(
+    () =>
+      showTrackedExotics
+        ? buildExoticsEquitySeries(
+            dashboardScoped,
+            modelView === 'v1.2' || modelView === 'v1.1'
+          )
+        : null,
+    [showTrackedExotics, dashboardScoped, modelView]
   );
 
   // 8. Multi-dimension Breakdowns (cross-filter semantics: own filter excluded so sibling rows stay visible for toggling)
@@ -284,6 +288,7 @@ export function TabProfitability({
         label: PLAIN_CATEGORY_LABELS[c.key] || c.label,
         bets: c.bets,
         wins: c.wins,
+        staked: c.totalStaked,
         netProfit: c.netProfit,
         potPct: c.potPct,
       }));
@@ -330,8 +335,8 @@ export function TabProfitability({
     showTrackedExotics,
     onToggleTrackedExotics: () => setShowTrackedExotics((v) => !v),
     passiveExotics,
+    exoticsEquitySeries,
     summary,
-    clvCal,
     equitySeries,
     breakdowns,
     dailyEntries,
@@ -349,6 +354,7 @@ export function TabProfitability({
     onResetOverrides: handleResetOverrides,
     isDark,
     onOpenRatingsHelp,
+    onNavigateModel,
   };
 
   return isMdUp ? (

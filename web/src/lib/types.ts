@@ -58,6 +58,11 @@ export interface LegacyTrialRun {
   track_condition?: string;
 }
 
+export interface PriceHistoryPoint {
+  ts: string;
+  price: number;
+}
+
 export interface ScoredRunner {
   entrant_id?: string;
   rank: number;
@@ -80,6 +85,8 @@ export interface ScoredRunner {
   live_place?: number;
   top_fluc?: number | null;
   flucs?: number[];
+  price_flucs?: number[];
+  price_history?: PriceHistoryPoint[];
   rated_price: number;
   is_value_overlay: boolean;
   edge_pct: number;

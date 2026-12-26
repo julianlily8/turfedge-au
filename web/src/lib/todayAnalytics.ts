@@ -2,7 +2,13 @@ import type { MeetingDoc, RaceDoc, ScoredRunner } from './types';
 import { computeRaceNoVigEdges } from './modelMetrics';
 import { getTopFourRunners } from './topFour';
 import { CORE_PROFITABLE_STATES } from './profitability';
-import { flattenParentheses, formatJumpTimeSydney, formatRailPosition, formatTrackCondition } from './plainLabels';
+import {
+  flattenParentheses,
+  formatJumpTimeSydney,
+  formatPlainBiasSummary,
+  formatRailPosition,
+  formatTrackCondition,
+} from './plainLabels';
 
 const CORE_STATE_SET = new Set<string>(CORE_PROFITABLE_STATES);
 
@@ -29,6 +35,37 @@ export function parseJumpMs(iso?: string): number | null {
   }
   const ms = Date.parse(cleaned);
   return Number.isNaN(ms) ? null : ms;
+}
+
+/** True when a race is unsettled, not abandoned, AND its advertised jump time has already passed. */
+export function isRaceAwaitingResult(race: RaceDoc, nowMs: number): boolean {
+  if (!isRaceUpcoming(race)) return false;
+  const jumpMs = parseJumpMs(race.advertised_start);
+  return jumpMs !== null && jumpMs <= nowMs;
+}
+
+/** True when a race is unsettled, not abandoned, AND has NOT jumped yet (jump_time > now or TBC). */
+export function isRaceOpenUpcoming(race: RaceDoc, nowMs: number): boolean {
+  if (!isRaceUpcoming(race)) return false;
+  const jumpMs = parseJumpMs(race.advertised_start);
+  return jumpMs === null || jumpMs > nowMs;
+}
+
+export function areAllMeetingsMainTracks(meetings: MeetingDoc[], races: RaceDoc[]): boolean {
+  const states = new Set<string>();
+  for (const m of meetings) {
+    if (m.state) states.add(m.state.toUpperCase());
+  }
+  if (states.size === 0) {
+    for (const r of races) {
+      if (r.state) states.add(r.state.toUpperCase());
+    }
+  }
+  if (states.size === 0) return false;
+  for (const st of states) {
+    if (!CORE_STATE_SET.has(st)) return false;
+  }
+  return true;
 }
 
 export interface CountdownDisplay {
@@ -93,43 +130,45 @@ export interface NextToJumpItem {
   } | null;
 }
 
+function toNextToJumpItem(r: RaceDoc, nowMs: number): NextToJumpItem {
+  const jumpMs = parseJumpMs(r.advertised_start);
+  const top1 = getTopFourRunners(r.scored_runners || [])[0] || null;
+  const edges = computeRaceNoVigEdges(r.scored_runners || []);
+  const e1 = top1 ? edges.get(top1.runner_number) : undefined;
+  return {
+    raceId: r.race_id,
+    meetingSlug: r.meeting_slug,
+    meetingName: r.meeting_name,
+    state: r.state || '',
+    tier: r.tier,
+    raceNumber: r.race_number,
+    raceName: r.name,
+    distance: r.distance,
+    trackCondition: formatTrackCondition(r.track_condition),
+    jumpTimeLabel: formatJumpTimeSydney(r.advertised_start) || 'TBC',
+    jumpMs,
+    countdown: formatCountdown(jumpMs, nowMs),
+    topPick: top1
+      ? {
+          runnerNumber: top1.runner_number,
+          name: top1.name,
+          silkUrl: top1.silk_url,
+          liveWin: top1.live_win,
+          ratedPrice: top1.rated_price,
+          edgePct: e1 ? e1.edgePct : null,
+          isModelLean: Boolean(e1?.isModelLean),
+        }
+      : null,
+  };
+}
+
 export function buildNextToJumpList(
   races: RaceDoc[],
   nowMs: number,
   limit: number = 8
 ): NextToJumpItem[] {
-  const upcoming = races.filter(isRaceUpcoming);
-  const items: NextToJumpItem[] = upcoming.map((r) => {
-    const jumpMs = parseJumpMs(r.advertised_start);
-    const top1 = getTopFourRunners(r.scored_runners || [])[0] || null;
-    const edges = computeRaceNoVigEdges(r.scored_runners || []);
-    const e1 = top1 ? edges.get(top1.runner_number) : undefined;
-    return {
-      raceId: r.race_id,
-      meetingSlug: r.meeting_slug,
-      meetingName: r.meeting_name,
-      state: r.state || '',
-      tier: r.tier,
-      raceNumber: r.race_number,
-      raceName: r.name,
-      distance: r.distance,
-      trackCondition: formatTrackCondition(r.track_condition),
-      jumpTimeLabel: formatJumpTimeSydney(r.advertised_start) || 'TBC',
-      jumpMs,
-      countdown: formatCountdown(jumpMs, nowMs),
-      topPick: top1
-        ? {
-            runnerNumber: top1.runner_number,
-            name: top1.name,
-            silkUrl: top1.silk_url,
-            liveWin: top1.live_win,
-            ratedPrice: top1.rated_price,
-            edgePct: e1 ? e1.edgePct : null,
-            isModelLean: Boolean(e1?.isModelLean),
-          }
-        : null,
-    };
-  });
+  const upcoming = races.filter((r) => isRaceOpenUpcoming(r, nowMs));
+  const items: NextToJumpItem[] = upcoming.map((r) => toNextToJumpItem(r, nowMs));
 
   items.sort((a, b) => {
     const am = a.jumpMs ?? Number.POSITIVE_INFINITY;
@@ -139,6 +178,24 @@ export function buildNextToJumpList(
   });
 
   return items.slice(0, limit);
+}
+
+/**
+ * Returns unsettled races whose advertised jump time has already passed (jump_time <= now),
+ * ordered most-recently-jumped first so nothing vanishes while awaiting official results.
+ */
+export function buildAwaitingResultList(races: RaceDoc[], nowMs: number): NextToJumpItem[] {
+  const awaiting = races.filter((r) => isRaceAwaitingResult(r, nowMs));
+  const items: NextToJumpItem[] = awaiting.map((r) => toNextToJumpItem(r, nowMs));
+
+  items.sort((a, b) => {
+    const am = a.jumpMs ?? 0;
+    const bm = b.jumpMs ?? 0;
+    if (bm !== am) return bm - am;
+    return a.meetingName.localeCompare(b.meetingName) || a.raceNumber - b.raceNumber;
+  });
+
+  return items;
 }
 
 export interface BestLeanItem {
@@ -163,12 +220,14 @@ export interface BestLeanItem {
 
 export interface BestLeansResult {
   items: BestLeanItem[];
+  totalVisibleCount: number;
   totalBeforeLongshotFilter: number;
   hiddenLongshotCount: number;
 }
 
 /**
- * Ranks all upcoming runners by real unclipped `vs. fair` no-vig edge (`computeRaceNoVigEdges`).
+ * Ranks all upcoming runners (excluding past-jumped races when `nowMs` is passed) by real
+ * unclipped `vs. fair` no-vig edge (`computeRaceNoVigEdges`).
  * Immune to pre-3B `$151` rated_price cap overlays; enforces $1.50 market floor and defaults to < $21.
  */
 export function buildBestLeansList(
@@ -177,11 +236,14 @@ export function buildBestLeansList(
     includeLongshots: boolean;
     mainTracksOnly: boolean;
     limit?: number;
+    nowMs?: number;
   }
 ): BestLeansResult {
-  const { includeLongshots, mainTracksOnly, limit = 12 } = options;
+  const { includeLongshots, mainTracksOnly, limit, nowMs } = options;
   const upcoming = races.filter(
-    (r) => isRaceUpcoming(r) && (!mainTracksOnly || CORE_STATE_SET.has(r.state))
+    (r) =>
+      (nowMs !== undefined ? isRaceOpenUpcoming(r, nowMs) : isRaceUpcoming(r)) &&
+      (!mainTracksOnly || CORE_STATE_SET.has(r.state))
   );
 
   const allLeans: BestLeanItem[] = [];
@@ -224,7 +286,8 @@ export function buildBestLeansList(
   const visible = includeLongshots ? allLeans : allLeans.filter((x) => !x.isLongshot);
 
   return {
-    items: visible.slice(0, limit),
+    items: typeof limit === 'number' ? visible.slice(0, limit) : visible,
+    totalVisibleCount: visible.length,
     totalBeforeLongshotFilter: allLeans.length,
     hiddenLongshotCount,
   };
@@ -262,11 +325,14 @@ export function buildMarketMovers(
     minMovePct?: number;
     mainTracksOnly?: boolean;
     limit?: number;
+    nowMs?: number;
   } = {}
 ): MarketMoversResult {
-  const { minMovePct = 10, mainTracksOnly = false, limit = 10 } = options;
+  const { minMovePct = 10, mainTracksOnly = false, limit = 10, nowMs } = options;
   const upcoming = races.filter(
-    (r) => isRaceUpcoming(r) && (!mainTracksOnly || CORE_STATE_SET.has(r.state))
+    (r) =>
+      (nowMs !== undefined ? isRaceOpenUpcoming(r, nowMs) : isRaceUpcoming(r)) &&
+      (!mainTracksOnly || CORE_STATE_SET.has(r.state))
   );
 
   const firmers: MarketMoverItem[] = [];
@@ -413,10 +479,10 @@ export function buildMeetingSnapshots(
     const bias = m.meeting_bias || mRaces[mRaces.length - 1]?.meeting_bias;
     const biasSummary =
       bias && bias.sample_size > 0 && bias.summary && !/no earlier/i.test(bias.summary)
-        ? bias.summary
+        ? formatPlainBiasSummary(bias.summary)
         : null;
 
-    // Surface real #23 Podcast / YouTube preview mentions from stored runner audits (never fabricated)
+    // Surface real #23 Podcast / YouTube preview mentions from stored runner audits (unclipped full text)
     const podcastMentions: MeetingIntelMention[] = [];
     for (const r of mRaces) {
       for (const sr of r.scored_runners || []) {
@@ -435,7 +501,7 @@ export function buildMeetingSnapshots(
               runnerNumber: sr.runner_number,
               runnerName: sr.name,
               sentiment: yt.score >= 5.6 ? 'positive' : yt.score <= 4.4 ? 'negative' : 'neutral',
-              snippet: clean.length > 110 ? `${clean.slice(0, 107).trim()}…` : clean,
+              snippet: clean,
             });
           }
         }
@@ -458,7 +524,7 @@ export function buildMeetingSnapshots(
       totalCount: mRaces.length || m.race_count || 0,
       firstUpcomingRaceId: upcoming[0]?.race_id ?? null,
       firstRaceId: mRaces[0]?.race_id ?? null,
-      podcastMentions: podcastMentions.slice(0, 3),
+      podcastMentions: podcastMentions.slice(0, 8),
     });
   }
 

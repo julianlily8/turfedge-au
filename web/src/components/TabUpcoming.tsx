@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { ChevronDown, ChevronUp, Upload } from 'lucide-react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
 
 function useIsMdUp(): boolean {
@@ -29,7 +29,6 @@ import { DesktopRaceView } from './DesktopRaceView';
 import { MobileRaceView } from './MobileRaceView';
 import { RunnerAuditDrawer } from './RunnerAuditDrawer';
 import { WindCompass } from './WindCompass';
-import { ManualDropzone } from './ManualDropzone';
 
 export interface RaceDeepLinkTarget {
   meetingSlug: string;
@@ -50,7 +49,6 @@ interface Props {
   loading?: boolean;
   error?: string | null;
   onRetry?: () => void;
-  onManualRaceAdded: (race: RaceDoc) => void;
   onOpenRatingsHelp?: () => void;
 }
 
@@ -66,7 +64,6 @@ export function TabUpcoming({
   loading = false,
   error = null,
   onRetry,
-  onManualRaceAdded,
   onOpenRatingsHelp,
 }: Props) {
   const isMdUp = useIsMdUp();
@@ -81,7 +78,6 @@ export function TabUpcoming({
   const [selectedMeetingSlug, setSelectedMeetingSlug] = useState<string>('');
   const [selectedRaceId, setSelectedRaceId] = useState<string>('');
   const [drawerRunner, setDrawerRunner] = useState<ScoredRunner | null>(null);
-  const [showDropzone, setShowDropzone] = useState(false);
   const [showTrackedExotics, setShowTrackedExotics] = useState(false);
 
   useEffect(() => {
@@ -239,23 +235,8 @@ export function TabUpcoming({
           error={error}
           onRetry={onRetry}
           onSelectRunner={setDrawerRunner}
-          showDropzone={showDropzone}
-          onToggleDropzone={() => setShowDropzone((s) => !s)}
           onOpenRatingsHelp={onOpenRatingsHelp}
         />
-
-        {showDropzone && (
-          <div className="mt-3">
-            <ManualDropzone
-              onRaceScored={(newRace) => {
-                onManualRaceAdded(newRace);
-                setSelectedMeetingSlug(newRace.meeting_slug);
-                setSelectedRaceId(newRace.race_id);
-                setShowDropzone(false);
-              }}
-            />
-          </div>
-        )}
       </div>
       ) : (
       /* DESKTOP / LAPTOP / TABLET VIEW (>= 768px) */
@@ -304,15 +285,6 @@ export function TabUpcoming({
                 })}
               </div>
             </div>
-
-            <button
-              type="button"
-              onClick={() => setShowDropzone((s) => !s)}
-              className="inline-flex items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold text-[var(--ink-muted)] transition hover:border-[var(--rated-border)] hover:text-[var(--ink)]"
-            >
-              <Upload className="h-3.5 w-3.5 text-[var(--rated-text)]" />
-              {showDropzone ? 'Close Upload' : 'Upload Card'}
-            </button>
           </div>
 
           {/* Clean Meeting Selector Strip */}
@@ -352,17 +324,6 @@ export function TabUpcoming({
           )}
         </div>
 
-        {showDropzone && (
-          <ManualDropzone
-            onRaceScored={(newRace) => {
-              onManualRaceAdded(newRace);
-              setSelectedMeetingSlug(newRace.meeting_slug);
-              setSelectedRaceId(newRace.race_id);
-              setShowDropzone(false);
-            }}
-          />
-        )}
-
         {loading && (!activeRace || !activeMeeting) ? (
           <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-6 py-12 text-center">
             <p className="text-sm font-semibold text-[var(--ink)]">Loading racecards…</p>
@@ -385,7 +346,7 @@ export function TabUpcoming({
           <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-6 py-12 text-center">
             <p className="text-sm font-semibold text-[var(--ink)]">No racecards available for this date.</p>
             <p className="mt-1 text-xs text-[var(--ink-muted)]">
-              Australian cards publish each morning, or use Upload Card above to rate a custom race.
+              Australian cards publish each morning — select another date above to browse past cards.
             </p>
           </div>
         ) : (

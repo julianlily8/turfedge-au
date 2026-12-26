@@ -175,6 +175,7 @@ export function buildDemoPreviewData(targetDate?: string): {
     }
     if (r.runner_number === 1) {
       r.days_since_last_run = 14;
+      r.price_flucs = [4.8, 4.4, 3.9, 3.4];
       r.form_comment =
         'HARBOUR SOVEREIGN (1) was held up at a vital stage at Randwick last start before surging late for second. Gets blinkers first time from a sweet gate and looks primed to peak third-up.';
       r.recent_history = [
@@ -534,6 +535,8 @@ export function buildDemoPreviewData(targetDate?: string): {
         market_fluc: s.sp && s.sp < s.live ? 6.8 : 5.0,
         gear_changes: 5.0, // Deliberately constant for Evidently-style Constant factor badge check
         youtube_transcripts: idx % 3 === 0 ? 7.2 : 5.0,
+        injury_history: idx % 2 === 0 ? 5.8 : 4.6,
+        turf_press_intel: idx % 4 === 0 ? 6.5 : 5.0,
       },
       top_runner_factor_populated: {
         weather_ground: true,
@@ -542,6 +545,8 @@ export function buildDemoPreviewData(targetDate?: string): {
         market_fluc: true,
         gear_changes: true,
         youtube_transcripts: idx % 3 === 0,
+        injury_history: true,
+        turf_press_intel: idx % 4 === 0,
       },
       win_overlay: null,
       exacta:
@@ -713,6 +718,28 @@ export function buildDemoPreviewData(targetDate?: string): {
 
   const settledAuditRaces = [attachAudit(randwickR1), attachAudit(sandownR1)];
 
+  // Past-jumped unsettled race (jumped 5m ago, awaiting official results) -> tests Awaiting Result strip
+  const sandownR3 = scoreManualRace({
+    meeting_name: 'Sandown',
+    tier: 'Metro',
+    state: 'VIC',
+    date: activeDate,
+    race_number: 3,
+    race_name: 'Boxing Day Maiden 1300m',
+    distance: 1300,
+    track_condition: 'Good4',
+    rail_position: 'True Entire Circuit.',
+    wind_speed_kmh: 16,
+    wind_effect: 'Light Tailwind',
+    runners: [
+      { runner_number: 1, name: 'Just Jumped Fav', barrier: 2, weight: 58.0, claim_kg: 0, jockey: 'Blake Shinn', trainer: 'Ciaron Maher', opening_win: 3.2, live_win: 2.5, speedmap: 'Leader', last_five: '223', days_since_run: 14 },
+      { runner_number: 2, name: 'Awaiting Second', barrier: 5, weight: 57.0, claim_kg: 0, jockey: 'Jamie Kah', trainer: 'Ben, Will & JD Hayes', opening_win: 4.5, live_win: 4.2, speedmap: 'On-Pace', last_five: '342', days_since_run: 21 },
+    ],
+  });
+  sandownR3.race_id = `demo-sandown-r3-${activeDate}`;
+  sandownR3.is_manual_upload = false;
+  sandownR3.advertised_start = new Date(Date.now() - 5 * 60000).toISOString();
+
   // All-completed evening date (`prevDateIso`): 0 upcoming races -> triggers Today Day Recap mode!
   const isPrevDateCompleted = activeDate === prevDateIso;
   const activeMeetings = isPrevDateCompleted
@@ -720,7 +747,7 @@ export function buildDemoPreviewData(targetDate?: string): {
     : [randwickMeeting, sandownMeeting, eagleFarmMeeting];
   const activeRaces = isPrevDateCompleted
     ? [randwickR1, sandownR1]
-    : [randwickR6, randwickR1, sandownR1, sandownR4, eagleFarmR5];
+    : [randwickR6, randwickR1, sandownR1, sandownR3, sandownR4, eagleFarmR5];
 
   return {
     availableDates: [todayIso, prevDateIso],

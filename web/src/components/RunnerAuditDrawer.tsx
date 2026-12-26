@@ -6,6 +6,7 @@ import {
   FORM_GROUP_ORDER,
   cleanFactorReason,
   formatFormString,
+  formatRunnerFlucStrip,
   getFormGroupForFactor,
   getPlainFactorLabel,
   type FormGroupName,
@@ -83,6 +84,13 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
 
   const flucDir = runner.market_fluc?.direction || 'Steady';
   const flucPct = runner.market_fluc?.fluc_pct ?? 0;
+  const flucChain = formatRunnerFlucStrip(runner);
+  const isLockedOrResulted = Boolean(
+    race?.settled ||
+      race?.pre_jump_analyzed ||
+      (race?.results && race.results.length > 0) ||
+      (runner.locked_audit_23pt && runner.locked_audit_23pt.length > 0)
+  );
   const noVigEdge = race?.scored_runners?.length
     ? computeRaceNoVigEdges(race.scored_runners).get(runner.runner_number) ?? null
     : null;
@@ -223,10 +231,23 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
             </span>
           </div>
 
+          {flucChain && (
+            <div
+              data-testid="drawer-fluc-chain"
+              className="mt-1.5 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-muted)] tabular-nums"
+            >
+              <span className="font-semibold text-[var(--ink)]">Flucs: </span>
+              {flucChain}
+            </div>
+          )}
+
           {noVigEdge && (
-            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px] text-[var(--ink-muted)] tabular-nums">
+            <div
+              title="Compares our rated price to the market after removing bookie margin"
+              className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px] text-[var(--ink-muted)] tabular-nums"
+            >
               <span>
-                vs. No-Vig (100% fair{' '}
+                vs. market (margin removed,{' '}
                 <strong className="text-[var(--ink)]">${noVigEdge.fairOdds.toFixed(2)}</strong>):{' '}
                 <strong className={noVigEdge.isModelLean ? 'text-[var(--rated-text)]' : 'text-[var(--ink)]'}>
                   {noVigEdge.edgePct > 0 ? '+' : ''}
@@ -234,7 +255,7 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
                 </strong>
               </span>
               <span className="text-[10px] text-[var(--ink-muted)]/85">
-                {noVigEdge.isModelLean ? 'Model lean · ex-margin' : 'Fair market comparison'}
+                {noVigEdge.isModelLean ? 'Shorter than market' : 'Market comparison'}
               </span>
             </div>
           )}
@@ -441,11 +462,20 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
                         : f.score >= 4.5
                         ? 'bg-[var(--ink-muted)]'
                         : 'bg-[var(--neg)]';
+                      const plainReason = cleanFactorReason(f.reason, hasData, f.key);
+                      const showPreJumpTag = f.key === 'current_meeting_bias' && isLockedOrResulted;
+                      const rawTooltip =
+                        f.reason && f.reason.trim() !== plainReason ? f.reason.trim() : undefined;
                       return (
                         <div key={f.key} className="text-xs">
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-medium text-[var(--ink)]">
                               {getPlainFactorLabel(f.key, f.label)}
+                              {showPreJumpTag && (
+                                <span className="ml-1 text-[10px] font-normal text-[var(--ink-muted)]">
+                                  (at pre-jump lock)
+                                </span>
+                              )}
                             </span>
                             <span className="shrink-0 tabular-nums font-semibold text-[var(--ink)]">
                               {f.score.toFixed(1)}
@@ -455,8 +485,11 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
                           <div className="my-1 h-1.5 w-full overflow-hidden rounded-full bg-[var(--market-pill)]">
                             <div className={`h-full rounded-full ${barColor}`} style={{ width: `${pct}%` }} />
                           </div>
-                          <p className="text-[11px] leading-snug text-[var(--ink-muted)]">
-                            {cleanFactorReason(f.reason, hasData)}
+                          <p
+                            title={rawTooltip}
+                            className="text-[11px] leading-snug text-[var(--ink-muted)]"
+                          >
+                            {plainReason}
                           </p>
                         </div>
                       );

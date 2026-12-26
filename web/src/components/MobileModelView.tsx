@@ -1,6 +1,7 @@
-import { useState } from 'react';
-import { AlertTriangle, Database } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { AlertTriangle, ChevronDown, ChevronUp, Database } from 'lucide-react';
 import type { ModelViewProps } from './DesktopModelView';
+import { buildModelVerdictSentence } from '../lib/modelDiagnostics';
 import { CalibrationChart } from './CalibrationChart';
 import { ResultsEquityChart } from './ResultsEquityChart';
 
@@ -30,6 +31,14 @@ export function MobileModelView({
   onOpenRace,
 }: ModelViewProps) {
   const [subTab, setSubTab] = useState<MobileModelTab>('calibration');
+  const [factorsExpanded, setFactorsExpanded] = useState<boolean>(false);
+
+  const verdictSentence = useMemo(() => buildModelVerdictSentence(shadow), [shadow]);
+  const brokenFeedCount = useMemo(
+    () => factorHealth.factors.filter((f) => f.coveragePct === 0 || f.isConstant).length,
+    [factorHealth.factors]
+  );
+  const raceGoalPct = Math.min(100, Math.round((shadow.pairedCount / 200) * 100));
 
   if (loadingSettlements && hygiene.totalSettledRaces === 0) {
     return (
@@ -83,12 +92,16 @@ export function MobileModelView({
         )}
       </div>
 
-      {/* Early Sample Notice */}
-      {shadow.pairedCount < 200 && (
-        <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-1.5 text-[11px] text-[var(--ink-muted)]">
-          Diagnostic view · Early sample ({shadow.pairedCount} paired v1.2 races)
-        </div>
-      )}
+      {/* Plain-English Verdict Banner */}
+      <div
+        data-testid="model-verdict-banner"
+        className="card-lift rounded-lg border border-[var(--rated-border)] bg-[var(--rated-bg)]/75 px-3 py-2.5 text-xs leading-relaxed text-[var(--ink)]"
+      >
+        <span className="mr-1.5 inline-block rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-white">
+          Verdict
+        </span>
+        {verdictSentence}
+      </div>
 
       {/* 4-Way Segmented Mobile Sub-Tabs */}
       <div
@@ -155,25 +168,36 @@ export function MobileModelView({
           </div>
 
           <div className="mt-2.5 grid grid-cols-3 gap-2 text-center tabular-nums">
-            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 py-1.5">
+            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-1 py-1.5">
               <div className="text-[10px] text-[var(--ink-muted)]">ECE</div>
               <div className="text-sm font-bold text-[var(--ink)]">
                 {calibration.ecePct !== null ? `${calibration.ecePct.toFixed(1)}%` : '—'}
               </div>
+              {calibration.ecePct !== null && (
+                <div className="text-[9px] text-[var(--ink-muted)]">
+                  Off ~{calibration.ecePct.toFixed(1)}%
+                </div>
+              )}
             </div>
-            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 py-1.5">
+            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-1 py-1.5">
               <div className="text-[10px] text-[var(--ink-muted)]">Log-Loss</div>
               <div className="text-sm font-bold text-[var(--ink)]">
                 {calibration.logLoss !== null ? calibration.logLoss.toFixed(3) : '—'}
               </div>
+              <div className="text-[9px] text-[var(--ink-muted)]">Lower better</div>
             </div>
-            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 py-1.5">
+            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-1 py-1.5">
               <div className="text-[10px] text-[var(--ink-muted)]">Brier</div>
               <div className="text-sm font-bold text-[var(--ink)]">
                 {calibration.brier !== null ? calibration.brier.toFixed(3) : '—'}
               </div>
+              <div className="text-[9px] text-[var(--ink-muted)]">Lower better</div>
             </div>
           </div>
+
+          <p className="mt-2 text-[11px] leading-snug text-[var(--ink-muted)]">
+            When we say 30%, it should win ~3 in 10. Closer to the dashed line = more honest odds. Hollow dots = fewer than 10 races.
+          </p>
 
           <div className="mt-2.5">
             <CalibrationChart bins={calibration.bins} isDark={isDark} height={195} compact />
@@ -290,63 +314,109 @@ export function MobileModelView({
         </div>
       )}
 
-      {/* 3. FACTOR HEALTH */}
+      {/* 3. FACTOR DIAGNOSTICS (Collapsed by default with sample-goal progress) */}
       {subTab === 'factors' && (
         <section
           data-testid="factor-health-section"
           className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5"
         >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
-              Factor Health ({factorHealth.factors.length})
-            </h2>
-            <span className="text-[10px] text-[var(--ink-muted)]">
-              {factorHealth.source === 'full_field' ? 'Full Field' : 'Top Picks'}
-            </span>
-          </div>
-
-          <div className="mt-2.5 space-y-2">
-            {factorHealth.factors.length === 0 ? (
-              <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
-                Tap Full Audit above to load runner-level factor telemetry.
-              </p>
-            ) : (
-              factorHealth.factors.map((f) => (
+          <button
+            type="button"
+            aria-expanded={factorsExpanded}
+            data-testid="factor-diagnostics-toggle"
+            onClick={() => setFactorsExpanded((v) => !v)}
+            className="flex w-full items-start justify-between gap-2 text-left"
+          >
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-1.5">
+                <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
+                  Factor Diagnostics ({factorHealth.factors.length || 25})
+                </h2>
+                {brokenFeedCount > 0 ? (
+                  <span
+                    data-testid="factor-feed-alert-badge"
+                    className="inline-flex items-center gap-0.5 rounded border border-[var(--brand-coral)]/50 bg-[var(--value-tint)] px-1.5 py-0.5 text-[9.5px] font-bold text-[var(--brand-coral-text)]"
+                  >
+                    <AlertTriangle className="h-3 w-3" /> {brokenFeedCount} alert
+                  </span>
+                ) : (
+                  <span className="rounded border border-[var(--pos-border)] bg-[var(--pos-bg)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--pos)]">
+                    All feeds active
+                  </span>
+                )}
+              </div>
+              <div
+                data-testid="sample-goal-progress"
+                className="mt-1 text-[11px] text-[var(--ink-muted)] tabular-nums"
+              >
+                <strong className="text-[var(--ink)]">{shadow.pairedCount} / 200</strong> races for
+                version check · 500+ for tuning
+              </div>
+              <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--hairline)]">
                 <div
-                  key={f.key}
-                  className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/55 p-2.5 text-xs tabular-nums"
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-bold text-[var(--ink)]">{f.label}</span>
-                    {f.isConstant ? (
-                      <span
-                        data-testid="constant-factor-badge"
-                        className="inline-flex items-center gap-1 rounded border border-[var(--brand-coral)]/50 bg-[var(--value-tint)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--brand-coral-text)]"
-                      >
-                        <AlertTriangle className="h-3 w-3" /> Constant
+                  style={{ width: `${raceGoalPct}%` }}
+                  className="h-full rounded-full bg-[#0D3B4C]"
+                />
+              </div>
+            </div>
+
+            <span className="inline-flex shrink-0 items-center gap-0.5 text-xs font-semibold text-[var(--rated-text)]">
+              {factorsExpanded ? (
+                <>
+                  Hide <ChevronUp className="h-3.5 w-3.5" />
+                </>
+              ) : (
+                <>
+                  Expand <ChevronDown className="h-3.5 w-3.5" />
+                </>
+              )}
+            </span>
+          </button>
+
+          {factorsExpanded && (
+            <div className="mt-3 space-y-2 border-t border-[var(--hairline)] pt-2.5">
+              {factorHealth.factors.length === 0 ? (
+                <p className="py-6 text-center text-xs text-[var(--ink-muted)]">
+                  Tap Full Audit above to load runner-level factor telemetry.
+                </p>
+              ) : (
+                factorHealth.factors.map((f) => (
+                  <div
+                    key={f.key}
+                    className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/55 p-2.5 text-xs tabular-nums"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[var(--ink)]">{f.label}</span>
+                      {f.isConstant ? (
+                        <span
+                          data-testid="constant-factor-badge"
+                          className="inline-flex items-center gap-1 rounded border border-[var(--brand-coral)]/50 bg-[var(--value-tint)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--brand-coral-text)]"
+                        >
+                          <AlertTriangle className="h-3 w-3" /> Constant
+                        </span>
+                      ) : (
+                        <span className="font-semibold text-[var(--ink)]">
+                          {f.coveragePct.toFixed(0)}%
+                        </span>
+                      )}
+                    </div>
+                    <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
+                      <span>
+                        Mean {f.meanScore !== null ? f.meanScore.toFixed(2) : '—'} ±{' '}
+                        {f.stdDev !== null ? f.stdDev.toFixed(2) : '—'}
                       </span>
-                    ) : (
-                      <span className="font-semibold text-[var(--ink)]">
-                        {f.coveragePct.toFixed(0)}%
+                      <span>
+                        Hit Δ{' '}
+                        {f.winRateDeltaPp !== null
+                          ? `${f.winRateDeltaPp > 0 ? '+' : ''}${f.winRateDeltaPp.toFixed(1)}pp`
+                          : '—'}
                       </span>
-                    )}
+                    </div>
                   </div>
-                  <div className="mt-1 flex items-center justify-between text-[11px] text-[var(--ink-muted)]">
-                    <span>
-                      Mean {f.meanScore !== null ? f.meanScore.toFixed(2) : '—'} ±{' '}
-                      {f.stdDev !== null ? f.stdDev.toFixed(2) : '—'}
-                    </span>
-                    <span>
-                      Hit Δ{' '}
-                      {f.winRateDeltaPp !== null
-                        ? `${f.winRateDeltaPp > 0 ? '+' : ''}${f.winRateDeltaPp.toFixed(1)}pp`
-                        : '—'}
-                    </span>
-                  </div>
-                </div>
-              ))
-            )}
-          </div>
+                ))
+              )}
+            </div>
+          )}
         </section>
       )}
 

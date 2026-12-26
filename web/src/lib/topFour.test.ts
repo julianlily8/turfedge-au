@@ -6,6 +6,7 @@ import {
   cleanEditorialBlurb,
   formatTopFourSelections,
   getTopFourRunners,
+  splitPreviewBoldSegments,
 } from './topFour';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from './types';
 
@@ -246,22 +247,25 @@ describe('buildRaceContextNote', () => {
     expect(note).toContain('Top Pick #6 Dad And Dave (64/100, On-Pace) rates $6.17 vs. $5.00 market.');
   });
 
-  it('flattens nested parentheses in rail position and generates a cohesive 4-6 sentence unified race preview with zero debug text', () => {
+  it('generates a natural jargon-free unified race preview with varied openers, trimmed prepositions, and bold horse segments', () => {
     const meeting = {
       display_name: 'Eagle Farm',
+      meeting_slug: 'eagle-farm',
       track_condition: 'Good4',
       rail_position: '+4.5m Entire. (Pent: 6.24)',
       weather: { wind_speed_kmh: 10, wind_compass: 'NE', effect: 'Calm' },
     } as unknown as MeetingDoc;
 
     const top4 = [
-      makeRunner({ runner_number: 11, name: 'Duomo', barrier: 6, speedmap_label: 'On-Pace', rated_price: 4.56, live_win: 3.8, form_comment: 'DUOMO (11) has been knocking on the door and gets ideal conditions.' }),
+      makeRunner({ runner_number: 11, name: 'Duomo', barrier: 6, speedmap_label: 'On-Pace', rated_price: 4.56, live_win: 3.8, form_comment: 'DUOMO (11) finished third at big odds at.' }),
       makeRunner({ runner_number: 12, name: 'Hello Dolly Diva', barrier: 3, speedmap_label: 'Leader', rated_price: 4.77, live_win: 4.2, form_comment: 'HELLO DOLLY DIVA (12) maps to lead and will take catching. Something for the Multiples:' }),
       makeRunner({ runner_number: 2, name: 'Moonan Quartz', barrier: 1, speedmap_label: 'Midfield', rated_price: 7.11, live_win: 6.0 }),
       makeRunner({ runner_number: 4, name: 'Astern Effort', barrier: 8, speedmap_label: 'Off Pace', rated_price: 7.37, live_win: 6.0 }),
     ];
 
-    const race = {
+    const raceA = {
+      race_id: 'eagle-farm-r1',
+      race_number: 1,
       distance: 1400,
       track_condition: 'Good4',
       rail_position: '+4.5m Entire. (Pent: 6.24)',
@@ -269,23 +273,42 @@ describe('buildRaceContextNote', () => {
       scored_runners: top4,
     } as unknown as RaceDoc;
 
-    const preview = buildUnifiedRacePreview(race, meeting, top4);
-    expect(preview).toContain('(Rail +4.5m Entire, Pent: 6.24)');
-    expect(preview).not.toContain('((');
-    expect(preview).not.toContain('))');
-    expect(preview).not.toContain('DUOMO (11)');
-    expect(preview).not.toContain('Something for the Multiples');
-    expect(preview).not.toContain('Bayes SR');
-    expect(preview).not.toMatch(/\(\d+\.\d\/10\)/);
-    expect(preview).toContain('Top Pick #11 Duomo');
-    expect(preview).toContain('Main danger is #12 Hello Dolly Diva');
-    expect(preview).toContain('#2 Moonan Quartz');
-    expect(preview).toContain('#4 Astern Effort');
+    const raceB = { ...raceA, race_id: 'eagle-farm-r7', race_number: 7 };
+
+    const previewA = buildUnifiedRacePreview(raceA, meeting, top4);
+    const previewB = buildUnifiedRacePreview(raceB, meeting, top4);
+
+    // Zero repetitive header boilerplate (rail/pent/calm wind omitted unless extreme)
+    expect(previewA).not.toContain('Pent: 6.24');
+    expect(previewA).not.toContain('Rating ');
+    expect(previewA).not.toContain('rated $');
+    expect(previewA).not.toContain('model lean');
+    expect(previewA).not.toContain('fair market');
+    expect(previewA).not.toContain('DUOMO (11)');
+    expect(previewA).not.toContain('Something for the Multiples');
+    expect(previewA).not.toContain('Bayes SR');
+    expect(previewA).not.toMatch(/\(\d+\.\d\/10\)/);
+
+    // Dangling trailing preposition trimmed cleanly ("third at big odds at." -> "third at big odds.")
+    expect(previewA).toContain('third at big odds.');
+    expect(previewA).not.toContain('big odds at.');
+
+    // Varied openers across distinct race_ids
+    expect(previewA.split('. ')[0]).not.toBe(previewB.split('. ')[0]);
+
+    // Bold horse segments split safely for JSX rendering
+    const segments = splitPreviewBoldSegments(previewA, top4);
+    const boldTokens = segments.filter((s) => s.bold).map((s) => s.text);
+    expect(boldTokens).toContain('#11 Duomo');
+    expect(boldTokens).toContain('#12 Hello Dolly Diva');
+    expect(boldTokens).toContain('#2 Moonan Quartz');
+    expect(boldTokens).toContain('#4 Astern Effort');
   });
 
-  it('connects contraction/verb-led #2 danger blurbs with ", who ..." instead of awkward em-dash fragments', () => {
+  it('connects contraction/verb-led #2 danger blurbs with ", who ..." without bracket clutter', () => {
     const meeting = {
       display_name: 'Royal Randwick',
+      meeting_slug: 'royal-randwick',
       track_condition: 'Good4',
       rail_position: 'True',
     } as unknown as MeetingDoc;
@@ -303,6 +326,7 @@ describe('buildRaceContextNote', () => {
     ];
 
     const race = {
+      race_id: 'randwick-r3',
       distance: 1200,
       track_condition: 'Good4',
       rail_position: 'True',
@@ -310,7 +334,8 @@ describe('buildRaceContextNote', () => {
     } as unknown as RaceDoc;
 
     const preview = buildUnifiedRacePreview(race, meeting, top4);
-    expect(preview).toContain("Main danger is #7 Zoubaby (barrier 1, rated $4.00), who isn't doing much wrong");
+    expect(preview).toContain("Main danger is #7 Zoubaby, who isn't doing much wrong");
     expect(preview).not.toContain("— isn't");
+    expect(preview).not.toContain('(barrier 1, rated $4.00)');
   });
 });

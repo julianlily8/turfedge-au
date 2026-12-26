@@ -1,14 +1,16 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { MeetingDoc, RaceDoc } from '../lib/types';
 import {
+  areAllMeetingsMainTracks,
+  buildAwaitingResultList,
   buildBestLeansList,
   buildDayRecap,
   buildMarketMovers,
   buildMeetingSnapshots,
   buildNextToJumpList,
   isRaceAbandoned,
+  isRaceOpenUpcoming,
   isRaceResulted,
-  isRaceUpcoming,
 } from '../lib/todayAnalytics';
 import { DesktopTodayView, type TodayTierFilter } from './DesktopTodayView';
 import { MobileTodayView } from './MobileTodayView';
@@ -125,9 +127,13 @@ export function TabToday({
     [races, tierFilter, allowedMeetingSlugs]
   );
 
+  const awaitingResult = useMemo(
+    () => buildAwaitingResultList(filteredRaces, nowMs),
+    [filteredRaces, nowMs]
+  );
   const upcomingCount = useMemo(
-    () => filteredRaces.filter(isRaceUpcoming).length,
-    [filteredRaces]
+    () => filteredRaces.filter((r) => isRaceOpenUpcoming(r, nowMs)).length,
+    [filteredRaces, nowMs]
   );
   const resultedCount = useMemo(
     () => filteredRaces.filter(isRaceResulted).length,
@@ -136,6 +142,11 @@ export function TabToday({
   const abandonedCount = useMemo(
     () => filteredRaces.filter(isRaceAbandoned).length,
     [filteredRaces]
+  );
+
+  const allMeetingsAreMain = useMemo(
+    () => areAllMeetingsMainTracks(filteredMeetings, filteredRaces),
+    [filteredMeetings, filteredRaces]
   );
 
   const nextToJump = useMemo(
@@ -148,9 +159,9 @@ export function TabToday({
       buildBestLeansList(filteredRaces, {
         includeLongshots,
         mainTracksOnly,
-        limit: 12,
+        nowMs,
       }),
-    [filteredRaces, includeLongshots, mainTracksOnly]
+    [filteredRaces, includeLongshots, mainTracksOnly, nowMs]
   );
 
   const movers = useMemo(
@@ -159,8 +170,9 @@ export function TabToday({
         minMovePct: 10,
         mainTracksOnly,
         limit: 10,
+        nowMs,
       }),
-    [filteredRaces, mainTracksOnly]
+    [filteredRaces, mainTracksOnly, nowMs]
   );
 
   const meetingSnapshots = useMemo(
@@ -182,8 +194,10 @@ export function TabToday({
     onRetry,
     totalMeetings: filteredMeetings.length,
     upcomingCount,
+    awaitingResult,
     resultedCount,
     abandonedCount,
+    allMeetingsAreMain,
     nextToJump,
     bestLeans,
     includeLongshots,

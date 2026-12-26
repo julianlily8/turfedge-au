@@ -5,6 +5,7 @@ import type { RunnerNoVigEdge } from '../lib/modelMetrics';
 import {
   formatFormString,
   formatJumpTimeSydney,
+  formatRunnerFlucStrip,
   formatSkipLabel,
   getRunnerSingleTag,
 } from '../lib/plainLabels';
@@ -13,6 +14,7 @@ import {
   buildUnifiedRacePreview,
   formatTopFourSelections,
   getDisplayCompositeScore,
+  splitPreviewBoldSegments,
 } from '../lib/topFour';
 import {
   extractRaceResultsPodium,
@@ -81,7 +83,6 @@ export function DesktopRaceView({
 }: DesktopRaceViewProps) {
   const [sortMode, setSortMode] = useState<RunnerSortMode>('rating');
   const [expandForm, setExpandForm] = useState<boolean>(false);
-  const [showOpenMoves, setShowOpenMoves] = useState<boolean>(true);
   const [fastForm, setFastForm] = useState<boolean>(false);
   const [showFullField, setShowFullField] = useState<boolean>(false);
 
@@ -114,6 +115,10 @@ export function DesktopRaceView({
   const unifiedPreview = useMemo(
     () => buildUnifiedRacePreview(race, meeting, topFourRunners, noVigEdges),
     [race, meeting, topFourRunners, noVigEdges]
+  );
+  const previewSegments = useMemo(
+    () => splitPreviewBoldSegments(unifiedPreview, race.scored_runners || []),
+    [unifiedPreview, race.scored_runners]
   );
 
   const renderPodiumRow = (row: PodiumRow) => (
@@ -284,18 +289,6 @@ export function DesktopRaceView({
               </button>
               <button
                 type="button"
-                aria-pressed={showOpenMoves}
-                onClick={() => setShowOpenMoves((v) => !v)}
-                className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition ${
-                  showOpenMoves
-                    ? 'border-[var(--brand-petrol-btn)] bg-[var(--brand-petrol-btn)] text-white'
-                    : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                }`}
-              >
-                Open / Moves
-              </button>
-              <button
-                type="button"
                 aria-pressed={fastForm}
                 onClick={() => setFastForm((v) => !v)}
                 className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition ${
@@ -336,7 +329,7 @@ export function DesktopRaceView({
               {scratchedRunners.length > 0 ? ` · ${scratchedRunners.length} Scr` : ''})
             </span>
             <div className="flex shrink-0 items-center gap-2 pr-5">
-              {showOpenMoves && <span className="w-[66px] text-center">Open</span>}
+              <span className="w-[66px] text-center">Open</span>
               <span className="w-[68px] text-center">Market</span>
               <span className="w-[68px] text-center">Rated</span>
             </div>
@@ -497,17 +490,15 @@ export function DesktopRaceView({
                       </div>
                     </div>
 
-                    {/* Right: Open (optional) | Market | Rated */}
+                    {/* Right: Open (permanent) | Market | Rated */}
                     <div className="flex shrink-0 items-start gap-2 tabular-nums">
-                      {showOpenMoves && (
-                        <div className="flex h-9 w-[66px] items-center justify-center gap-1 text-xs font-semibold text-[var(--ink-muted)]">
-                          <span>{runner.opening_win > 1 ? `$${runner.opening_win.toFixed(2)}` : '—'}</span>
-                          <MoveArrow
-                            direction={runner.market_fluc?.direction}
-                            pct={runner.market_fluc?.fluc_pct}
-                          />
-                        </div>
-                      )}
+                      <div className="flex h-9 w-[66px] items-center justify-center gap-1 text-xs font-semibold text-[var(--ink-muted)]">
+                        <span>{runner.opening_win > 1 ? `$${runner.opening_win.toFixed(2)}` : '—'}</span>
+                        <MoveArrow
+                          direction={runner.market_fluc?.direction}
+                          pct={runner.market_fluc?.fluc_pct}
+                        />
+                      </div>
 
                       <div className="flex w-[68px] flex-col items-center">
                         <div
@@ -557,6 +548,12 @@ export function DesktopRaceView({
                   {expandForm && (
                     <div className="border-t border-[var(--hairline)]/60 bg-[var(--surface-band)] px-4 py-2.5 pl-[58px] text-xs">
                       <p className="leading-relaxed text-[var(--ink-muted)]">{inlineBlurb}</p>
+                      {formatRunnerFlucStrip(runner) && (
+                        <div className="mt-1.5 text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
+                          <span className="font-semibold text-[var(--ink)]">Flucs: </span>
+                          {formatRunnerFlucStrip(runner)}
+                        </div>
+                      )}
                       <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--ink-muted)] tabular-nums">
                           {inlineRecent?.status === 'debutant_no_trials' ? (
@@ -659,9 +656,22 @@ export function DesktopRaceView({
             )}
           </div>
 
-          {/* ONE Unified Plain-English Race Preview Paragraph */}
+          {/* ONE Unified Plain-English Race Preview Paragraph with Bold Runner Names */}
           <div className="border-b border-[var(--hairline)] px-4 py-3">
-            <p className="text-xs leading-relaxed text-[var(--ink-muted)]">{unifiedPreview}</p>
+            <p
+              data-testid="unified-race-preview"
+              className="text-xs leading-relaxed text-[var(--ink-muted)]"
+            >
+              {previewSegments.map((seg, idx) =>
+                seg.bold ? (
+                  <strong key={idx} className="font-semibold text-[var(--ink)]">
+                    {seg.text}
+                  </strong>
+                ) : (
+                  <span key={idx}>{seg.text}</span>
+                )
+              )}
+            </p>
           </div>
 
           {/* Runner | Win Header */}

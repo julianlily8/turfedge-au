@@ -107,7 +107,6 @@ export default function App() {
   const [deepLinkTarget, setDeepLinkTarget] = useState<RaceDeepLinkTarget | null>(null);
   const [meetings, setMeetings] = useState<MeetingDoc[]>([]);
   const [races, setRaces] = useState<RaceDoc[]>([]);
-  const [manualRaces, setManualRaces] = useState<RaceDoc[]>([]);
   const [settlements, setSettlements] = useState<SettlementDoc[]>([]);
   const [auditMeetings, setAuditMeetings] = useState<MeetingDoc[]>([]);
   const [auditRaces, setAuditRaces] = useState<RaceDoc[]>([]);
@@ -338,7 +337,6 @@ export default function App() {
     setActiveTab('upcoming');
   };
 
-  const combinedRaces = [...races, ...manualRaces];
   const loading =
     activeTab === 'today' || activeTab === 'upcoming'
       ? loadingRaces
@@ -451,7 +449,7 @@ export default function App() {
               tierFilter={tierFilter}
               onTierFilterChange={setTierFilter}
               meetings={meetings}
-              races={combinedRaces}
+              races={races}
               loading={loadingRaces}
               error={raceDayError}
               onRetry={() => void loadRaceDay(selectedDate, false, true)}
@@ -470,11 +468,10 @@ export default function App() {
               onTierFilterChange={setTierFilter}
               deepLinkTarget={deepLinkTarget}
               meetings={meetings}
-              races={combinedRaces}
+              races={races}
               loading={loadingRaces}
               error={raceDayError}
               onRetry={() => void loadRaceDay(selectedDate, false, true)}
-              onManualRaceAdded={(r) => setManualRaces((prev) => [r, ...prev])}
               onOpenRatingsHelp={() => setShowRatingsModal(true)}
             />
           </div>
@@ -491,6 +488,7 @@ export default function App() {
               onRequestAuditRaces={handleRequestAuditRaces}
               isDark={isDark}
               onOpenRatingsHelp={() => setShowRatingsModal(true)}
+              onNavigateModel={() => setActiveTab('model')}
             />
           </div>
         )}

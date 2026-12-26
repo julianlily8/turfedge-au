@@ -62,12 +62,72 @@ export function getDisplayCompositeScore(runner: ScoredRunner): number {
   return Math.round(getRunnerComposite(runner));
 }
 
+function trimDanglingTrailingPrepositions(text: string): string {
+  let s = text.trim();
+  const trailingPunct = s.match(/[.!?]$/)?.[0] || '';
+  if (trailingPunct) s = s.slice(0, -1).trim();
+  for (let i = 0; i < 3; i++) {
+    const next = s
+      .replace(
+        /\s+\b(?:at|in|for|of|to|by|with|on|from|into|over|under|as|and|or|the|a|an)\s*$/i,
+        ''
+      )
+      .replace(/[,;:\-\s]+$/, '')
+      .trim();
+    if (next === s) break;
+    s = next;
+  }
+  return trailingPunct ? `${s}${trailingPunct}` : s;
+}
+
+export interface PreviewTextSegment {
+  text: string;
+  bold: boolean;
+}
+
+/**
+ * Splits a race preview paragraph into plain & bold segments so `#tab Horse Name`
+ * tokens render safely as <strong> without dangerouslySetInnerHTML.
+ */
+export function splitPreviewBoldSegments(
+  text: string,
+  runners: Pick<ScoredRunner, 'runner_number' | 'name'>[] = []
+): PreviewTextSegment[] {
+  if (!text) return [];
+  const tokens = runners
+    .filter((r) => r.name && typeof r.runner_number === 'number')
+    .map((r) => `#${r.runner_number} ${r.name.trim()}`)
+    .sort((a, b) => b.length - a.length);
+
+  if (tokens.length === 0) {
+    return [{ text, bold: false }];
+  }
+
+  const pattern = new RegExp(`(${tokens.map(escapeRegExp).join('|')})`, 'gi');
+  const parts = text.split(pattern).filter((p) => p.length > 0);
+  const tokenSet = new Set(tokens.map((t) => t.toLowerCase()));
+
+  return parts.map((p) => ({
+    text: p,
+    bold: tokenSet.has(p.toLowerCase()),
+  }));
+}
+
+function hashString(input: string): number {
+  let h = 2166136261;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
 function escapeRegExp(str: string): string {
   return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function ensureSentenceEnding(text: string): string {
-  const t = text.trim();
+  const t = trimDanglingTrailingPrepositions(text);
   if (!t) return '';
   return /[.!?]$/.test(t) ? t : `${t}.`;
 }
@@ -120,8 +180,8 @@ export function cleanEditorialBlurb(raw?: string | null, horseName?: string): st
     s = next;
   }
 
-  // Strip any bare trailing colon
-  s = s.replace(/\s*:\s*$/, '').trim();
+  // Strip any bare trailing colon and dangling trailing prepositions
+  s = trimDanglingTrailingPrepositions(s.replace(/\s*:\s*$/, '').trim());
 
   if (s.length < 25) return null;
   return ensureSentenceEnding(capitalizeFirst(s));
@@ -519,12 +579,12 @@ function firstSentenceOf(text: string, maxChars: number = 145): string {
   const cleaned = text.replace(/\s+/g, ' ').trim();
   if (!cleaned) return '';
   const match = cleaned.match(/^[^.!?]+[.!?]/);
-  if (match && match[0].length <= maxChars) return match[0].trim();
+  if (match && match[0].length <= maxChars) return ensureSentenceEnding(match[0].trim());
   if (cleaned.length <= maxChars) return ensureSentenceEnding(cleaned);
   const cut = cleaned.slice(0, maxChars - 1);
   const sp = cut.lastIndexOf(' ');
   const base = sp > maxChars * 0.6 ? cut.slice(0, sp) : cut;
-  return `${base.replace(/[,;:\-\s]+$/, '')}.`;
+  return ensureSentenceEnding(base.replace(/[,;:\-\s]+$/, ''));
 }
 
 function summarizeExpectedPace(runners: ScoredRunner[]): string {
@@ -552,7 +612,7 @@ function summarizeExpectedPace(runners: ScoredRunner[]): string {
 function buildCompactAngle(runner: ScoredRunner, trackCondition?: string): string {
   const full = buildRunnerSelectionBlurb(runner, { trackCondition });
   let lead = firstSentenceOf(full, 130).replace(/\.$/, '');
-  // Remove redundant "on a Good 4 track" since sentence 1 already states surface, and flatten inner parens cleanly
+  // Remove redundant surface notes & flatten inner parens cleanly with zero modelling jargon
   lead = lead
     .replace(/\s+on\s+a\s+[A-Za-z]+\s*\d*\s+track\b/gi, '')
     .replace(/\s*\((\d+\s+win[^()]*)\)/gi, ' with $1')
@@ -561,20 +621,60 @@ function buildCompactAngle(runner: ScoredRunner, trackCondition?: string): strin
     .replace(/\s+,/g, ',')
     .replace(/\s+/g, ' ')
     .trim();
-  return lead;
+  return trimDanglingTrailingPrepositions(lead).replace(/\.$/, '');
+}
+
+function buildVariedRaceOpener(race: RaceDoc, meeting: MeetingDoc, activeCount: number): string {
+  const cond = formatTrackCondition(race.track_condition || meeting.track_condition);
+  const isHeavy = /^heavy/i.test(cond);
+  const weather = race.weather || meeting.weather;
+  const windKmh = weather?.wind_kph ?? weather?.wind_speed_kmh;
+  const isStrongWind =
+    typeof windKmh === 'number' && !Number.isNaN(windKmh) && windKmh >= 25;
+
+  const extremeBits: string[] = [];
+  if (isHeavy) extremeBits.push(`a testing ${cond} surface`);
+  if (isStrongWind) {
+    const dir = weather?.wind_compass ? ` ${weather.wind_compass}` : '';
+    extremeBits.push(`a stiff ${Math.round(windKmh!)} km/h${dir} breeze`);
+  }
+
+  if (extremeBits.length > 0) {
+    return `Conditions will play a big role over ${race.distance}m with ${extremeBits.join(' and ')}.`;
+  }
+
+  const distLabel =
+    race.distance <= 1250
+      ? `this ${race.distance}m sprint`
+      : race.distance >= 1800
+      ? `this ${race.distance}m staying test`
+      : `this ${race.distance}m contest`;
+
+  const templates = [
+    `An intriguing ${race.distance}m line-up of ${activeCount} runners with several genuine winning chances.`,
+    `Tactics should decide ${distLabel} with a competitive field engaged.`,
+    `A deep ${race.distance}m race where settling position and late strength both matter.`,
+    `Formlines tie together neatly in ${distLabel}, setting up an open contest.`,
+    `Plenty of pace and depth across the ${activeCount}-horse field over ${race.distance}m.`,
+  ];
+
+  const seed = hashString(race.race_id || `${meeting.meeting_slug}-${race.race_number}`);
+  return templates[seed % templates.length];
 }
 
 /**
- * Builds ONE cohesive 4–6 sentence plain-English race preview paragraph for the unified
+ * Builds ONE cohesive 4–5 sentence natural Australian racing preview paragraph for the unified
  * Formline Top 4 sidebar & mobile Race Overview accordion.
- * Auto-prefers a stored race-level `race.race_preview` if present later.
- * Zero raw `(X.X/10)` scores, zero `Bayes SR`, zero Ladbrokes boilerplate or ALL-CAPS tab prefixes.
+ * Auto-prefers a stored race-level `race.race_preview` when present.
+ * Zero modelling jargon (`Rating 61/100`, `rated $X`, `model lean`, `fair market`),
+ * zero repetitive header boilerplate (rail/pent/calm winds omitted unless extreme),
+ * zero bracket dumps, and zero trailing dangling prepositions.
  */
 export function buildUnifiedRacePreview(
   race: RaceDoc,
   meeting: MeetingDoc,
   topFour: ScoredRunner[],
-  noVigEdges?: Map<number, RunnerNoVigEdge>
+  _noVigEdges?: Map<number, RunnerNoVigEdge>
 ): string {
   const stored = (race.race_preview || '').replace(/\s+/g, ' ').trim();
   if (stored.length >= 40) {
@@ -583,44 +683,25 @@ export function buildUnifiedRacePreview(
   }
 
   const cond = formatTrackCondition(race.track_condition || meeting.track_condition);
-  const rail = formatRailPosition(race.rail_position || meeting.rail_position);
-  const weather = race.weather || meeting.weather;
-  const windKmh = weather?.wind_kph ?? weather?.wind_speed_kmh;
-  const windNote =
-    weather &&
-    typeof windKmh === 'number' &&
-    !Number.isNaN(windKmh) &&
-    weather.effect &&
-    !/no data|unavailable/i.test(weather.effect)
-      ? ` with ${Math.round(windKmh)} km/h ${weather.wind_compass || ''} winds (${flattenParentheses(weather.effect).toLowerCase()})`.replace(/\s+/g, ' ')
-      : '';
-
+  const activeCount = (race.scored_runners || []).filter((r) => !r.is_scratched).length;
   const sentences: string[] = [];
 
-  // 1. Track / rail / wind context
-  sentences.push(
-    `Over ${race.distance}m on a ${cond} surface (${rail})${windNote}, this shapes as a competitive test.`
-  );
+  // 1. Varied natural opener (only calls out extreme Heavy surface or strong >=25 km/h wind)
+  sentences.push(buildVariedRaceOpener(race, meeting, activeCount));
 
   // 2. Pace / tempo expectation
   sentences.push(summarizeExpectedPace(race.scored_runners || []));
 
-  // 3. #1 Top Pick case
+  // 3. #1 Top Pick case (plain racing prose, zero rating/odds brackets)
   const p1 = topFour[0];
   if (p1) {
-    const p1Edge = noVigEdges?.get(p1.runner_number);
     const p1Angle = buildCompactAngle(p1, cond);
-    const leanBit =
-      p1Edge?.isModelLean
-        ? ` with a +${p1Edge.edgePct.toFixed(1)}% model lean against the fair market`
-        : '';
-    const p1Price = p1.live_win > 0 ? `$${p1.live_win.toFixed(2)}` : 'market TBC';
     sentences.push(
-      `Top Pick #${p1.runner_number} ${p1.name} (Rating ${getDisplayCompositeScore(p1)}/100, rated $${p1.rated_price.toFixed(2)} vs. ${p1Price}) leads the way${leanBit}. ${ensureSentenceEnding(capitalizeFirst(p1Angle))}`
+      `#${p1.runner_number} ${p1.name} gets the nod on top. ${ensureSentenceEnding(capitalizeFirst(p1Angle))}`
     );
   }
 
-  // 4. #2 Danger case
+  // 4. #2 Danger case (natural prose, zero bracket clutter)
   const p2 = topFour[1];
   if (p2) {
     const p2Angle = buildCompactAngle(p2, cond);
@@ -631,24 +712,22 @@ export function buildUnifiedRacePreview(
       );
     sentences.push(
       startsWithVerb
-        ? `Main danger is #${p2.runner_number} ${p2.name} (barrier ${p2.barrier}, rated $${p2.rated_price.toFixed(2)}), who ${lowerP2}.`
-        : `Main danger is #${p2.runner_number} ${p2.name} (barrier ${p2.barrier}, rated $${p2.rated_price.toFixed(2)}) — ${lowerP2}.`
+        ? `Main danger is #${p2.runner_number} ${p2.name}, who ${lowerP2}.`
+        : `Main danger is #${p2.runner_number} ${p2.name} — ${lowerP2}.`
     );
   }
 
-  // 5. #3 & #4 angles
+  // 5. #3 & #4 key chances (clean prose, no nested parens)
   const p3 = topFour[2];
   const p4 = topFour[3];
   if (p3 && p4) {
-    const p3Note = buildCompactAngle(p3, cond);
-    const p4Note = buildCompactAngle(p4, cond);
     sentences.push(
-      `Next in line are #${p3.runner_number} ${p3.name} (${p3Note.charAt(0).toLowerCase()}${p3Note.slice(1)}) and #${p4.runner_number} ${p4.name} (${p4Note.charAt(0).toLowerCase()}${p4Note.slice(1)}).`
+      `Include #${p3.runner_number} ${p3.name} and #${p4.runner_number} ${p4.name} as the next best chances for the multiples.`
     );
   } else if (p3) {
     const p3Note = buildCompactAngle(p3, cond);
     sentences.push(
-      `Rounding out the leading chances is #${p3.runner_number} ${p3.name} (${p3Note.charAt(0).toLowerCase()}${p3Note.slice(1)}).`
+      `#${p3.runner_number} ${p3.name} rounds out the leading hopes — ${p3Note.charAt(0).toLowerCase()}${p3Note.slice(1)}.`
     );
   }
 

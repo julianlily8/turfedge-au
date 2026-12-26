@@ -1,9 +1,11 @@
 import { describe, it, expect } from 'vitest';
 import {
+  buildModelVerdictSentence,
   computeCalibrationReport,
   computeDataHygiene,
   computeFactorHealth,
   computeShadowHeadToHead,
+  normalizeFactorLabel,
 } from './modelDiagnostics';
 import type { RaceDoc, SettlementDoc, SettledWinBet } from './types';
 
@@ -131,6 +133,29 @@ describe('modelDiagnostics', () => {
     // Populated real Betfair BSP computes honestly
     expect(h2h.bspComparison.sampleCount).toBe(1);
     expect(h2h.bspComparison.netProfit).toBe(16); // $10 * 2.6 - $10
+
+    // Dynamic plain-English Verdict Banner reflects real counts
+    const verdict = buildModelVerdictSentence(h2h);
+    expect(verdict).toContain('across 2 paired races');
+    expect(verdict).toContain('$60 ahead of the old one');
+    expect(verdict).toContain('winning 1 of 1 race');
+    expect(verdict).toContain('Early days (aim for 200+ races)');
+  });
+
+  it('normalizes all factor keys including injury_history and turf_press_intel into clean Title Case', () => {
+    expect(normalizeFactorLabel('injury_history')).toBe('Injury History');
+    expect(normalizeFactorLabel('turf_press_intel')).toBe('Turf Press Intel');
+    expect(normalizeFactorLabel('some_future_factor')).toBe('Some Future Factor');
+
+    const docs: SettlementDoc[] = [
+      makeSettlement({
+        settlement_id: 'casing-1',
+        top_runner_factor_scores: { injury_history: 6.0, turf_press_intel: 5.8 },
+        top_runner_factor_populated: { injury_history: true, turf_press_intel: true },
+      }),
+    ];
+    const fh = computeFactorHealth(docs);
+    expect(fh.factors.map((f) => f.label).sort()).toEqual(['Injury History', 'Turf Press Intel']);
   });
 
   it('flags constant factors (Evidently-style) and computes Data Hygiene percentages honestly', () => {

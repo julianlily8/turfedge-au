@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildEquityCurveSeries,
+  buildExoticsEquitySeries,
   buildSettledTicketRows,
   classifyOddsBand,
   computeCrossFilteredBreakdowns,
@@ -352,5 +353,59 @@ describe('resultsAnalytics', () => {
     expect(fullSummary.resultedRaces).toBe(4);
     expect(fullSummary.stakedBets).toBe(3);
     expect(fullSummary.skippedCount).toBe(1);
+    expect(fullSummary.biggestWin?.netProfit).toBe(12);
+    expect(fullSummary.longestLosingRun).toBe(2);
+  });
+
+  it('builds isolated Tracked Exotics cumulative series with exact stake outlay and v1.2-only flag when no shadow exotics exist', () => {
+    const docs: SettlementDoc[] = [
+      makeRace({
+        settlement_id: 'ex-1',
+        date: '2026-12-26',
+        meeting_slug: 'sandown',
+        meeting_name: 'Sandown',
+        race_number: 1,
+        exacta: {
+          category: 'exacta',
+          display: '1 / 2,3',
+          combinations: 2,
+          flexi_pct: 500,
+          stake: 10,
+          effective_stake: 10,
+          won: true,
+          dividend: 12.0,
+          return: 60,
+          profit: 50,
+        },
+      }),
+      makeRace({
+        settlement_id: 'ex-2',
+        date: '2026-12-26',
+        meeting_slug: 'sandown',
+        meeting_name: 'Sandown',
+        race_number: 2,
+        trifecta: {
+          category: 'trifecta',
+          display: '1 / 2,3 / 2,3,4',
+          combinations: 4,
+          flexi_pct: 250,
+          stake: 10,
+          effective_stake: 5,
+          won: false,
+          dividend: 0,
+          return: 0,
+          profit: -5,
+        },
+      }),
+    ];
+
+    const series = buildExoticsEquitySeries(docs, true);
+    expect(series.totalBets).toBe(2);
+    expect(series.totalWins).toBe(1);
+    expect(series.totalStaked).toBe(15);
+    expect(series.totalReturn).toBe(60);
+    expect(series.netProfit).toBe(45);
+    expect(series.hasLegacySeries).toBe(false);
+    expect(series.points.map((p) => p.cumProfit)).toEqual([50, 45]);
   });
 });

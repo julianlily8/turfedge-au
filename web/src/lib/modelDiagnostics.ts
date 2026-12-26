@@ -454,12 +454,60 @@ export const FACTOR_LABELS: Record<string, string> = {
   target_race_prep: 'Target Race Prep',
   pedigree_suitability: 'Pedigree Suitability',
   injury_vet_history: 'Vet & Injury History',
+  injury_history: 'Injury History',
   stewards_comments: 'Stewards Comments',
   trainer_jockey_commentary: 'Stable Commentary',
   youtube_transcripts: 'Podcast & Video Intel',
   news_rss_intel: 'Turf Press Intel',
+  turf_press_intel: 'Turf Press Intel',
   market_fluc: 'Market Fluctuations',
 };
+
+export function normalizeFactorLabel(key: string, explicitLabel?: string): string {
+  if (FACTOR_LABELS[key]) return FACTOR_LABELS[key];
+  const src = (explicitLabel && !explicitLabel.includes('_') ? explicitLabel : key.replace(/_/g, ' ')).trim();
+  return src
+    .split(/\s+/)
+    .map((w) => (w ? w.charAt(0).toUpperCase() + w.slice(1) : ''))
+    .join(' ');
+}
+
+/**
+ * Generates a concise 1-sentence plain-English Verdict Banner for the Model tab
+ * directly from real shadow head-to-head counts.
+ */
+export function buildModelVerdictSentence(shadow: ShadowHeadToHeadReport): string {
+  if (shadow.pairedCount === 0) {
+    return 'No paired live vs. old-version races have settled in this scope yet — check back after the next card finishes.';
+  }
+
+  const diff = round2(shadow.allPaired.v12.netProfit - shadow.allPaired.legacy.netProfit);
+  const absDollars = Math.round(Math.abs(diff));
+  const comparisonClause =
+    Math.abs(diff) < 0.5
+      ? 'the new model is level with the old one'
+      : diff > 0
+      ? `the new model is $${absDollars} ahead of the old one`
+      : `the new model is $${absDollars} behind the old one`;
+
+  const flippedClause =
+    shadow.flipped.count > 0
+      ? ` — winning ${shadow.flipped.v12.wins} of ${shadow.flipped.count} ${
+          shadow.flipped.count === 1 ? 'race' : 'races'
+        } where they picked different horses (vs. ${shadow.flipped.legacy.wins} of ${
+          shadow.flipped.count
+        } for the old model)`
+      : ' — with both versions agreeing on every race so far';
+
+  const sampleTail =
+    shadow.pairedCount < 200
+      ? ' Early days (aim for 200+ races).'
+      : ' Sample is now large enough for a solid version check.';
+
+  return `So far across ${shadow.pairedCount} paired ${
+    shadow.pairedCount === 1 ? 'race' : 'races'
+  }, ${comparisonClause}${flippedClause}.${sampleTail}`;
+}
 
 export interface FactorHealthRow {
   key: string;
@@ -504,7 +552,7 @@ export function computeFactorHealth(
     let a = map.get(key);
     if (!a) {
       a = {
-        label: label || FACTOR_LABELS[key] || key.replace(/_/g, ' '),
+        label: normalizeFactorLabel(key, label),
         total: 0,
         pop: 0,
         scores: [],
@@ -749,36 +797,42 @@ export function computeDataHygiene(
   const metrics: HygieneMetric[] = [
     {
       key: 'tote_sp',
-      label: 'Closing SP (tote_sp)',
+      label: 'Official closing price',
       populated: spCount,
       total: stakedRaces.length,
       pct: stakedRaces.length > 0 ? spPct : null,
       status: spPct >= 90 ? 'good' : spPct >= 50 ? 'warn' : 'pending',
       note:
         spCount < stakedRaces.length
-          ? `${stakedRaces.length - spCount} races awaiting late SP`
-          : 'Full official SP coverage',
+          ? `${stakedRaces.length - spCount} races awaiting final starting price`
+          : 'Full official closing price coverage',
     },
     {
       key: 'shadow_v1_0',
-      label: 'Legacy Shadow Mirror',
+      label: 'Old version backup saved',
       populated: shadowPop,
       total: shadowEligible,
       pct: shadowEligible > 0 ? shadowPct : null,
       status: shadowPct >= 95 ? 'good' : shadowPct >= 50 ? 'warn' : 'pending',
-      note: shadowEligible > 0 ? `${shadowPop}/${shadowEligible} v1.2/v1.1 races mirrored` : 'No v1.2 races in scope',
+      note:
+        shadowEligible > 0
+          ? `${shadowPop}/${shadowEligible} live races paired with old version`
+          : 'No live version races in scope',
     },
     {
       key: 'betfair_bsp',
-      label: 'Betfair BSP Coverage',
+      label:
+        bspCount === 0
+          ? 'Exchange starting price (awaiting backfill)'
+          : 'Exchange starting price (Betfair BSP)',
       populated: bspCount,
       total: stakedRaces.length,
       pct: stakedRaces.length > 0 ? bspPct : null,
       status: bspCount === 0 ? 'pending' : bspPct >= 90 ? 'good' : 'warn',
       note:
         bspCount === 0
-          ? `Awaiting Betfair BSP backfill (0 / ${stakedRaces.length})`
-          : `${bspCount}/${stakedRaces.length} races BSP-reconciled`,
+          ? `Awaiting Betfair exchange price backfill (0 / ${stakedRaces.length})`
+          : `${bspCount}/${stakedRaces.length} races matched to Betfair exchange`,
     },
     {
       key: 'podcast_intel',
