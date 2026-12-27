@@ -130,9 +130,11 @@ describe('modelDiagnostics', () => {
     expect(h2h.flipped.races[0].winnerSide).toBe('v1.2');
     expect(h2h.dualCurve).toHaveLength(2);
 
-    // Populated real Betfair BSP computes honestly
+    // Populated real Betfair BSP computes Gross (pre-comm) AND Est. Net (-5%) honestly
     expect(h2h.bspComparison.sampleCount).toBe(1);
-    expect(h2h.bspComparison.netProfit).toBe(16); // $10 * 2.6 - $10
+    expect(h2h.bspComparison.netProfit).toBe(16); // Gross: $10 * 2.6 - $10 = +$16.00
+    expect(h2h.bspComparison.estNetProfit).toBe(15.2); // Est. Net (-5%): ($2.6 - 1) * $10 * 0.95 = +$15.20
+    expect(h2h.bspComparison.estNetPotPct).toBe(152);
 
     // Dynamic plain-English Verdict Banner reflects real counts
     const verdict = buildModelVerdictSentence(h2h);

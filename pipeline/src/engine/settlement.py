@@ -692,6 +692,7 @@ def settle_race(
                 profit = 0.0
                 bsp_ret = 0.0 if win_bsp else None
                 bsp_profit = 0.0 if win_bsp else None
+                bsp_profit_net = 0.0 if win_bsp else None
                 tf_ret = 0.0 if top_fluc_val else None
                 tf_profit = 0.0 if top_fluc_val else None
             else:
@@ -701,6 +702,11 @@ def settle_race(
                 profit = round(ret - UNIT_STAKE, 2)
                 bsp_ret = round(UNIT_STAKE * win_bsp, 2) if (won and win_bsp) else (0.0 if win_bsp else None)
                 bsp_profit = round(bsp_ret - UNIT_STAKE, 2) if bsp_ret is not None else None
+                bsp_profit_net = (
+                    round((win_bsp - 1.0) * UNIT_STAKE * 0.95, 2)
+                    if (won and win_bsp)
+                    else (round(-UNIT_STAKE, 2) if win_bsp else None)
+                )
                 tf_ret = round(UNIT_STAKE * top_fluc_val, 2) if (won and top_fluc_val and top_fluc_val > 1.0) else (0.0 if top_fluc_val else None)
                 tf_profit = round(tf_ret - UNIT_STAKE, 2) if tf_ret is not None else None
 
@@ -726,6 +732,7 @@ def settle_race(
                 "profit": profit,
                 "bsp_return": bsp_ret,
                 "bsp_profit": bsp_profit,
+                "bsp_profit_net": bsp_profit_net,
                 "is_value_overlay": bool(win_sel.get("is_value_overlay")),
                 "rated_price": win_sel.get("rated_price"),
                 "live_price": win_sel.get("live_price"),
@@ -820,7 +827,7 @@ def settle_race(
     factor_scores: Dict[str, Any] = {}
     factor_populated: Dict[str, bool] = {}
     if top_runner:
-        for a in top_runner.get("audit_23pt", []):
+        for a in (top_runner.get("locked_audit_23pt") or top_runner.get("audit_23pt") or []):
             fk = a.get("key")
             if not fk:
                 continue
@@ -846,10 +853,12 @@ def settle_race(
         "date": race.get("date"),
         "meeting_slug": race.get("meeting_slug"),
         "meeting_name": race.get("meeting_name"),
+        "state": race.get("state"),
         "tier": race.get("tier", "Provincial"),
         "race_number": race.get("race_number"),
         "race_name": race.get("name"),
         "track_condition": race.get("track_condition"),
+        "final_track_condition": race.get("final_track_condition"),
         "track_condition_band": race.get("track_condition_band", "Good"),
         "distance": race.get("distance", 0),
         "distance_band": race.get("distance_band", "Sprint"),

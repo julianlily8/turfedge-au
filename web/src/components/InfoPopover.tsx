@@ -94,7 +94,7 @@ export function InfoPopover({ label, content, iconClassName = 'h-3.5 w-3.5' }: I
           e.stopPropagation();
           setOpen((v) => !v);
         }}
-        className={`inline-flex cursor-pointer items-center justify-center rounded-full p-0.5 transition focus:outline-none focus:ring-2 focus:ring-[#0D3B4C]/40 ${
+        className={`-m-1.5 inline-flex min-h-[32px] min-w-[32px] cursor-pointer items-center justify-center rounded-full p-1.5 transition focus:outline-none focus:ring-2 focus:ring-[#0D3B4C]/40 ${
           open
             ? 'text-[var(--rated-text)]'
             : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'

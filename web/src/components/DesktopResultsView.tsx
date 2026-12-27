@@ -106,7 +106,10 @@ const OUTCOME_PILLS: { key: ResultOutcomeFilter; label: string }[] = [
 ];
 
 function fmtSigned(val: number): string {
-  const abs = Math.abs(val).toFixed(2);
+  const abs = Math.abs(val).toLocaleString('en-AU', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
   if (val > 0) return `+$${abs}`;
   if (val < 0) return `-$${abs}`;
   return '$0.00';
@@ -118,7 +121,9 @@ function fmtSignedPot(val: number): string {
 }
 
 function fmtWholeOrDec(val: number): string {
-  return Math.abs(val - Math.round(val)) < 1e-6 ? `$${Math.round(val)}` : `$${val.toFixed(2)}`;
+  return Math.abs(val - Math.round(val)) < 1e-6
+    ? `$${Math.round(val).toLocaleString('en-AU')}`
+    : `$${val.toLocaleString('en-AU', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
 }
 
 function formatReconciledLine(s: ReconciledReturnsSummary): string {

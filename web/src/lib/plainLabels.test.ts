@@ -1,9 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import { getDeterministicSilkSpec } from '../components/JockeySilk';
 import {
+  AU_TRACK_CODE_NAMES,
+  MARKET_MOVE_THRESHOLD_PCT,
+  MARKET_MOVE_THRESHOLD_PP,
   classifyFlucStepDirection,
   classifyRunnerMarketMove,
   cleanFactorReason,
+  expandTrackCode,
+  expandTrackCodesInProse,
   fixSingularPlural,
   formatFlucStepTooltip,
   formatPlainBiasSummary,
@@ -17,6 +22,7 @@ import {
   getRunnerIntermediateFlucSteps,
   getRunnerSingleTag,
   normalizeAllCapsSireNames,
+  normalizePersonName,
 } from './plainLabels';
 import type { ScoredRunner } from './types';
 
@@ -325,5 +331,52 @@ describe('Formline plain-English helpers & deterministic silks', () => {
     expect(
       cleanFactorReason('Won PAKS jumpout (2026-12-10, 16d ago).', true, 'recent_trials')
     ).toBe('Won Pakenham Synthetic jumpout (2026-12-10, 16d ago).');
+  });
+
+  it('matches Python ±6% / ±1.8pp market-move thresholds, expands verified track codes + "at <CODE>", normalizes person names, and fixes "a 800m" / Unknown rider', () => {
+    expect(MARKET_MOVE_THRESHOLD_PCT).toBe(6.0);
+    expect(MARKET_MOVE_THRESHOLD_PP).toBe(1.8);
+
+    // 2026-12-26 Morphettville R1 #7 Andshelovesyou: $2.30 -> $2.50 (-8.0% rel, -3.5pp) -> Drifting!
+    const andshe = { opening_win: 2.3, live_win: 2.5 } as unknown as ScoredRunner;
+    expect(classifyRunnerMarketMove(andshe)).toMatchObject({
+      direction: 'drifting',
+      pillLabel: 'Drifting',
+      drawerLabel: 'Drifting',
+    });
+
+    // Verified track codes added; ambiguous codes omitted
+    expect(expandTrackCode('ILGR')).toBe('Kembla Grange');
+    expect(expandTrackCode('BLLA')).toBe('Benalla');
+    expect(expandTrackCode('M V')).toBe('Moonee Valley');
+    expect(expandTrackCode('MNEW')).toBe('Mingenew');
+    expect(expandTrackCode('BRME')).toBe('Broome');
+    expect(expandTrackCode('TE R')).toBe('Te Rapa');
+    expect(AU_TRACK_CODE_NAMES).not.toHaveProperty('BALL');
+    expect(AU_TRACK_CODE_NAMES).not.toHaveProperty('FAIR');
+    expect(AU_TRACK_CODE_NAMES).not.toHaveProperty('LDOR');
+    expect(AU_TRACK_CODE_NAMES).not.toHaveProperty('LTDB');
+
+    // "at <CODE>" prose expansion + "a 800m" -> "an 800m" + Unknown rider
+    expect(expandTrackCodesInProse('Recent trial at GTON 13/12/2026.')).toBe('Recent trial at Geraldton 13/12/2026.');
+    expect(expandTrackCodesInProse('Turf Press RSS: Solid trial runner-up at LFRD.')).toBe(
+      'Turf Press RSS: Solid trial runner-up at Longford.'
+    );
+    expect(
+      cleanFactorReason('Turf Press RSS: Won a 800m trial at LFRD.', true, 'recent_trials')
+    ).toBe('Turf Press RSS: Won an 800m trial at Longford.');
+    expect(
+      cleanFactorReason('Jockey: Unknown (standard riding profile).', false, 'jockey_form')
+    ).toBe('Rider not yet declared.');
+
+    // Person-name casing normalization
+    expect(normalizePersonName("Shaun O'donnell")).toBe("Shaun O'Donnell");
+    expect(normalizePersonName("Wayne O'connell")).toBe("Wayne O'Connell");
+    expect(normalizePersonName('Jye Mcneil')).toBe('Jye McNeil');
+    expect(normalizePersonName('Kerrin Mcevoy')).toBe('Kerrin McEvoy');
+    expect(normalizePersonName('Blaike Mcdougall')).toBe('Blaike McDougall');
+    expect(normalizePersonName('Cian Macredmond')).toBe('Cian MacRedmond');
+    expect(normalizePersonName('MacArthur')).toBe('MacArthur');
+    expect(normalizePersonName("M'Lady Rose")).toBe("M'Lady Rose");
   });
 });

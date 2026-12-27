@@ -1285,7 +1285,10 @@ export function computeStateCoverageBreakdown(
     const rDoc = s.race_id ? raceById.get(s.race_id) : undefined;
     if (rDoc && rDoc.scored_runners && rDoc.scored_runners.length > 0) {
       rDoc.scored_runners.forEach((sr) => {
-        const audit = sr.audit_23pt || [];
+        const audit =
+          sr.locked_audit_23pt && sr.locked_audit_23pt.length > 0
+            ? sr.locked_audit_23pt
+            : sr.audit_23pt || [];
         if (audit.length > 0) {
           const live = audit.filter((a) => a.populated ?? a.has_data).length;
           acc.liveFactorSum += live;

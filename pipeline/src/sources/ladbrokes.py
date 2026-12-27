@@ -346,6 +346,46 @@ def filter_runs_before_date(runs: List[Dict[str, Any]], race_date_str: str) -> L
     return kept
 
 
+def normalize_person_name(raw: Optional[str]) -> str:
+    """
+    Normalize Australian jockey/trainer person names that arrive with broken `.title()` casing
+    from Ladbrokes (e.g. "Shaun O'donnell" -> "Shaun O'Donnell", "Jye Mcneil" -> "Jye McNeil",
+    "Kerrin Mcevoy" -> "Kerrin McEvoy", "Cian Macredmond" -> "Cian MacRedmond").
+    """
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"\b(O['’])([a-z])", lambda m: f"{m.group(1)}{m.group(2).upper()}", s)
+    s = re.sub(r"\b(Mc)([a-z])([a-z]{2,})", lambda m: f"{m.group(1)}{m.group(2).upper()}{m.group(3)}", s)
+    s = re.sub(r"\bMacredmond\b", "MacRedmond", s)
+    return s
+
+
+def _trim_snippet_cleanly(snippet: str, max_len: int = 420) -> str:
+    """Trim editorial snippets cleanly at a sentence boundary (never mid-word or dangling clause)."""
+    s = re.sub(r"\s+", " ", (snippet or "")).strip()
+    if len(s) > max_len:
+        window = s[:max_len]
+        # Prefer the last full sentence boundary within the window (at least 120 chars in)
+        sent_matches = list(re.finditer(r"[.!?](?=\s|$)", window))
+        if sent_matches and sent_matches[-1].end() >= 120:
+            s = window[: sent_matches[-1].end()].strip()
+        else:
+            # Fall back to last clean word boundary
+            cut = window.rfind(" ")
+            s = (window[:cut] if cut >= 100 else window).rstrip(" ,;:-")
+    # Strip dangling trailing clauses left by upstream rival-mention cuts
+    s = re.sub(
+        r"[,;:\-\s]+\b(?:as\s+has|to\s+finish\s+(?:first|second|third|fourth|fifth)\s+to|having\s+(?:beaten|defeated|edged)|has\s+a\s+use|a\s+use)\s*$",
+        "",
+        s,
+        flags=re.IGNORECASE,
+    ).rstrip(" ,;:-")
+    if s and s[-1] not in ".!?":
+        s += "."
+    return s
+
+
 def extract_runner_preview_comments(race_comment: str, runners: List[Dict[str, Any]]) -> Dict[int, str]:
     """
     Parse Ladbrokes' official pre-race `race.comment` ('HORSE NAME (N) ...') into
@@ -386,9 +426,9 @@ def extract_runner_preview_comments(race_comment: str, runners: List[Dict[str, A
     out: Dict[int, str] = {}
     for idx, (start_pos, rn) in enumerate(anchors):
         end_pos = anchors[idx + 1][0] if idx + 1 < len(anchors) else len(text)
-        snippet = text[start_pos:end_pos].strip()
+        snippet = _trim_snippet_cleanly(text[start_pos:end_pos], max_len=420)
         if snippet:
-            out[rn] = snippet[:420]
+            out[rn] = snippet
     return out
 
 
@@ -716,8 +756,8 @@ class LadbrokesSource:
                     "name": (r.get("name") or "").strip(),
                     "barrier": int(r.get("barrier") or 0),
                     "is_scratched": bool(r.get("is_scratched", False)),
-                    "jockey": raw_jockey or "TBA",
-                    "trainer": raw_trainer or "Unknown",
+                    "jockey": normalize_person_name(raw_jockey) or "TBA",
+                    "trainer": normalize_person_name(raw_trainer) or "Unknown",
                     "trainer_location": (r.get("trainer_location") or "").strip(),
                     "apprentice_claim_kg": claim_kg,
                     "weight_allocated": allocated_w,

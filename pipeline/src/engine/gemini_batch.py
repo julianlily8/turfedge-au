@@ -163,7 +163,8 @@ class GeminiBatchAnalyzer:
             "3. Match YOUTUBE_TRANSCRIPT and TURF_PRESS_RSS_INTEL at the MEETING VENUE + RACE + STABLE/TRACKWORK level (not only verbatim horse-name substrings): "
             "for every runner discussed or implicated in venue/race previews, market movers, stable mail, or trackwork notes, assign a grounded non-neutral score (!= 5.0, e.g. 5.6-8.2 positive or 3.0-4.4 negative) "
             "citing the exact outlet/channel and cue; reserve 5.0 strictly for runners not discussed or implicated.\n"
-            "4. For non-NSW runners with neutral 5.0 gaps in recent_trials, gear_changes, or injury_history, if TURF_PRESS_RSS_INTEL or race_preview_note explicitly reports a grounded pre-race trial/jumpout, gear addition/removal, or vet/injury update, score that factor and cite the source.\n"
+            "4. For non-NSW runners with neutral 5.0 gaps in recent_trials, gear_changes, or injury_history, if TURF_PRESS_RSS_INTEL or race_preview_note explicitly reports a grounded pre-race trial/jumpout, gear addition/removal, or vet/injury update, score that factor and cite the source. "
+            "STRICT RSS TRIAL FRESHNESS GUARD: for `recent_trials`, ONLY cite a trial/jumpout that occurred within the last 60 days AND strictly AFTER the runner's most recent race start (NEVER cite stale >60-day or older-prep trials).\n"
             "5. Also write an optional `race_preview` per race: a natural, plain-English 3-5 sentence Australian racing preview covering genuine expected tempo/pace, the leading contender angle, the main danger, and 1-2 other key chances. "
             "Whenever naming a horse, ALWAYS prefix it with its actual integer `runner_number` from `runners` (concrete example: `#11 Duomo`, `#4 Hello Dolly Diva` — NEVER write literal placeholder text like `#tab`). "
             "Use varied, natural Australian racing phrasing across races (do not repeat stock wording like 'is the top pick' verbatim in every race, never reuse the same descriptor/angle stem across two horses in the same race preview, and vary your opening sentence template on back-to-back races). "
@@ -213,28 +214,30 @@ class GeminiBatchAnalyzer:
             return {"used_gemini": False, "model": None, "races_updated": 0}
 
         client = genai.Client(api_key=self.api_key)
-        chunk_size = 5
+        chunk_size = 3
         updated_count = 0
         used_model = PRIMARY_MODEL
 
-        for i in range(0, len(races), chunk_size):
-            chunk = races[i : i + chunk_size]
+        def _apply_chunk(chunk_races: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+            nonlocal updated_count, used_model
             prompt = self._build_meeting_prompt(
                 meeting_name,
                 weather,
                 meeting_bias,
-                chunk,
+                chunk_races,
                 youtube_transcript=youtube_transcript,
                 news_intel=news_intel,
             )
             parsed = self._call_gemini_with_retry(client, types, prompt)
             if not parsed:
-                continue
+                return list(chunk_races)
             used_model = parsed.get("_model", PRIMARY_MODEL)
             ai_races = {str(r.get("race_id")): r for r in (parsed.get("races") or []) if isinstance(r, dict)}
-            for race in chunk:
+            missing: List[Dict[str, Any]] = []
+            for race in chunk_races:
                 ai_r = ai_races.get(str(race["race_id"]))
                 if not ai_r:
+                    missing.append(race)
                     continue
                 race["ai_summary"] = (ai_r.get("race_summary") or "").strip()
                 race["ai_model"] = used_model
@@ -246,6 +249,18 @@ class GeminiBatchAnalyzer:
                     pass
                 self._apply_validated_overrides(race, ai_r, youtube_transcript, news_intel=news_intel)
                 updated_count += 1
+            return missing
+
+        omitted_races: List[Dict[str, Any]] = []
+        for i in range(0, len(races), chunk_size):
+            chunk = races[i : i + chunk_size]
+            omitted_races.extend(_apply_chunk(chunk))
+
+        # Retry any races omitted by Gemini once in smaller chunks so morning cards achieve near-100% coverage
+        if omitted_races and len(omitted_races) < len(races):
+            logger.info("Retrying %d omitted race(s) for %s in Gemini batch", len(omitted_races), meeting_name)
+            for i in range(0, len(omitted_races), chunk_size):
+                _apply_chunk(omitted_races[i : i + chunk_size])
 
         return {"used_gemini": updated_count > 0, "model": used_model if updated_count else None, "races_updated": updated_count}
 
@@ -718,6 +733,105 @@ class GeminiBatchAnalyzer:
         )
         return bool(race_tag_hit and reason_has_grounding)
 
+    @staticmethod
+    def _is_rss_trial_fresh_and_post_run(
+        reason: str,
+        race_date_str: Optional[str],
+        last_run_date_str: Optional[str],
+        max_age_days: int = 60,
+    ) -> bool:
+        """
+        Enforce `<= 60d` AND `trial_date > last_run_date` on Gemini RSS `#8 recent_trials` gap-fill
+        so stale/older-prep trials (e.g. 'Won a trial at LFRD in October' cited on 27 Dec) are rejected.
+        """
+        from datetime import date as _date
+
+        txt = (reason or "").strip()
+        if not txt:
+            return False
+
+        race_d: Optional[_date] = None
+        if race_date_str:
+            try:
+                race_d = _date.fromisoformat(str(race_date_str).strip()[:10])
+            except ValueError:
+                race_d = None
+
+        last_run_d: Optional[_date] = None
+        if last_run_date_str:
+            try:
+                last_run_d = _date.fromisoformat(str(last_run_date_str).strip()[:10])
+            except ValueError:
+                last_run_d = None
+
+        trial_d: Optional[_date] = None
+        # 1) Explicit ISO date YYYY-MM-DD
+        m_iso = re.search(r"\b(20\d{2}-\d{2}-\d{2})\b", txt)
+        if m_iso:
+            try:
+                trial_d = _date.fromisoformat(m_iso.group(1))
+            except ValueError:
+                pass
+        # 2) Explicit AU date DD/MM/YYYY
+        if trial_d is None:
+            m_au = re.search(r"\b(\d{1,2})/(\d{1,2})/(20\d{2})\b", txt)
+            if m_au:
+                try:
+                    trial_d = _date(int(m_au.group(3)), int(m_au.group(2)), int(m_au.group(1)))
+                except ValueError:
+                    pass
+        # 3) Explicit "Nd ago"
+        if trial_d is None:
+            m_ago = re.search(r"\b(\d{1,3})\s*d(?:ays?)?\s+ago\b", txt, re.IGNORECASE)
+            if m_ago:
+                age_d = int(m_ago.group(1))
+                if age_d > max_age_days:
+                    return False
+                if race_d is not None:
+                    from datetime import timedelta as _td
+                    trial_d = race_d - _td(days=age_d)
+
+        # 4) Month-name mention (e.g. "in October" on a Dec 27 race -> reject if > max_age_days before race_d)
+        if trial_d is None and race_d is not None:
+            month_map = {
+                "january": 1, "jan": 1, "february": 2, "feb": 2, "march": 3, "mar": 3,
+                "april": 4, "apr": 4, "may": 5, "june": 6, "jun": 6, "july": 7, "jul": 7,
+                "august": 8, "aug": 8, "september": 9, "sep": 9, "sept": 9,
+                "october": 10, "oct": 10, "november": 11, "nov": 11, "december": 12, "dec": 12,
+            }
+            m_mon = re.search(
+                r"\b(?:in|on|from)\s+(?:early\s+|mid[- ]|late\s+)?([A-Za-z]{3,9})\b|\b(\d{1,2})\s+([A-Za-z]{3,9})\b",
+                txt,
+                re.IGNORECASE,
+            )
+            if m_mon:
+                mon_tok = (m_mon.group(1) or m_mon.group(3) or "").lower()
+                if mon_tok in month_map:
+                    mon_num = month_map[mon_tok]
+                    yr = race_d.year if mon_num <= race_d.month else race_d.year - 1
+                    day_num = int(m_mon.group(2)) if m_mon.group(2) else 15
+                    try:
+                        # Use mid-month (15th) when only a month name is cited without an exact date
+                        import calendar as _cal
+                        max_day = _cal.monthrange(yr, mon_num)[1]
+                        approx_d = _date(yr, mon_num, min(day_num, max_day))
+                        if (race_d - approx_d).days > max_age_days:
+                            return False
+                        if last_run_d is not None and approx_d <= last_run_d:
+                            return False
+                    except ValueError:
+                        pass
+
+        if trial_d is not None:
+            if race_d is not None:
+                age = (race_d - trial_d).days
+                if age <= 0 or age > max_age_days:
+                    return False
+            if last_run_d is not None and trial_d <= last_run_d:
+                return False
+
+        return True
+
     def _apply_validated_overrides(
         self,
         race: Dict[str, Any],
@@ -776,6 +890,9 @@ class GeminiBatchAnalyzer:
                     and (runner_in_news or self._is_grounded_in_media_context(news_intel, runner, race, ov_reason))
                     and any(kw in news_lower for kw in rss_gap_fill_keywords[key])
                 )
+                if can_rss_gap_fill and key == "recent_trials":
+                    if not self._is_rss_trial_fresh_and_post_run(ov_reason, race.get("date"), runner.get("last_run_date")):
+                        can_rss_gap_fill = False
 
                 # Anti-hallucination hard guard: never let Gemini override a missing text field without grounded source!
                 if key in STRICT_TEXT_FACTORS and not item.get("has_data") and not can_rss_gap_fill:
@@ -789,7 +906,8 @@ class GeminiBatchAnalyzer:
                             item["score"] = clamp(0.6 * new_sc + 0.4 * float(item["score"]))
                             item["has_data"] = True
                             item["populated"] = True
-                            item["reason"] = f"Turf Press RSS: {ov_reason[:145]}"
+                            cleaned_reason = re.sub(r"\ba\s+(8\d{2,3}m)\b", r"an \1", ov_reason, flags=re.IGNORECASE)
+                            item["reason"] = f"Turf Press RSS: {cleaned_reason[:145]}"
                         except (TypeError, ValueError):
                             pass
                 elif key in allowed_override_keys and ov is not None:

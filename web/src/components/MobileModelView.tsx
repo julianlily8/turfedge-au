@@ -10,10 +10,17 @@ import { ResultsEquityChart } from './ResultsEquityChart';
 type MobileModelTab = 'calibration' | 'shadow' | 'factors' | 'hygiene';
 
 function fmtSigned(val: number): string {
-  const abs = Math.abs(val).toFixed(2);
+  const abs = Math.abs(val).toLocaleString('en-AU', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
   if (val > 0) return `+$${abs}`;
   if (val < 0) return `-$${abs}`;
   return '$0.00';
+}
+
+function fmtSignedPot(val: number): string {
+  return `${val > 0 ? '+' : ''}${val.toFixed(1)}%`;
 }
 
 export function MobileModelView({
@@ -328,6 +335,36 @@ export function MobileModelView({
                 compact
               />
             </div>
+
+            {shadow.bspComparison.sampleCount > 0 &&
+              shadow.bspComparison.netProfit !== null &&
+              shadow.bspComparison.potPct !== null && (
+                <div
+                  data-testid="bsp-benchmark-summary-mobile"
+                  className="mt-2.5 flex flex-wrap items-center gap-x-2 gap-y-1 border-t border-[var(--hairline)] pt-2 text-[11px] tabular-nums text-[var(--ink-muted)]"
+                >
+                  <span>Betfair BSP ({shadow.bspComparison.sampleCount}):</span>
+                  <span>
+                    Gross (pre-comm){' '}
+                    <strong className={shadow.bspComparison.potPct >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'}>
+                      {fmtSigned(shadow.bspComparison.netProfit)} ({fmtSignedPot(shadow.bspComparison.potPct)})
+                    </strong>
+                  </span>
+                  {shadow.bspComparison.estNetProfit !== null && shadow.bspComparison.estNetPotPct !== null && (
+                    <span>
+                      · Est. Net (-5%){' '}
+                      <strong className={shadow.bspComparison.estNetPotPct >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'}>
+                        {fmtSigned(shadow.bspComparison.estNetProfit)} ({fmtSignedPot(shadow.bspComparison.estNetPotPct)})
+                      </strong>
+                    </span>
+                  )}
+                  <InfoPopover
+                    label="How Betfair BSP Gross vs Net is calculated"
+                    iconClassName="h-3 w-3"
+                    content="Gross (pre-comm) settles wins at full Betfair SP before commission. Est. Net (-5%) deducts 5% illustrative commission on winning net profit; actual Betfair Australia market base rates vary by state, market, and account tier."
+                  />
+                </div>
+              )}
           </section>
 
           {shadow.flipped.races.length > 0 && (

@@ -363,11 +363,15 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
         for live_ev in refreshed_races:
             pricing = price_and_generate_bets(live_ev)
             # Snapshot immutable pre-jump factor audit & composite_score on every runner so shadow_v1_0
-            # always compares apples-to-apples against the exact pre-jump locked state.
+            # always compares apples-to-apples against the exact pre-jump locked state, and drop the
+            # redundant duplicate `audit_23pt` copy to cut locked race document size by ~40% forward.
             for sr in live_ev.get("scored_runners") or []:
-                if isinstance(sr, dict) and sr.get("audit_23pt"):
-                    sr["locked_audit_23pt"] = copy.deepcopy(sr["audit_23pt"])
-                    sr["locked_composite_score"] = sr.get("composite_score")
+                if isinstance(sr, dict):
+                    aud = sr.get("audit_23pt") or sr.get("locked_audit_23pt")
+                    if aud:
+                        sr["locked_audit_23pt"] = copy.deepcopy(aud)
+                        sr.pop("audit_23pt", None)
+                        sr["locked_composite_score"] = sr.get("composite_score")
             m_to_jump = mins_lookup.get(live_ev["race_id"])
             stage = "final" if (force_all or m_to_jump is None or m_to_jump <= FINAL_LOCK_THRESHOLD_MINUTES) else "early"
             race_bias = race_bias_by_id.get(live_ev["race_id"], meeting_bias)

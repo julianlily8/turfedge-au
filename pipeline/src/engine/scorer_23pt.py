@@ -144,7 +144,7 @@ def rescore_runners_with_weights(
         if not isinstance(r, dict):
             continue
         clone = json.loads(json.dumps(r))
-        audit_list = clone.get("audit_23pt") or []
+        audit_list = clone.get("locked_audit_23pt") or clone.get("audit_23pt") or []
         if audit_list:
             composite = 0.0
             for item in audit_list:
@@ -177,7 +177,7 @@ AU_TRACK_CODE_NAMES: Dict[str, str] = {
     # NSW / ACT
     "RHIL": "Rosehill", "RAND": "Randwick", "KENS": "Kensington", "CANT": "Canterbury",
     "W FM": "Warwick Farm", "WFM": "Warwick Farm", "HAWK": "Hawkesbury", "GOSF": "Gosford",
-    "WYNG": "Wyong", "K GR": "Kembla Grange", "KGR": "Kembla Grange", "NCLE": "Newcastle",
+    "WYNG": "Wyong", "WYONG": "Wyong", "K GR": "Kembla Grange", "KGR": "Kembla Grange", "ILGR": "Kembla Grange", "NCLE": "Newcastle",
     "BEAU": "Beaumont Newcastle", "CANB": "Canberra", "QBYN": "Queanbeyan", "GOUL": "Goulburn",
     "WAGG": "Wagga", "WAGR": "Wagga Riverside", "ALB": "Albury", "BATH": "Bathurst", "ORAN": "Orange",
     "DUBB": "Dubbo", "TAMW": "Tamworth", "SCNE": "Scone", "MWBK": "Muswellbrook", "COFF": "Coffs Harbour",
@@ -186,9 +186,10 @@ AU_TRACK_CODE_NAMES: Dict[str, str] = {
     "MWBH": "Murwillumbah", "ARMD": "Armidale", "INVL": "Inverell", "MREE": "Moree", "GUNN": "Gunnedah",
     "GUND": "Gundagai", "COR": "Corowa", "DEN": "Deniliquin", "LEET": "Leeton", "MDGE": "Mudgee",
     "NMNE": "Narromine", "CBLE": "Coonamble", "CBBN": "Coonabarabran", "BGRA": "Bingara", "TUNC": "Tuncurry",
+    "KEMP": "Kempsey", "BERR": "Berrigan", "NARR": "Narrandera", "QUIR": "Quirindi", "TOC": "Tocumwal", "WCPE": "Wauchope",
     # VIC
     "FLEM": "Flemington", "CAUL": "Caulfield", "CAUH": "Caulfield Heath", "SANH": "Sandown",
-    "SANL": "Sandown", "MORN": "Mornington", "PAKM": "Pakenham", "PAKS": "Pakenham Synthetic",
+    "SANL": "Sandown", "M V": "Moonee Valley", "MORN": "Mornington", "PAKM": "Pakenham", "PAKS": "Pakenham Synthetic",
     "CRAN": "Cranbourne", "CTRN": "Cranbourne", "BRAT": "Ballarat", "BRTS": "Ballarat Synthetic",
     "MOE": "Moe", "WNBL": "Warrnambool", "BDGO": "Bendigo", "GEEL": "Geelong", "SALE": "Sale",
     "SEYM": "Seymour", "KILM": "Kilmore", "WANG": "Wangaratta", "WOD": "Wodonga", "KYNE": "Kyneton",
@@ -199,6 +200,7 @@ AU_TRACK_CODE_NAMES: Dict[str, str] = {
     "AVOC": "Avoca", "CAMP": "Camperdown", "CAST": "Casterton", "CLAC": "Colac", "DON": "Donald",
     "DUNK": "Dunkeld", "EHPE": "Edenhope", "TAT": "Tatura", "TER": "Terang", "WKBL": "Warracknabeal",
     "WYCH": "Wycheproof", "MTNG": "Manangatang", "BBT": "Burrumbeet", "RIPN": "Ripon",
+    "BLLA": "Benalla", "KRNG": "Kerang",
     # SA
     "MORP": "Morphettville", "MRPK": "Morphettville", "GAWL": "Gawler", "MUBR": "Murray Bridge",
     "BKVA": "Balaklava", "OAKB": "Oakbank", "SBYN": "Strathalbyn", "PT L": "Port Lincoln",
@@ -209,11 +211,13 @@ AU_TRACK_CODE_NAMES: Dict[str, str] = {
     "NTHM": "Northam", "ABNY": "Albany", "GTON": "Geraldton", "KALG": "Kalgoorlie", "LARK": "Lark Hill",
     "CARN": "Carnarvon", "COLI": "Collie", "JUNC": "Junction", "LEIN": "Leinster", "LEON": "Leonora",
     "MT B": "Mount Barker", "NGIN": "Narrogin", "RBRN": "Roebourne", "YORK": "York", "MOOR": "Moora",
+    "BRME": "Broome", "MNEW": "Mingenew", "NMAN": "Newman", "DONG": "Dongara", "DRBY": "Derby",
     # TAS & NT
     "HOB": "Hobart", "HOBT": "Hobart", "LAUN": "Launceston", "DEVS": "Devonport", "LFRD": "Longford",
     "DRWN": "Darwin", "ALSP": "Alice Springs",
-    # NZ
+    # NZ & INTL
     "ELLS": "Ellerslie", "MATA": "Matamata", "TAUR": "Tauranga", "RHAM": "Riccarton",
+    "TE R": "Te Rapa", "WDVL": "Woodville", "GDWD": "Goodwood",
 }
 
 
@@ -222,6 +226,16 @@ def expand_track_code(code: Optional[str]) -> str:
     if not raw:
         return "AUS"
     return AU_TRACK_CODE_NAMES.get(raw.upper(), raw)
+
+
+def normalize_person_name(raw: Optional[str]) -> str:
+    s = (raw or "").strip()
+    if not s:
+        return ""
+    s = re.sub(r"\b(O['’])([a-z])", lambda m: f"{m.group(1)}{m.group(2).upper()}", s)
+    s = re.sub(r"\b(Mc)([a-z])([a-z]{2,})", lambda m: f"{m.group(1)}{m.group(2).upper()}{m.group(3)}", s)
+    s = re.sub(r"\bMacredmond\b", "MacRedmond", s)
+    return s
 
 
 def clamp(val: float, lo: float = 0.5, hi: float = 10.0) -> float:
@@ -1577,8 +1591,12 @@ def score_race_23pt(
         j_stats = r.get("jockey_stats") or {}
         last50 = j_stats.get("last_50_starts") if isinstance(j_stats, dict) else None
         j_score = 5.2
-        j_reason = f"Jockey: {r.get('jockey')}"
-        if isinstance(last50, dict) and int(last50.get("number_of_starts") or 0) > 0:
+        raw_j_disp = normalize_person_name(str(r.get("jockey") or "").strip())
+        is_unknown_jockey = (not raw_j_disp) or raw_j_disp.lower() in ("unknown", "tba", "not notified", "none")
+        j_reason = f"Jockey: {raw_j_disp}" if not is_unknown_jockey else "Rider not yet declared (neutral 5.0)."
+        if is_unknown_jockey:
+            j_score = NEUTRAL_SCORE
+        elif isinstance(last50, dict) and int(last50.get("number_of_starts") or 0) > 0:
             st = int(last50["number_of_starts"])
             w = int(last50.get("number_of_wins") or 0)
             p = w + int(last50.get("number_of_seconds") or 0) + int(last50.get("number_of_thirds") or 0)
@@ -1600,7 +1618,7 @@ def score_race_23pt(
             j_reason += f" ({wins}W/{places}P in {st} tracked rides, {bayes_sr*100:.1f}% Bayes SR)."
         else:
             j_reason += " (standard riding profile)."
-        audit["jockey_form"] = {"score": clamp(j_score), "has_data": bool(r.get("jockey") and r.get("jockey") != "TBA"), "reason": j_reason}
+        audit["jockey_form"] = {"score": clamp(j_score), "has_data": not is_unknown_jockey, "reason": j_reason}
 
         # 10. Trainer Recent Form (Bayesian shrinkage: 12% prior, k=25 pseudo-starts)
         tr_combo = j_stats.get("trainer") if isinstance(j_stats, dict) else None

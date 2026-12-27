@@ -12,6 +12,7 @@ import {
   formatSkipLabel,
   formatTrackCondition,
   getRunnerFlucSteps,
+  normalizePersonName,
 } from '../lib/plainLabels';
 import {
   buildRunnerSelectionBlurb,
@@ -404,7 +405,7 @@ export function MobileRaceView({
                       <strong className="font-semibold">W:</strong> {runner.weight_carried.toFixed(1)}kg
                       {runner.apprentice_claim_kg > 0 ? `(-${runner.apprentice_claim_kg})` : ''} ·{' '}
                       <strong className="font-semibold">J:</strong>{' '}
-                      <span className="text-[var(--ink)]/90">{runner.jockey || 'TBC'}</span>
+                      <span className="text-[var(--ink)]/90">{normalizePersonName(runner.jockey) || 'TBC'}</span>
                     </div>
                     <div className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
                       <strong className="font-semibold">F:</strong>{' '}
@@ -412,7 +413,7 @@ export function MobileRaceView({
                       {runner.trainer && (
                         <>
                           {' '}
-                          · <strong className="font-semibold">T:</strong> {runner.trainer}
+                          · <strong className="font-semibold">T:</strong> {normalizePersonName(runner.trainer)}
                         </>
                       )}
                     </div>
@@ -602,8 +603,8 @@ export function MobileRaceView({
             <div className="divide-y divide-[var(--hairline)]/60">
               {scratchedRunners.map((runner) => {
                 const jtLine = [
-                  runner.jockey ? `J: ${runner.jockey}` : '',
-                  runner.trainer ? `T: ${runner.trainer}` : '',
+                  runner.jockey ? `J: ${normalizePersonName(runner.jockey)}` : '',
+                  runner.trainer ? `T: ${normalizePersonName(runner.trainer)}` : '',
                 ]
                   .filter(Boolean)
                   .join(' · ');
@@ -734,9 +735,9 @@ export function MobileRaceView({
           </div>
           {(row.jockey || row.trainer) && (
             <div className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
-              {row.jockey && `J: ${row.jockey}`}
+              {row.jockey && `J: ${normalizePersonName(row.jockey)}`}
               {row.jockey && row.trainer && ' · '}
-              {row.trainer && `T: ${row.trainer}`}
+              {row.trainer && `T: ${normalizePersonName(row.trainer)}`}
             </div>
           )}
           {row.marginText && (

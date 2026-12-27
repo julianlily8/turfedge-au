@@ -5,7 +5,7 @@ import logging
 import os
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 from zoneinfo import ZoneInfo
 
 from pipeline.src.engine.scorer_23pt import (
@@ -34,6 +34,51 @@ def _race_has_jumped(advertised_start: str, now_utc: datetime) -> bool:
     if dt is None:
         return True
     return now_utc >= (dt + timedelta(minutes=3))
+
+
+def renormalize_late_scratched_probabilities(
+    scored_runners: List[Dict[str, Any]],
+    scratched_numbers: set,
+) -> Tuple[List[Dict[str, Any]], bool]:
+    """
+    When late scratchings arrive after pre-jump lock, zero `probabilities` on scratched runners
+    and renormalize remaining active runners' `probabilities.win` to sum cleanly to 1.0.
+    Does NOT mutate `win_selection` so void settlement remains 100% honest.
+    """
+    if not scored_runners or not scratched_numbers:
+        return scored_runners, False
+
+    needs_renorm = False
+    for sr in scored_runners:
+        rn = int(sr.get("runner_number") or 0)
+        if rn in scratched_numbers:
+            pw = float((sr.get("probabilities") or {}).get("win") or 0.0)
+            if not sr.get("is_scratched") or pw > 0.0:
+                needs_renorm = True
+                break
+    if not needs_renorm:
+        return scored_runners, False
+
+    active_sum = sum(
+        float((sr.get("probabilities") or {}).get("win") or 0.0)
+        for sr in scored_runners
+        if int(sr.get("runner_number") or 0) not in scratched_numbers and not sr.get("is_scratched")
+    )
+
+    updated: List[Dict[str, Any]] = []
+    for sr in scored_runners:
+        clone = dict(sr)
+        rn = int(clone.get("runner_number") or 0)
+        if rn in scratched_numbers or clone.get("is_scratched"):
+            clone["is_scratched"] = True
+            clone["probabilities"] = {"win": 0.0, "top2": 0.0, "top3": 0.0, "top4": 0.0, "top10": 0.0}
+        elif active_sum > 0.0:
+            probs = dict(clone.get("probabilities") or {})
+            old_w = float(probs.get("win") or 0.0)
+            probs["win"] = round(old_w / active_sum, 4)
+            clone["probabilities"] = probs
+        updated.append(clone)
+    return updated, True
 
 
 def _has_missing_exotic_dividend(settlement: Optional[Dict[str, Any]]) -> bool:
@@ -215,12 +260,15 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
         post_race_runners_by_num: Dict[int, Dict[str, Any]] = {}
         final_sp_by_runner: Dict[str, float] = dict(race.get("final_sp_by_runner") or {})
         official_substitute = race.get("official_substitute")
+        final_track_condition = race.get("final_track_condition")
         if needs_fetch:
             try:
                 ev = ladbrokes.fetch_race_event(race["race_id"])
                 results = ev.get("results") or []
                 dividends = ev.get("dividends") or {}
                 status = ev.get("status") or status
+                if ev.get("track_condition"):
+                    final_track_condition = str(ev["track_condition"]).strip()
                 if ev.get("official_substitute"):
                     official_substitute = ev["official_substitute"]
                 for lr in ev.get("runners") or []:
@@ -269,8 +317,12 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
             if tf_val is not None:
                 top_fluc_by_runner[rn_i] = tf_val
 
+        race_for_settle = {
+            **race,
+            **({"final_track_condition": final_track_condition} if final_track_condition else {}),
+        }
         settlement_doc = settle_race(
-            race,
+            race_for_settle,
             results=results,
             dividends=dividends,
             bsp_lookup=bsp_lookup,
@@ -281,7 +333,11 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
         now_iso = datetime.now(timezone.utc).isoformat()
         settlement_doc["settled_at"] = race.get("settled_at") or now_iso
 
-        race_update = {
+        renorm_scored, did_renorm = renormalize_late_scratched_probabilities(
+            race.get("scored_runners") or [],
+            scratched_numbers,
+        )
+        race_update: Dict[str, Any] = {
             "status": "Settled",
             "results": results,
             "dividends": dividends,
@@ -293,6 +349,10 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
             "settled_at": settlement_doc["settled_at"],
             "updated_at": now_iso,
         }
+        if final_track_condition:
+            race_update["final_track_condition"] = final_track_condition
+        if did_renorm:
+            race_update["scored_runners"] = renorm_scored
         store.set_doc("races", race["race_id"], race_update, merge=True)
         store.set_doc("settlements", settlement_doc["settlement_id"], settlement_doc, merge=True)
         settled_updates += 1
@@ -329,6 +389,13 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
             if (expected_sample > 0 or expected_bias.get("track_transition_reset")) and (
                 prev_sample != expected_sample or prev_summary != expected_bias.get("summary")
             ):
+                # Re-check Firestore immediately before writing progressive bias so concurrent
+                # pre-jump lock runs can never be overwritten across separate concurrency groups.
+                fresh_doc = store.get_doc("races", r["race_id"])
+                if fresh_doc and (fresh_doc.get("pre_jump_analyzed") or fresh_doc.get("settled")):
+                    if fresh_doc.get("results"):
+                        finished_so_far.append(fresh_doc)
+                    continue
                 updated_bias = apply_progressive_meeting_bias(r, finished_so_far)
                 race_bias_patch: Dict[str, Any] = {
                     "meeting_bias": updated_bias,

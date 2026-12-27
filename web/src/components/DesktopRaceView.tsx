@@ -12,6 +12,7 @@ import {
   getRunnerFlucSteps,
   getRunnerIntermediateFlucSteps,
   getRunnerSingleTag,
+  normalizePersonName,
 } from '../lib/plainLabels';
 import {
   buildRunnerSelectionBlurb,
@@ -148,13 +149,13 @@ export function DesktopRaceView({
             <div className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
               {row.jockey && (
                 <span>
-                  <strong className="font-medium text-[var(--ink-muted)]">J:</strong> {row.jockey}
+                  <strong className="font-medium text-[var(--ink-muted)]">J:</strong> {normalizePersonName(row.jockey)}
                 </span>
               )}
               {row.jockey && row.trainer && ' · '}
               {row.trainer && (
                 <span>
-                  <strong className="font-medium text-[var(--ink-muted)]">T:</strong> {row.trainer}
+                  <strong className="font-medium text-[var(--ink-muted)]">T:</strong> {normalizePersonName(row.trainer)}
                 </span>
               )}
             </div>
@@ -485,7 +486,7 @@ export function DesktopRaceView({
                           </span>
                           <span className="truncate">
                             <strong className="font-semibold text-[var(--ink-muted)]">J:</strong>{' '}
-                            <span className="text-[var(--ink)]/90">{runner.jockey || 'TBC'}</span>
+                            <span className="text-[var(--ink)]/90">{normalizePersonName(runner.jockey) || 'TBC'}</span>
                           </span>
                         </div>
 
@@ -498,7 +499,7 @@ export function DesktopRaceView({
                           {runner.trainer && (
                             <span className="truncate">
                               <strong className="font-semibold text-[var(--ink-muted)]">T:</strong>{' '}
-                              {runner.trainer}
+                              {normalizePersonName(runner.trainer)}
                             </span>
                           )}
                         </div>
@@ -691,8 +692,8 @@ export function DesktopRaceView({
                 <div className="divide-y divide-[var(--hairline)]/60">
                   {scratchedRunners.map((runner) => {
                     const jtLine = [
-                      runner.jockey ? `J: ${runner.jockey}` : '',
-                      runner.trainer ? `T: ${runner.trainer}` : '',
+                      runner.jockey ? `J: ${normalizePersonName(runner.jockey)}` : '',
+                      runner.trainer ? `T: ${normalizePersonName(runner.trainer)}` : '',
                     ]
                       .filter(Boolean)
                       .join(' · ');

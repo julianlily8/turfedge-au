@@ -318,7 +318,7 @@ export const AU_TRACK_CODE_NAMES: Record<string, string> = {
   // NSW / ACT
   RHIL: 'Rosehill', RAND: 'Randwick', KENS: 'Kensington', CANT: 'Canterbury',
   'W FM': 'Warwick Farm', WFM: 'Warwick Farm', HAWK: 'Hawkesbury', GOSF: 'Gosford',
-  WYNG: 'Wyong', 'K GR': 'Kembla Grange', KGR: 'Kembla Grange', NCLE: 'Newcastle',
+  WYNG: 'Wyong', WYONG: 'Wyong', 'K GR': 'Kembla Grange', KGR: 'Kembla Grange', ILGR: 'Kembla Grange', NCLE: 'Newcastle',
   BEAU: 'Beaumont Newcastle', CANB: 'Canberra', QBYN: 'Queanbeyan', GOUL: 'Goulburn',
   WAGG: 'Wagga', WAGR: 'Wagga Riverside', ALB: 'Albury', BATH: 'Bathurst', ORAN: 'Orange',
   DUBB: 'Dubbo', TAMW: 'Tamworth', SCNE: 'Scone', MWBK: 'Muswellbrook', COFF: 'Coffs Harbour',
@@ -327,9 +327,10 @@ export const AU_TRACK_CODE_NAMES: Record<string, string> = {
   MWBH: 'Murwillumbah', ARMD: 'Armidale', INVL: 'Inverell', MREE: 'Moree', GUNN: 'Gunnedah',
   GUND: 'Gundagai', COR: 'Corowa', DEN: 'Deniliquin', LEET: 'Leeton', MDGE: 'Mudgee',
   NMNE: 'Narromine', CBLE: 'Coonamble', CBBN: 'Coonabarabran', BGRA: 'Bingara', TUNC: 'Tuncurry',
+  KEMP: 'Kempsey', BERR: 'Berrigan', NARR: 'Narrandera', QUIR: 'Quirindi', TOC: 'Tocumwal', WCPE: 'Wauchope',
   // VIC
   FLEM: 'Flemington', CAUL: 'Caulfield', CAUH: 'Caulfield Heath', SANH: 'Sandown',
-  SANL: 'Sandown', MORN: 'Mornington', PAKM: 'Pakenham', PAKS: 'Pakenham Synthetic',
+  SANL: 'Sandown', 'M V': 'Moonee Valley', MORN: 'Mornington', PAKM: 'Pakenham', PAKS: 'Pakenham Synthetic',
   CRAN: 'Cranbourne', CTRN: 'Cranbourne', BRAT: 'Ballarat', BRTS: 'Ballarat Synthetic',
   MOE: 'Moe', WNBL: 'Warrnambool', BDGO: 'Bendigo', GEEL: 'Geelong', SALE: 'Sale',
   SEYM: 'Seymour', KILM: 'Kilmore', WANG: 'Wangaratta', WOD: 'Wodonga', KYNE: 'Kyneton',
@@ -340,6 +341,7 @@ export const AU_TRACK_CODE_NAMES: Record<string, string> = {
   AVOC: 'Avoca', CAMP: 'Camperdown', CAST: 'Casterton', CLAC: 'Colac', DON: 'Donald',
   DUNK: 'Dunkeld', EHPE: 'Edenhope', TAT: 'Tatura', TER: 'Terang', WKBL: 'Warracknabeal',
   WYCH: 'Wycheproof', MTNG: 'Manangatang', BBT: 'Burrumbeet', RIPN: 'Ripon',
+  BLLA: 'Benalla', KRNG: 'Kerang',
   // SA
   MORP: 'Morphettville', MRPK: 'Morphettville', GAWL: 'Gawler', MUBR: 'Murray Bridge',
   BKVA: 'Balaklava', OAKB: 'Oakbank', SBYN: 'Strathalbyn', 'PT L': 'Port Lincoln',
@@ -350,11 +352,13 @@ export const AU_TRACK_CODE_NAMES: Record<string, string> = {
   NTHM: 'Northam', ABNY: 'Albany', GTON: 'Geraldton', KALG: 'Kalgoorlie', LARK: 'Lark Hill',
   CARN: 'Carnarvon', COLI: 'Collie', JUNC: 'Junction', LEIN: 'Leinster', LEON: 'Leonora',
   'MT B': 'Mount Barker', NGIN: 'Narrogin', RBRN: 'Roebourne', YORK: 'York', MOOR: 'Moora',
+  BRME: 'Broome', MNEW: 'Mingenew', NMAN: 'Newman', DONG: 'Dongara', DRBY: 'Derby',
   // TAS & NT
   HOB: 'Hobart', HOBT: 'Hobart', LAUN: 'Launceston', DEVS: 'Devonport', LFRD: 'Longford',
   DRWN: 'Darwin', ALSP: 'Alice Springs',
-  // NZ
+  // NZ & INTL
   ELLS: 'Ellerslie', MATA: 'Matamata', TAUR: 'Tauranga', RHAM: 'Riccarton',
+  'TE R': 'Te Rapa', WDVL: 'Woodville', GDWD: 'Goodwood',
 };
 
 export function expandTrackCode(code?: string | null): string {
@@ -373,13 +377,39 @@ const TRACK_CODE_IN_PROSE_RE = new RegExp(
   'g'
 );
 
+const TRACK_CODE_AFTER_AT_RE = new RegExp(
+  `\\b(at|in|from)\\s+(${TRACK_CODE_PROSE_KEYS.join('|')})(?=$|[\\s.,;:!?)\\d])`,
+  'g'
+);
+
 /**
  * Replaces raw uppercase RA track codes leaking inside prose sentences (e.g. "DEAG trial" -> "Deagon trial",
- * "MORN jumpout" -> "Mornington jumpout") while leaving dense RecentStartsList badges untouched.
+ * "at GTON 13/12/2026" -> "at Geraldton 13/12/2026", "at LFRD." -> "at Longford.") while leaving dense
+ * RecentStartsList badges untouched.
  */
 export function expandTrackCodesInProse(text?: string | null): string {
   if (!text) return '';
-  return text.replace(TRACK_CODE_IN_PROSE_RE, (match) => AU_TRACK_CODE_NAMES[match] || match);
+  return text
+    .replace(TRACK_CODE_IN_PROSE_RE, (match) => AU_TRACK_CODE_NAMES[match] || match)
+    .replace(
+      TRACK_CODE_AFTER_AT_RE,
+      (_, prep: string, code: string) => `${prep} ${AU_TRACK_CODE_NAMES[code] || code}`
+    );
+}
+
+/**
+ * Normalizes Australian jockey/trainer person names that arrive with broken `.title()` casing
+ * from Ladbrokes (e.g. "Shaun O'donnell" -> "Shaun O'Donnell", "Jye Mcneil" -> "Jye McNeil",
+ * "Kerrin Mcevoy" -> "Kerrin McEvoy", "Cian Macredmond" -> "Cian MacRedmond") while preserving
+ * already-correct names like "MacArthur" or non-person strings.
+ */
+export function normalizePersonName(raw?: string | null): string {
+  const s = (raw || '').trim();
+  if (!s) return '';
+  return s
+    .replace(/\b(O['’])([a-z])/g, (_, prefix: string, ch: string) => `${prefix}${ch.toUpperCase()}`)
+    .replace(/\b(Mc)([a-z])([a-z]{2,})/g, (_, prefix: string, ch: string, rest: string) => `${prefix}${ch.toUpperCase()}${rest}`)
+    .replace(/\bMacredmond\b/g, 'MacRedmond');
 }
 
 export function cleanFactorReason(
@@ -395,9 +425,12 @@ export function cleanFactorReason(
 
   let s = raw;
 
-  // 0. Unmentioned preview / RSS boilerplate
+  // 0. Unmentioned preview / RSS boilerplate & unknown jockey fallback
   if (/checked for meeting;\s*runner not singled out/i.test(s)) {
     return 'No specific preview mention for this runner.';
+  }
+  if (/^Jockey:\s*(?:Unknown|TBA|Not Notified)\b/i.test(s)) {
+    return 'Rider not yet declared.';
   }
 
   // 1. Current meeting bias: translate key=value jargon into plain English
@@ -580,10 +613,12 @@ export function cleanFactorReason(
       .replace(/\(\s*\)/g, '');
   }
 
-  // 10. Strip "(neutral 5.0)" / "(neutral)" boilerplate, expand RA track codes in prose, and Title-Case ALL-CAPS sire names
+  // 10. Strip "(neutral 5.0)" / "(neutral)" boilerplate, expand RA track codes in prose, fix articles/casing
   s = s.replace(/\s*\(\s*neutral(?:\s+5(?:\.0)?)?\s*\)/gi, '');
   s = expandTrackCodesInProse(s);
   s = normalizeAllCapsSireNames(s);
+  s = normalizePersonName(s);
+  s = s.replace(/\ba\s+(8\d{2,3}m)\b/gi, 'an $1');
 
   s = fixSingularPlural(s);
   return s
@@ -641,7 +676,8 @@ export function formatFlucStepTooltip(step: FlucStep): string {
   return `Opening price $${step.price.toFixed(2)}`;
 }
 
-export const MARKET_MOVE_THRESHOLD_PCT = 10;
+export const MARKET_MOVE_THRESHOLD_PCT = 6.0;
+export const MARKET_MOVE_THRESHOLD_PP = 1.8;
 
 export interface RunnerMarketMove {
   direction: 'firming' | 'drifting' | 'steady';
@@ -695,8 +731,10 @@ export function computeFieldDeductionRatio(
 /**
  * Single source of truth for OPEN -> MARKET movement used by Racecard row pills
  * (Desktop, Tablet & Mobile) AND RunnerAuditDrawer `Market move:` readouts.
- * Uses consistent >= +10% (Firming) / <= -10% (Drifting) implied-probability shift,
- * normalized against active-field scratching deductions when `raceRunners` is supplied.
+ * Aligned strictly with Python `scorer_23pt.py:compute_market_fluc`:
+ * >= +6.0% relative implied-probability shift OR >= +1.8pp implied delta (Firming),
+ * <= -6.0% relative OR <= -1.8pp implied delta (Drifting), normalized against
+ * active-field scratching deductions when `raceRunners` is supplied.
  */
 export function classifyRunnerMarketMove(
   runner: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'market_fluc'>,
@@ -717,17 +755,28 @@ export function classifyRunnerMarketMove(
 
   const dedRatio = computeFieldDeductionRatio(raceRunners);
   let movePct = 0;
+  let deltaPp = 0;
   if (openVal !== null && liveVal !== null) {
-    movePct = Math.round(((openVal / liveVal) / dedRatio - 1) * 1000) / 10;
+    const pOpen = 1 / openVal;
+    const pLive = 1 / liveVal;
+    const adjPOpen = pOpen * dedRatio;
+    deltaPp = Math.round((pLive - adjPOpen) * 10000) / 100;
+    movePct = Math.round(((pLive - adjPOpen) / adjPOpen) * 1000) / 10;
   } else if (typeof runner.market_fluc?.fluc_pct === 'number' && Number.isFinite(runner.market_fluc.fluc_pct)) {
     movePct = Math.round(runner.market_fluc.fluc_pct * 10) / 10;
+    if (
+      typeof runner.market_fluc?.implied_prob_delta_pct === 'number' &&
+      Number.isFinite(runner.market_fluc.implied_prob_delta_pct)
+    ) {
+      deltaPp = runner.market_fluc.implied_prob_delta_pct;
+    }
   }
 
   const pricePair =
     openVal !== null && liveVal !== null ? `$${openVal.toFixed(2)} to $${liveVal.toFixed(2)}` : '';
   const dedNote = dedRatio !== 1.0 ? ' (adjusted for scratchings)' : '';
 
-  if (movePct >= MARKET_MOVE_THRESHOLD_PCT) {
+  if (movePct >= MARKET_MOVE_THRESHOLD_PCT || deltaPp >= MARKET_MOVE_THRESHOLD_PP) {
     return {
       direction: 'firming',
       pillLabel: 'Firming',
@@ -738,7 +787,7 @@ export function classifyRunnerMarketMove(
         : `Firming (+${Math.round(movePct)}%)${dedNote}`,
     };
   }
-  if (movePct <= -MARKET_MOVE_THRESHOLD_PCT) {
+  if (movePct <= -MARKET_MOVE_THRESHOLD_PCT || deltaPp <= -MARKET_MOVE_THRESHOLD_PP) {
     return {
       direction: 'drifting',
       pillLabel: 'Drifting',

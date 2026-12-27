@@ -12,6 +12,7 @@ import {
   getFormGroupForFactor,
   getPlainFactorLabel,
   getRunnerFlucSteps,
+  normalizePersonName,
   type FormGroupName,
 } from '../lib/plainLabels';
 import { computeRaceNoVigEdges } from '../lib/modelMetrics';
@@ -132,7 +133,7 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
                 <span className="font-sans text-xs font-normal text-white/75">({runner.barrier})</span>
               </h3>
               <p className="truncate text-xs text-white/80">
-                {runner.jockey || 'TBC'} · {runner.trainer || 'TBC'} ·{' '}
+                {normalizePersonName(runner.jockey) || 'TBC'} · {normalizePersonName(runner.trainer) || 'TBC'} ·{' '}
                 <span className="tabular-nums">
                   {runner.weight_carried.toFixed(1)}kg
                   {runner.apprentice_claim_kg > 0 ? ` (-${runner.apprentice_claim_kg}kg)` : ''}

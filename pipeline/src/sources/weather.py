@@ -231,42 +231,11 @@ class WeatherSource:
         if eff_date and eff_date < today_syd:
             return self.fetch_historical_track_weather(track_meta, eff_date)
 
-        geohash = track_meta.get("bom_geohash")
         lat = float(track_meta.get("lat", -33.8688))
         lon = float(track_meta.get("lon", 151.2093))
         bearing = float(track_meta.get("home_straight_bearing", 0))
 
-        # 1) Try native BOM hourly JSON endpoint
-        if geohash:
-            try:
-                bom_url = f"https://api.weather.bom.gov.au/v1/locations/{geohash}/forecasts/hourly"
-                data = self.http.get_json(bom_url)
-                entries = (data or {}).get("data") or []
-                if entries:
-                    slot = entries[min(3, len(entries) - 1)]
-                    wind = slot.get("wind") or {}
-                    speed = _safe_float_or_none(wind.get("speed_kilometre"))
-                    if speed is not None:
-                        compass = (wind.get("direction") or "N").upper()
-                        wind_deg = float(COMPASS_TO_DEG.get(compass, 0.0))
-                        rain = slot.get("rain") or {}
-                        rain_chance = int(rain.get("chance") or 0)
-                        rain_mm = float((rain.get("amount") or {}).get("max") or 0.0)
-                        temp = _safe_float_or_none(slot.get("temp"))
-                        temp_round = round(temp, 1) if temp is not None else 20.0
-                        wind_impact = compute_wind_straight_impact(wind_deg, speed, bearing)
-                        return {
-                            "source": "BOM Hourly API",
-                            "temperature_c": temp_round,
-                            "rain_chance_pct": rain_chance,
-                            "rain_expected_mm": round(rain_mm, 1),
-                            "summary": f"{temp_round:.0f}°C, {rain_chance}% rain ({rain_mm:.1f}mm), {speed:.0f} km/h {compass}",
-                            **wind_impact,
-                        }
-            except Exception as exc:
-                logger.warning("BOM native API unavailable for %s (%s); falling back to Open-Meteo", geohash, exc)
-
-        # 2) Fallback: Open-Meteo Best-Match directly (Open-Meteo discontinued bom_access_global)
+        # Primary: Open-Meteo Best-Match directly (BOM native hourly endpoint consistently returns HTTP 403 on cloud runners)
         om_url = "https://api.open-meteo.com/v1/forecast"
         attempts = [
             (

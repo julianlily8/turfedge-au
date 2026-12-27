@@ -74,7 +74,7 @@ export async function fetchRacesByDate(dateStr: string): Promise<RaceDoc[]> {
 export async function fetchAvailableDates(): Promise<string[]> {
   const db = getDb();
   if (!db) return [];
-  const q = query(collection(db, 'meetings'), orderBy('date', 'desc'), limit(200));
+  const q = query(collection(db, 'meetings'), orderBy('date', 'desc'), limit(600));
   const snap = await getDocs(q);
   const dates = new Set<string>();
   snap.docs.forEach((d) => {
@@ -84,28 +84,52 @@ export async function fetchAvailableDates(): Promise<string[]> {
   return Array.from(dates).sort((a, b) => b.localeCompare(a));
 }
 
-export async function fetchSettlements(): Promise<SettlementDoc[]> {
+export async function fetchSettlements(options?: { minDate?: string }): Promise<SettlementDoc[]> {
   const db = getDb();
   if (!db) return [];
-  const q = query(collection(db, 'settlements'), limit(1500));
+  const minDate = options?.minDate?.trim();
+  const q = minDate
+    ? query(
+        collection(db, 'settlements'),
+        where('date', '>=', minDate),
+        orderBy('date', 'desc'),
+        limit(3000)
+      )
+    : query(collection(db, 'settlements'), orderBy('date', 'desc'), limit(5000));
   const snap = await getDocs(q);
   return snap.docs
     .map((d) => d.data() as SettlementDoc)
     .sort((a, b) => (b.date || '').localeCompare(a.date || '') || (a.race_number || 0) - (b.race_number || 0));
 }
 
-export async function fetchAllMeetingsForAudit(): Promise<MeetingDoc[]> {
+export async function fetchAllMeetingsForAudit(options?: { minDate?: string }): Promise<MeetingDoc[]> {
   const db = getDb();
   if (!db) return [];
-  const q = query(collection(db, 'meetings'), limit(500));
+  const minDate = options?.minDate?.trim();
+  const q = minDate
+    ? query(
+        collection(db, 'meetings'),
+        where('date', '>=', minDate),
+        orderBy('date', 'desc'),
+        limit(1000)
+      )
+    : query(collection(db, 'meetings'), orderBy('date', 'desc'), limit(1500));
   const snap = await getDocs(q);
   return snap.docs.map((d) => d.data() as MeetingDoc);
 }
 
-export async function fetchAllRacesForAudit(): Promise<RaceDoc[]> {
+export async function fetchAllRacesForAudit(options?: { minDate?: string }): Promise<RaceDoc[]> {
   const db = getDb();
   if (!db) return [];
-  const q = query(collection(db, 'races'), limit(2000));
+  const minDate = options?.minDate?.trim();
+  const q = minDate
+    ? query(
+        collection(db, 'races'),
+        where('date', '>=', minDate),
+        orderBy('date', 'desc'),
+        limit(2500)
+      )
+    : query(collection(db, 'races'), orderBy('date', 'desc'), limit(4000));
   const snap = await getDocs(q);
   return snap.docs.map((d) => d.data() as RaceDoc);
 }

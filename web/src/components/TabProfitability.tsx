@@ -107,7 +107,7 @@ export function TabProfitability({
 
   const [internalHistoryScope, setInternalHistoryScope] = useState<HistoryScope>('v1.2_live');
   const historyScope = controlledHistoryScope ?? internalHistoryScope;
-  const [coreOnly, setCoreOnly] = useState<boolean>(historyScope !== 'v1.0_legacy');
+  const [coreOnly, setCoreOnly] = useState<boolean>(true);
   const [timeframe, setTimeframe] = useState<ResultsTimeframe>('all');
   const [showLegacyOverlay, setShowLegacyOverlay] = useState<boolean>(false);
   const [showTrackedExotics, setShowTrackedExotics] = useState<boolean>(false);
@@ -125,7 +125,6 @@ export function TabProfitability({
     setSliceFilter(EMPTY_SLICE);
     setOutcomeFilter('all');
     setSearchQuery('');
-    setCoreOnly(historyScope !== 'v1.0_legacy');
   }, [historyScope]);
 
   const handleSelectHistoryScope = (nextScope: HistoryScope) => {

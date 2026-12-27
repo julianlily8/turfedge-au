@@ -236,6 +236,8 @@ export interface ShadowHeadToHeadReport {
     sampleCount: number;
     netProfit: number | null;
     potPct: number | null;
+    estNetProfit: number | null;
+    estNetPotPct: number | null;
   };
 }
 
@@ -288,7 +290,7 @@ export function computeShadowHeadToHead(settlements: SettlementDoc[]): ShadowHea
   let flV12Bets = 0, flV12Wins = 0, flV12Staked = 0, flV12Ret = 0, flV12OddsSum = 0, flV12OddsN = 0;
   let flLegBets = 0, flLegWins = 0, flLegStaked = 0, flLegRet = 0, flLegOddsSum = 0, flLegOddsN = 0;
 
-  let bspN = 0, bspStaked = 0, bspRet = 0;
+  let bspN = 0, bspStaked = 0, bspRet = 0, bspEstNetProfitSum = 0;
 
   const flippedRaces: FlippedRaceRow[] = [];
   const dualCurve: EquityPoint[] = [];
@@ -307,6 +309,13 @@ export function computeShadowHeadToHead(settlements: SettlementDoc[]): ShadowHea
       bspN += 1;
       bspStaked += w.stake;
       bspRet += w.won ? round2(w.stake * w.betfair_bsp) : 0;
+      const netProfitRow =
+        typeof w.bsp_profit_net === 'number' && Number.isFinite(w.bsp_profit_net)
+          ? w.bsp_profit_net
+          : w.won
+          ? round2((w.betfair_bsp - 1) * w.stake * 0.95)
+          : round2(-w.stake);
+      bspEstNetProfitSum = round2(bspEstNetProfitSum + netProfitRow);
     }
 
     if (!sh || sh.void || sh.scratched || sh.skipped || sh.stake <= 0) continue;
@@ -402,6 +411,9 @@ export function computeShadowHeadToHead(settlements: SettlementDoc[]): ShadowHea
 
   const bspNet = bspN > 0 ? round2(bspRet - bspStaked) : null;
   const bspPot = bspN > 0 && bspStaked > 0 && bspNet !== null ? round1((bspNet / bspStaked) * 100) : null;
+  const bspEstNet = bspN > 0 ? round2(bspEstNetProfitSum) : null;
+  const bspEstNetPot =
+    bspN > 0 && bspStaked > 0 && bspEstNet !== null ? round1((bspEstNet / bspStaked) * 100) : null;
 
   return {
     pairedCount: allV12Bets,
@@ -429,6 +441,8 @@ export function computeShadowHeadToHead(settlements: SettlementDoc[]): ShadowHea
       sampleCount: bspN,
       netProfit: bspNet,
       potPct: bspPot,
+      estNetProfit: bspEstNet,
+      estNetPotPct: bspEstNetPot,
     },
   };
 }

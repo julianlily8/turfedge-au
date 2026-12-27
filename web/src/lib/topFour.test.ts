@@ -176,7 +176,7 @@ describe('cleanEditorialBlurb & Sportsbet-style buildRunnerSelectionBlurb', () =
     const blurb = buildRunnerSelectionBlurb(vega, { trackCondition: 'Good4' });
     expect(blurb).not.toContain('VEGA VIXEN');
     expect(blurb).not.toContain('Something for the Multiples');
-    expect(blurb).toContain('Resumes off a couple of Flemington trials.');
+    expect(blurb).toContain('Vega Vixen resumes off a couple of Flemington trials.');
     expect(blurb).toContain('Maps to lead and control the tempo from barrier 5 on a Good 4 track.');
   });
 
@@ -769,5 +769,34 @@ describe('buildRaceContextNote', () => {
     const p2 = buildUnifiedRacePreview(raceR3, meeting, r3Runners);
     const firstSentence = (s: string) => s.split(/(?<=[.!?])\s+/)[0];
     expect(firstSentence(p1)).not.toBe(firstSentence(p2));
+  });
+
+  it('restores missing opening subjects on bare-verb Expand Form blurbs (Has/Comes/Brings/Will/Drops) and strips chopped trailing tails', () => {
+    const soundByte = makeRunner({
+      runner_number: 4,
+      name: 'Sound Byte',
+      form_comment: 'SOUND BYTE (4) comes through the Listed Twilight Glow Stakes and brings strong local form.',
+    });
+    const handee = makeRunner({
+      runner_number: 1,
+      name: 'Handee',
+      form_comment: 'HANDEE (1) brings the strongest form after tackling the Group 3 Red Roses Stakes.',
+    });
+    const rhuvaal = makeRunner({
+      runner_number: 5,
+      name: 'Rhuvaal',
+      form_comment: 'RHUVAAL (5) will be hoping they roll around at a genuine tempo so he can warm up late.',
+    });
+    const starverna = makeRunner({
+      runner_number: 17,
+      name: 'Starverna',
+      form_comment: 'STARVERNA (17) eye catching return from the outside barrier when she surged late from near last on the turn to finish fourth to',
+    });
+
+    expect(buildRunnerSelectionBlurb(soundByte)).toMatch(/^Sound Byte comes through/i);
+    expect(buildRunnerSelectionBlurb(handee)).toMatch(/^Handee brings the strongest/i);
+    expect(buildRunnerSelectionBlurb(rhuvaal)).toMatch(/^Rhuvaal will be hoping/i);
+    const starvernaBlurb = buildRunnerSelectionBlurb(starverna);
+    expect(starvernaBlurb).not.toMatch(/finish fourth to\.?$/i);
   });
 });

@@ -4934,6 +4934,146 @@ def test_gemini_meeting_prompt_includes_honest_form_consistency_rule():
     )
     assert "HONEST FORM CONSISTENCY RULE" in prompt
     assert "consistent" in prompt.lower()
+    assert "STRICT RSS TRIAL FRESHNESS GUARD" in prompt
+
+
+def test_batch_b_pipeline_upgrades_person_names_snippet_trim_rss_trial_guard_settlement_and_renorm():
+    from pipeline.src.sources.ladbrokes import extract_runner_preview_comments, normalize_person_name
+    from pipeline.src.engine.scorer_23pt import AU_TRACK_CODE_NAMES, rescore_runners_with_weights, load_factor_weights_v1
+    from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
+    from pipeline.src.engine.settlement import settle_race
+    from pipeline.src.jobs.post_race_settle import renormalize_late_scratched_probabilities
+
+    # 1. Person-name casing normalization
+    assert normalize_person_name("Shaun O'donnell") == "Shaun O'Donnell"
+    assert normalize_person_name("Jye Mcneil") == "Jye McNeil"
+    assert normalize_person_name("Kerrin Mcevoy") == "Kerrin McEvoy"
+    assert normalize_person_name("Cian Macredmond") == "Cian MacRedmond"
+    assert normalize_person_name("MacArthur") == "MacArthur"
+
+    # 2. Verified track codes present; ambiguous codes omitted
+    assert AU_TRACK_CODE_NAMES["ILGR"] == "Kembla Grange"
+    assert AU_TRACK_CODE_NAMES["BLLA"] == "Benalla"
+    assert AU_TRACK_CODE_NAMES["M V"] == "Moonee Valley"
+    assert AU_TRACK_CODE_NAMES["MNEW"] == "Mingenew"
+    for omitted in ("BALL", "FAIR", "LDOR", "LTDB"):
+        assert omitted not in AU_TRACK_CODE_NAMES
+
+    # 3. ladbrokes.py clean sentence-boundary trim (no mid-word cut or dangling "as has" / "finish fourth to")
+    long_comment = (
+        "DEMONIC (2) showed sharp early speed in his first jumpout and ran on strongly over 800m. "
+        "He followed up with another encouraging second at Pakenham after sitting wide without cover throughout. "
+        "His stable has been striking well with two-year-olds all spring and the inside draw suits him neatly. "
+        "He's had three trials in total, as has"
+    )
+    extracted = extract_runner_preview_comments(long_comment, [{"runner_number": 2, "name": "Demonic"}])
+    assert not extracted[2].endswith("as has")
+    assert extracted[2].endswith(".")
+
+    # 4. Gemini RSS trial freshness guard rejects stale >60d October trial & pre-last-run trial
+    assert GeminiBatchAnalyzer._is_rss_trial_fresh_and_post_run(
+        "Won a 800m trial at LFRD in October.", "2026-12-27", None
+    ) is False
+    assert GeminiBatchAnalyzer._is_rss_trial_fresh_and_post_run(
+        "2nd in trial on 2026-12-01", "2026-12-27", "2026-12-10"
+    ) is False
+    assert GeminiBatchAnalyzer._is_rss_trial_fresh_and_post_run(
+        "Won a 950m trial at Lark Hill on 2026-12-15", "2026-12-27", "2026-11-20"
+    ) is True
+
+    # 5. rescore_runners_with_weights works with locked_audit_23pt-only runners (no duplicate audit_23pt)
+    v1_w = load_factor_weights_v1()
+    locked_only_runners = [
+        {
+            "runner_number": 1,
+            "name": "Locked Runner",
+            "composite_score": 60.0,
+            "locked_audit_23pt": [
+                {"key": "market_fluc", "score": 8.0, "weight": 9.17, "weighted_points": 7.336, "has_data": True}
+            ],
+        }
+    ]
+    rescored = rescore_runners_with_weights(locked_only_runners, v1_w)
+    assert rescored[0]["composite_score"] > 0
+
+    # 6. Settlement persists state, final_track_condition, and bsp_profit_net (5% AU comm) alongside gross bsp_profit
+    race_doc = {
+        "race_id": "test-b-r1",
+        "date": "2026-12-27",
+        "meeting_slug": "geraldton",
+        "meeting_name": "Geraldton",
+        "state": "WA",
+        "tier": "Country Feature",
+        "race_number": 1,
+        "name": "Maiden",
+        "model_version": "v1.2",
+        "track_condition": "Heavy8",
+        "final_track_condition": "Soft7",
+        "track_condition_band": "Heavy",
+        "distance": 1200,
+        "distance_band": "Sprint",
+        "scored_runners": [
+            {
+                "runner_number": 1,
+                "name": "Alpha",
+                "live_win": 3.0,
+                "opening_win": 3.2,
+                "rated_price": 2.8,
+                "composite_score": 62.0,
+                "probabilities": {"win": 0.35},
+                "locked_audit_23pt": [{"key": "market_fluc", "score": 6.5, "has_data": True, "populated": True}],
+            },
+            {
+                "runner_number": 2,
+                "name": "Beta",
+                "live_win": 4.0,
+                "opening_win": 4.0,
+                "rated_price": 4.2,
+                "composite_score": 54.0,
+                "probabilities": {"win": 0.25},
+                "locked_audit_23pt": [{"key": "market_fluc", "score": 5.0, "has_data": True, "populated": True}],
+            },
+        ],
+        "win_selection": {
+            "runner_number": 1,
+            "name": "Alpha",
+            "live_price": 3.0,
+            "rated_price": 2.8,
+            "unit_stake": 10.0,
+            "is_value_overlay": False,
+            "skipped": False,
+            "market_fluc": {"direction": "Steady", "fluc_pct": 2.0},
+        },
+        "exotics": {},
+        "srm_combos": [],
+    }
+    settled = settle_race(
+        race_doc,
+        results=[{"runner_number": 1, "position": 1}, {"runner_number": 2, "position": 2}],
+        dividends={"win": 3.0},
+        bsp_lookup={"alpha": {"win_bsp": 3.25}},
+        scratched_numbers=set(),
+        compute_shadow_v1=False,
+    )
+    assert settled["state"] == "WA"
+    assert settled["track_condition"] == "Heavy8"
+    assert settled["final_track_condition"] == "Soft7"
+    assert settled["win_all"]["bsp_profit"] == 22.5
+    assert settled["win_all"]["bsp_profit_net"] == 21.38  # (3.25 - 1) * 10 * 0.95
+    assert settled["top_runner_factor_populated"]["market_fluc"] is True
+
+    # 7. Late scratching probability renormalization zeros scratched mass and sums active runners to 1.0
+    sr_late = [
+        {"runner_number": 1, "name": "A", "is_scratched": False, "probabilities": {"win": 0.50}},
+        {"runner_number": 2, "name": "B", "is_scratched": False, "probabilities": {"win": 0.30}},
+        {"runner_number": 3, "name": "LateScr", "is_scratched": False, "probabilities": {"win": 0.20}},
+    ]
+    renorm, changed = renormalize_late_scratched_probabilities(sr_late, {3})
+    assert changed is True
+    assert renorm[2]["is_scratched"] is True
+    assert renorm[2]["probabilities"]["win"] == 0.0
+    assert abs(renorm[0]["probabilities"]["win"] + renorm[1]["probabilities"]["win"] - 1.0) < 0.001
+
 
 
 

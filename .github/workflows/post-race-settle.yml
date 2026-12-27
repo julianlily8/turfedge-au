@@ -20,7 +20,7 @@ on:
         default: 'false'
 
 concurrency:
-  group: turfedge-firestore-writer
+  group: turfedge-settlement
   cancel-in-progress: false
 
 jobs:

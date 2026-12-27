@@ -45,7 +45,10 @@ export interface ModelViewProps {
 type FactorSortKey = 'coverage' | 'mean' | 'delta' | 'constant';
 
 function fmtSigned(val: number): string {
-  const abs = Math.abs(val).toFixed(2);
+  const abs = Math.abs(val).toLocaleString('en-AU', {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  });
   if (val > 0) return `+$${abs}`;
   if (val < 0) return `-$${abs}`;
   return '$0.00';
@@ -471,15 +474,38 @@ export function DesktopModelView({
             {shadow.bspComparison.sampleCount > 0 &&
             shadow.bspComparison.netProfit !== null &&
             shadow.bspComparison.potPct !== null ? (
-              <span className="tabular-nums text-[var(--ink-muted)]">
-                Real Betfair BSP ({shadow.bspComparison.sampleCount}):{' '}
-                <strong
-                  className={
-                    shadow.bspComparison.potPct >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
-                  }
-                >
-                  {fmtSigned(shadow.bspComparison.netProfit)} ({fmtSignedPot(shadow.bspComparison.potPct)})
-                </strong>
+              <span
+                data-testid="bsp-benchmark-summary"
+                className="inline-flex flex-wrap items-center gap-1.5 tabular-nums text-[var(--ink-muted)]"
+              >
+                <span>Betfair BSP ({shadow.bspComparison.sampleCount}):</span>
+                <span>
+                  Gross (pre-comm){' '}
+                  <strong
+                    className={
+                      shadow.bspComparison.potPct >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                    }
+                  >
+                    {fmtSigned(shadow.bspComparison.netProfit)} ({fmtSignedPot(shadow.bspComparison.potPct)})
+                  </strong>
+                </span>
+                {shadow.bspComparison.estNetProfit !== null && shadow.bspComparison.estNetPotPct !== null && (
+                  <span>
+                    · Est. Net (-5%){' '}
+                    <strong
+                      className={
+                        shadow.bspComparison.estNetPotPct >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                      }
+                    >
+                      {fmtSigned(shadow.bspComparison.estNetProfit)} ({fmtSignedPot(shadow.bspComparison.estNetPotPct)})
+                    </strong>
+                  </span>
+                )}
+                <InfoPopover
+                  label="How Betfair BSP Gross vs Net is calculated"
+                  iconClassName="h-3.5 w-3.5"
+                  content="Gross (pre-comm) settles winning bets at full official Betfair Starting Price before exchange commission. Est. Net (-5%) deducts a 5% illustrative commission on winning net profit; actual Betfair Australia market base rates vary by state, market, and account tier."
+                />
               </span>
             ) : (
               <span className="text-[11px] text-[var(--ink-muted)]">

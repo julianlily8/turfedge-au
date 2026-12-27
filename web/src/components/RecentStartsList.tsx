@@ -5,7 +5,7 @@ import {
   groupStartsByPrep,
   mapLegacyTrialsToRecentStarts,
 } from '../lib/recentStarts';
-import { formatFormString } from '../lib/plainLabels';
+import { formatFormString, normalizePersonName } from '../lib/plainLabels';
 
 interface RecentStartsListProps {
   runner: ScoredRunner;
@@ -119,7 +119,7 @@ export function RecentStartsList({
                       const extraBits: string[] = [];
                       if (st.barrier !== undefined) extraBits.push(`Br ${st.barrier}`);
                       if (st.weight_kg !== undefined) extraBits.push(`${st.weight_kg.toFixed(1)}kg`);
-                      if (st.jockey) extraBits.push(st.jockey);
+                      if (st.jockey) extraBits.push(normalizePersonName(st.jockey));
                       if (st.starting_price !== undefined && st.starting_price > 1) {
                         extraBits.push(`SP $${st.starting_price.toFixed(2)}`);
                       }

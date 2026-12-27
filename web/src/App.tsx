@@ -128,6 +128,7 @@ export default function App() {
   const demoErrorSimulatedRef = useRef<boolean>(false);
   const settlementsRequestedRef = useRef<boolean>(false);
   const auditRacesRequestedRef = useRef<boolean>(false);
+  const auditRacesFullLoadedRef = useRef<boolean>(false);
 
   // Sync html.dark class + listen to system preference when no explicit override is saved
   useEffect(() => {
@@ -163,17 +164,25 @@ export default function App() {
     });
   };
 
-  const loadAuditRaces = async () => {
+  const loadAuditRaces = async (scopeOverride?: HistoryScope) => {
+    const effScope = scopeOverride ?? historyScope;
+    const isLiveOnly = effScope === 'v1.2_live';
     setLoadingAuditRaces(true);
     if (!isFirebaseConfigured) {
       const demo = buildDemoPreviewData();
       setAuditRaces(demo.auditRaces);
+      auditRacesFullLoadedRef.current = true;
       setLoadingAuditRaces(false);
       return;
     }
     try {
-      const allR = await fetchAllRacesForAudit();
+      const allR = await fetchAllRacesForAudit(
+        isLiveOnly ? { minDate: V1_2_LIVE_START_DATE } : undefined
+      );
       setAuditRaces(allR);
+      if (!isLiveOnly) {
+        auditRacesFullLoadedRef.current = true;
+      }
     } catch (err) {
       console.error('Firestore audit races read error:', err);
     } finally {
@@ -184,9 +193,21 @@ export default function App() {
   const handleRequestAuditRaces = () => {
     if (!auditRacesRequestedRef.current) {
       auditRacesRequestedRef.current = true;
-      void loadAuditRaces();
+      void loadAuditRaces(historyScope);
     }
   };
+
+  // If the user already requested Full-Field Factor Audit under v1.2 Live and later switches
+  // to Reassessed (All) or Legacy (v1.0), seamlessly upgrade from date-scoped to full history.
+  useEffect(() => {
+    if (
+      auditRacesRequestedRef.current &&
+      !auditRacesFullLoadedRef.current &&
+      historyScope !== 'v1.2_live'
+    ) {
+      void loadAuditRaces(historyScope);
+    }
+  }, [historyScope]);
 
   const loadSettlements = async () => {
     setLoadingSettlements(true);

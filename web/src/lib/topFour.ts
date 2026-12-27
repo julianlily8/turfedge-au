@@ -73,7 +73,7 @@ function trimDanglingTrailingPrepositions(text: string): string {
       // Strip chopped trailing participial/transitive clauses left when an upstream rival mention was cut off
       // e.g. "brings the strongest recent local result, having beaten" -> "brings the strongest recent local result"
       .replace(
-        /[,;:\-\s]+\b(?:having\s+(?:beaten|defeated|edged|finished|placed|run|gone)|after\s+(?:beating|defeating|edging)|(?:beating|defeating|edging|behind|to\s+beat))\s*$/i,
+        /[,;:\-\s]+\b(?:having\s+(?:beaten|defeated|edged|finished|placed|run|gone)|after\s+(?:beating|defeating|edging)|(?:beating|defeating|edging|behind|to\s+beat)|as\s+has|to\s+finish\s+(?:first|second|third|fourth|fifth)\s+to|has\s+a\s+use|a\s+use)\s*$/i,
         ''
       )
       .replace(
@@ -538,11 +538,14 @@ export function buildRunnerSelectionBlurb(
   const connectionsSentence = buildConnectionsSentence(runner, audit);
   const marketMediaSentences = buildMarketAndMediaSentences(runner, audit);
 
-  // If we have a clean editorial base: restore runner subject when stripping the header left a bare copula/auxiliary
-  // ("Is the one to beat..." -> "Gold Chantilly is the one to beat..."), and enrich short blurbs (< 180 chars)
+  // If we have a clean editorial base: restore runner subject when stripping the header left a bare predicate/verb
+  // ("Is the one to beat..." -> "Gold Chantilly is the one to beat...", "Comes through..." -> "Sound Byte comes through..."),
+  // and enrich short blurbs (< 180 chars)
   if (baseEditorial) {
+    const BARE_SUBJECT_VERB_RE =
+      /^(?:Is|Was|Are|Were|Has|Have|Had|Will|Would|Can|Could|May|Might|Should|Must|Comes|Come|Came|Brings|Bring|Brought|Looks|Look|Looked|Drops|Drop|Dropped|Rises|Rise|Gets|Get|Got|Makes|Make|Made|Steps|Step|Stepped|Returns|Return|Returned|Resumes|Resume|Resumed|Finds|Find|Meets|Meet|Faces|Face|Goes|Go|Stays|Stay|Races|Race|Chases|Chase|Tackles|Tackle|Profiles|Appears|Continues|Needs|Need|Showed|Shows|Finished|Finishes|Won|Wins|Placed|Places|Ran|Runs|Hit|Hits|Settled|Settles|Trialled|Trials|Backs|Backed|Maps|Looms|Holds|Shaped|Shapes|Improved|Improves|Boasts|Takes|Enjoys|Draws|Sits|Loves|Relishes|Presents|Rates|Shapes)\b/;
     const restoredEditorial =
-      runner.name && /^(?:Is|Was|Are|Were|Has\s+been)\b/.test(baseEditorial)
+      runner.name && BARE_SUBJECT_VERB_RE.test(baseEditorial)
         ? `${runner.name} ${baseEditorial.charAt(0).toLowerCase()}${baseEditorial.slice(1)}`
         : baseEditorial;
 
