@@ -3,17 +3,18 @@ import type { MeetingDoc, RaceDoc, SettlementDoc } from '../lib/types';
 import {
   CORE_PROFITABLE_STATES,
   PASSIVE_SHADOW_CATEGORIES,
-  applyModelVersionView,
   buildStateLookup,
   computeProfitability,
   filterSettlements,
-  getSettlementModelVersion,
   loadOddsOverrides,
   saveOddsOverrides,
-  type ModelVersionView,
   type OddsOverrideMap,
   type ProfitabilityFilters,
 } from '../lib/profitability';
+import {
+  applyHistoryScopeToSettlements,
+  type HistoryScope,
+} from '../lib/historyScope';
 import { PLAIN_CATEGORY_LABELS } from '../lib/plainLabels';
 import {
   buildEquityCurveSeries,
@@ -42,6 +43,8 @@ interface Props {
   auditMeetings?: MeetingDoc[];
   auditRaces?: RaceDoc[];
   selectedDate?: string;
+  historyScope?: HistoryScope;
+  onHistoryScopeChange?: (next: HistoryScope) => void;
   loading?: boolean;
   loadingAuditRaces?: boolean;
   onRequestAuditRaces?: () => void;
@@ -92,6 +95,8 @@ export function TabProfitability({
   settlements,
   auditMeetings = [],
   auditRaces = [],
+  historyScope: controlledHistoryScope,
+  onHistoryScopeChange,
   loading = false,
   isDark = false,
   onOpenRatingsHelp,
@@ -100,8 +105,9 @@ export function TabProfitability({
   const isMdUp = useIsMdUp();
   const todayIso = useMemo(() => getTodaySydneyIso(), []);
 
-  const [modelView, setModelView] = useState<ModelVersionView>('v1.2');
-  const [coreOnly, setCoreOnly] = useState<boolean>(true);
+  const [internalHistoryScope, setInternalHistoryScope] = useState<HistoryScope>('v1.2_live');
+  const historyScope = controlledHistoryScope ?? internalHistoryScope;
+  const [coreOnly, setCoreOnly] = useState<boolean>(historyScope !== 'v1.0_legacy');
   const [timeframe, setTimeframe] = useState<ResultsTimeframe>('all');
   const [showLegacyOverlay, setShowLegacyOverlay] = useState<boolean>(false);
   const [showTrackedExotics, setShowTrackedExotics] = useState<boolean>(false);
@@ -111,29 +117,20 @@ export function TabProfitability({
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [overrides, setOverrides] = useState<OddsOverrideMap>(() => loadOddsOverrides());
 
-  const initializedViewRef = useRef<boolean>(false);
-
+  const prevScopeRef = useRef<HistoryScope>(historyScope);
   useEffect(() => {
-    if (initializedViewRef.current || settlements.length === 0) return;
-    initializedViewRef.current = true;
-    const hasV12 = settlements.some((s) => getSettlementModelVersion(s) === 'v1.2');
-    if (!hasV12) {
-      setModelView('all');
-      setCoreOnly(true);
-    }
-  }, [settlements]);
-
-  const handleSelectModelView = (nextView: ModelVersionView) => {
-    setModelView(nextView);
+    if (prevScopeRef.current === historyScope) return;
+    prevScopeRef.current = historyScope;
     setTimeframe('all');
     setSliceFilter(EMPTY_SLICE);
     setOutcomeFilter('all');
     setSearchQuery('');
-    if (nextView === 'v1.2') {
-      setCoreOnly(true);
-    } else {
-      setCoreOnly(false);
-    }
+    setCoreOnly(historyScope !== 'v1.0_legacy');
+  }, [historyScope]);
+
+  const handleSelectHistoryScope = (nextScope: HistoryScope) => {
+    setInternalHistoryScope(nextScope);
+    onHistoryScopeChange?.(nextScope);
   };
 
   const handleToggleCoreOnly = (enable: boolean) => {
@@ -188,10 +185,10 @@ export function TabProfitability({
     [auditMeetings, auditRaces]
   );
 
-  // 1. Model version scope (v1.2 / v1.0 / v1.1 / all)
+  // 1. Unified history scope (v1.2 Live 23 Dec+ / Legacy v1.0 / Reassessed v1.2 All 25 Nov+)
   const versionScoped = useMemo(
-    () => applyModelVersionView(settlements, modelView),
-    [settlements, modelView]
+    () => applyHistoryScopeToSettlements(settlements, historyScope),
+    [settlements, historyScope]
   );
 
   // 2. Track scope (Main Tracks Core 5 vs All Tracks)
@@ -235,26 +232,16 @@ export function TabProfitability({
   );
 
   // 6. Equity Curve + Legacy paired benchmark + Recent Form strip
+  const showPairedLegacy = historyScope !== 'v1.0_legacy';
   const equitySeries = useMemo(
-    () =>
-      buildEquityCurveSeries(
-        dashboardScoped,
-        overrides,
-        modelView === 'v1.2' || modelView === 'v1.1'
-      ),
-    [dashboardScoped, overrides, modelView]
+    () => buildEquityCurveSeries(dashboardScoped, overrides, showPairedLegacy),
+    [dashboardScoped, overrides, showPairedLegacy]
   );
 
   // 6b. Dedicated Tracked Exotics Equity Series (isolated from Top Picks Win)
   const exoticsEquitySeries = useMemo(
-    () =>
-      showTrackedExotics
-        ? buildExoticsEquitySeries(
-            dashboardScoped,
-            modelView === 'v1.2' || modelView === 'v1.1'
-          )
-        : null,
-    [showTrackedExotics, dashboardScoped, modelView]
+    () => (showTrackedExotics ? buildExoticsEquitySeries(dashboardScoped, showPairedLegacy) : null),
+    [showTrackedExotics, dashboardScoped, showPairedLegacy]
   );
 
   // 8. Multi-dimension Breakdowns (cross-filter semantics: own filter excluded so sibling rows stay visible for toggling)
@@ -321,8 +308,8 @@ export function TabProfitability({
   }
 
   const sharedProps = {
-    modelView,
-    onSelectModelView: handleSelectModelView,
+    historyScope,
+    onHistoryScopeChange: handleSelectHistoryScope,
     coreOnly,
     onToggleCoreOnly: handleToggleCoreOnly,
     timeframe: effectiveTimeframe,

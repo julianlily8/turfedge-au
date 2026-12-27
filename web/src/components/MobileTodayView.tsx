@@ -9,6 +9,8 @@ import {
   Mic,
 } from 'lucide-react';
 import type { TodayTierFilter, TodayViewProps } from './DesktopTodayView';
+import { V1_2_LIVE_START_DATE } from '../lib/historyScope';
+import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { JockeySilk } from './JockeySilk';
 
 type MobileTodayTab = 'overview' | 'leans' | 'movers' | 'tracks';
@@ -24,6 +26,8 @@ export function MobileTodayView({
   dates,
   selectedDate,
   onDateChange,
+  historyScope = 'v1.2_live',
+  onHistoryScopeChange,
   tierFilter,
   onTierFilterChange,
   tierCounts,
@@ -66,20 +70,39 @@ export function MobileTodayView({
 
   return (
     <div className="space-y-3" data-testid="mobile-today-view">
-      {/* Compact Date + Tier Bar */}
-      <div className="flex items-center justify-between gap-2">
-        <select
-          aria-label="Race date"
-          value={selectedDate}
-          onChange={(e) => onDateChange(e.target.value)}
-          className="min-h-[40px] rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-xs font-semibold text-[var(--ink)] focus:border-[#0D3B4C] focus:outline-none"
-        >
-          {dates.map((d) => (
-            <option key={d} value={d}>
-              {d}
-            </option>
-          ))}
-        </select>
+      {/* Compact Date + History Scope + Tier Bar */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <select
+              aria-label="Race date"
+              value={selectedDate}
+              onChange={(e) => onDateChange(e.target.value)}
+              className="min-h-[38px] rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2 text-xs font-semibold text-[var(--ink)] tabular-nums focus:border-[#0D3B4C] focus:outline-none"
+            >
+              {dates.map((d) => (
+                <option key={d} value={d}>
+                  {d}
+                </option>
+              ))}
+            </select>
+            {selectedDate < V1_2_LIVE_START_DATE && historyScope === 'v1.2_reassessed_all' && (
+              <span
+                data-testid="reassessed-date-pill"
+                className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
+              >
+                Reassessed
+              </span>
+            )}
+          </div>
+          {onHistoryScopeChange && (
+            <HistoryScopeSelect
+              value={historyScope}
+              onChange={onHistoryScopeChange}
+              compact
+            />
+          )}
+        </div>
 
         <div className="no-scrollbar flex items-center gap-1 overflow-x-auto">
           {TIER_PILLS.map((pill) => {
@@ -89,7 +112,7 @@ export function MobileTodayView({
                 key={pill.key}
                 type="button"
                 onClick={() => onTierFilterChange(pill.key)}
-                className={`min-h-[40px] shrink-0 rounded-md border px-2.5 text-xs font-semibold ${
+                className={`min-h-[36px] shrink-0 rounded-md border px-2.5 text-xs font-semibold ${
                   active
                     ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
                     : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
@@ -119,6 +142,23 @@ export function MobileTodayView({
           <span className="font-semibold text-[var(--pos)]">Day Complete</span>
         )}
       </div>
+
+      {historyScope === 'v1.0_legacy' && (
+        <div
+          data-testid="today-legacy-notice"
+          className="rounded-lg border border-[var(--hairline)] bg-[var(--surface-band)] px-3 py-2 text-[11px] leading-snug text-[var(--ink-muted)]"
+        >
+          <strong className="text-[var(--ink)]">Legacy (v1.0)</strong> active — live cards stay readable here; compare frozen v1.0 results on{' '}
+          <button
+            type="button"
+            onClick={() => onNavigateTab('profitability')}
+            className="font-semibold text-[var(--rated-text)] underline"
+          >
+            Results
+          </button>
+          .
+        </div>
+      )}
 
       {error && (
         <div className="flex items-center justify-between gap-2 rounded-lg border border-[var(--neg-border)] bg-[var(--neg-bg)] px-3 py-2.5 text-xs text-[var(--neg)]">

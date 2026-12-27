@@ -285,6 +285,9 @@ export interface RaceDoc {
   race_id: string;
   date: string;
   model_version?: string;
+  original_model_version?: string;
+  reassessed_from_version?: string;
+  reassessed_pass?: string;
   meeting_slug: string;
   meeting_name: string;
   state: string;
@@ -442,6 +445,9 @@ export interface SettlementDoc {
   settlement_id: string;
   kind: 'race' | 'quaddie';
   model_version?: string;
+  original_model_version?: string;
+  reassessed_from_version?: string;
+  reassessed_pass?: string;
   race_id?: string;
   date: string;
   meeting_slug: string;

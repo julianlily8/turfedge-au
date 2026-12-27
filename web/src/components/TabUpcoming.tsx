@@ -1,6 +1,12 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
+import {
+  V1_2_LIVE_START_DATE,
+  isReassessedBackdatedDoc,
+  type HistoryScope,
+} from '../lib/historyScope';
+import { HistoryScopeSelect } from './HistoryScopeSelect';
 
 function useIsMdUp(): boolean {
   const [isMdUp, setIsMdUp] = useState<boolean>(() =>
@@ -41,6 +47,9 @@ interface Props {
   dates: string[];
   selectedDate: string;
   onDateChange: (d: string) => void;
+  historyScope?: HistoryScope;
+  onHistoryScopeChange?: (s: HistoryScope) => void;
+  hiddenEarlierDatesCount?: number;
   tierFilter?: 'All' | 'Metro' | 'Provincial' | 'Country Feature';
   onTierFilterChange?: (t: 'All' | 'Metro' | 'Provincial' | 'Country Feature') => void;
   deepLinkTarget?: RaceDeepLinkTarget | null;
@@ -56,6 +65,9 @@ export function TabUpcoming({
   dates,
   selectedDate,
   onDateChange,
+  historyScope = 'v1.2_live',
+  onHistoryScopeChange,
+  hiddenEarlierDatesCount = 0,
   tierFilter: controlledTierFilter,
   onTierFilterChange,
   deepLinkTarget = null,
@@ -223,6 +235,9 @@ export function TabUpcoming({
           dates={dates}
           selectedDate={selectedDate}
           onDateChange={onDateChange}
+          historyScope={historyScope}
+          onHistoryScopeChange={onHistoryScopeChange}
+          hiddenEarlierDatesCount={hiddenEarlierDatesCount}
           meetings={allMeetingsForDate}
           activeMeeting={activeMeeting}
           onSelectMeeting={handleSelectMeeting}
@@ -261,7 +276,34 @@ export function TabUpcoming({
                     </option>
                   ))}
                 </select>
+                {historyScope === 'v1.2_live' && hiddenEarlierDatesCount > 0 && onHistoryScopeChange && (
+                  <button
+                    type="button"
+                    onClick={() => onHistoryScopeChange('v1.2_reassessed_all')}
+                    className="text-[11px] font-medium text-[var(--ink-muted)] underline decoration-dotted underline-offset-2 hover:text-[var(--ink)]"
+                    title="Show pre-23 Dec backdated dates"
+                  >
+                    +{hiddenEarlierDatesCount} earlier
+                  </button>
+                )}
+                {(selectedDate < V1_2_LIVE_START_DATE || isReassessedBackdatedDoc(activeRace)) && (
+                  <span
+                    data-testid="reassessed-racecard-pill"
+                    className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-muted)]"
+                  >
+                    Reassessed
+                  </span>
+                )}
               </div>
+
+              {onHistoryScopeChange && (
+                <HistoryScopeSelect
+                  value={historyScope}
+                  onChange={onHistoryScopeChange}
+                  showLabel
+                  compact
+                />
+              )}
 
               <div className="inline-flex flex-wrap rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5 text-xs">
                 {(['All', 'Metro', 'Provincial', 'Country Feature'] as const).map((t) => {

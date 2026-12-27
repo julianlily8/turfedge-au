@@ -3,6 +3,7 @@ import { AlertTriangle, ChevronDown, ChevronUp, Database } from 'lucide-react';
 import type { ModelViewProps } from './DesktopModelView';
 import { buildModelVerdictSentence } from '../lib/modelDiagnostics';
 import { CalibrationChart } from './CalibrationChart';
+import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { InfoPopover } from './InfoPopover';
 import { ResultsEquityChart } from './ResultsEquityChart';
 
@@ -16,6 +17,8 @@ function fmtSigned(val: number): string {
 }
 
 export function MobileModelView({
+  historyScope,
+  onHistoryScopeChange,
   coreOnly,
   onToggleCoreOnly,
   calibrationMode,
@@ -52,8 +55,8 @@ export function MobileModelView({
 
   return (
     <div className="space-y-3" data-testid="mobile-model-view">
-      {/* Compact Scope + Audit Button */}
-      <div className="flex items-center justify-between gap-2">
+      {/* Compact Scope + History + Audit Button */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div
           className="inline-flex rounded-md border border-[var(--hairline)] bg-[var(--surface)] p-0.5"
           role="group"
@@ -62,7 +65,7 @@ export function MobileModelView({
           <button
             type="button"
             onClick={() => onToggleCoreOnly(true)}
-            className={`min-h-[40px] rounded px-2.5 text-xs font-semibold ${
+            className={`min-h-[38px] rounded px-2.5 text-xs font-semibold ${
               coreOnly ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
             }`}
           >
@@ -71,7 +74,7 @@ export function MobileModelView({
           <button
             type="button"
             onClick={() => onToggleCoreOnly(false)}
-            className={`min-h-[40px] rounded px-2.5 text-xs font-semibold ${
+            className={`min-h-[38px] rounded px-2.5 text-xs font-semibold ${
               !coreOnly ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
             }`}
           >
@@ -79,18 +82,25 @@ export function MobileModelView({
           </button>
         </div>
 
-        {!auditRacesLoaded && onRequestAuditRaces && (
-          <button
-            type="button"
-            disabled={loadingAuditRaces}
-            onClick={onRequestAuditRaces}
-            data-testid="load-full-audit-btn"
-            className="inline-flex min-h-[40px] items-center gap-1 rounded-md border border-[#0D3B4C] bg-[var(--rated-bg)] px-2.5 text-[11px] font-semibold text-[var(--rated-text)]"
-          >
-            <Database className="h-3.5 w-3.5" />
-            {loadingAuditRaces ? 'Loading…' : 'Full Audit'}
-          </button>
-        )}
+        <div className="flex items-center gap-1.5">
+          <HistoryScopeSelect
+            value={historyScope}
+            onChange={onHistoryScopeChange}
+            compact
+          />
+          {!auditRacesLoaded && onRequestAuditRaces && (
+            <button
+              type="button"
+              disabled={loadingAuditRaces}
+              onClick={onRequestAuditRaces}
+              data-testid="load-full-audit-btn"
+              className="inline-flex min-h-[38px] items-center gap-1 rounded-md border border-[#0D3B4C] bg-[var(--rated-bg)] px-2.5 text-[11px] font-semibold text-[var(--rated-text)]"
+            >
+              <Database className="h-3.5 w-3.5" />
+              {loadingAuditRaces ? 'Loading…' : 'Full Audit'}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Plain-English Verdict Banner */}

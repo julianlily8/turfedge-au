@@ -18,6 +18,8 @@ import type {
   MeetingSnapshot,
   NextToJumpItem,
 } from '../lib/todayAnalytics';
+import { V1_2_LIVE_START_DATE, type HistoryScope } from '../lib/historyScope';
+import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { JockeySilk } from './JockeySilk';
 
 export type TodayTierFilter = 'All' | 'Metro' | 'Provincial' | 'Country Feature';
@@ -26,6 +28,9 @@ export interface TodayViewProps {
   dates: string[];
   selectedDate: string;
   onDateChange: (d: string) => void;
+  historyScope?: HistoryScope;
+  onHistoryScopeChange?: (s: HistoryScope) => void;
+  hiddenEarlierDatesCount?: number;
   tierFilter: TodayTierFilter;
   onTierFilterChange: (t: TodayTierFilter) => void;
   tierCounts: Record<TodayTierFilter, number>;
@@ -62,6 +67,9 @@ export function DesktopTodayView({
   dates,
   selectedDate,
   onDateChange,
+  historyScope = 'v1.2_live',
+  onHistoryScopeChange,
+  hiddenEarlierDatesCount = 0,
   tierFilter,
   onTierFilterChange,
   tierCounts,
@@ -127,6 +135,33 @@ export function DesktopTodayView({
             </select>
           </label>
 
+          {onHistoryScopeChange && (
+            <HistoryScopeSelect
+              value={historyScope}
+              onChange={onHistoryScopeChange}
+              showLabel
+            />
+          )}
+
+          {historyScope === 'v1.2_live' && hiddenEarlierDatesCount > 0 && onHistoryScopeChange && (
+            <button
+              type="button"
+              onClick={() => onHistoryScopeChange('v1.2_reassessed_all')}
+              className="text-[11px] font-medium text-[var(--ink-muted)] underline decoration-dotted underline-offset-2 hover:text-[var(--ink)]"
+            >
+              +{hiddenEarlierDatesCount} earlier
+            </button>
+          )}
+
+          {selectedDate < V1_2_LIVE_START_DATE && historyScope === 'v1.2_reassessed_all' && (
+            <span
+              data-testid="reassessed-date-pill"
+              className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-muted)]"
+            >
+              Reassessed
+            </span>
+          )}
+
           <div
             className="inline-flex rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5"
             role="group"
@@ -176,6 +211,24 @@ export function DesktopTodayView({
       </div>
 
       {/* Error Recovery Banner */}
+      {historyScope === 'v1.0_legacy' && (
+        <div
+          data-testid="today-legacy-notice"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-band)] px-3.5 py-2 text-xs text-[var(--ink-muted)]"
+        >
+          <span>
+            <strong className="text-[var(--ink)]">Legacy (v1.0)</strong> history scope is active — today&apos;s live v1.2 raceday cards stay visible here; compare frozen v1.0 outcomes on Results &amp; Model.
+          </span>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('profitability')}
+            className="shrink-0 font-semibold text-[var(--rated-text)] hover:underline"
+          >
+            View Legacy Results →
+          </button>
+        </div>
+      )}
+
       {error && (
         <div className="card-lift flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--neg-border)] bg-[var(--neg-bg)] px-4 py-3 text-xs text-[var(--neg)]">
           <span className="font-medium">{error}</span>

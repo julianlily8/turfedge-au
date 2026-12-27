@@ -1,6 +1,7 @@
 import { useMemo, useState } from 'react';
 import { Calendar, ChevronDown, ChevronUp, RotateCcw, Search, X } from 'lucide-react';
-import type { ModelVersionView, OddsOverrideMap } from '../lib/profitability';
+import type { OddsOverrideMap } from '../lib/profitability';
+import type { HistoryScope } from '../lib/historyScope';
 import type {
   AllDimensionBreakdowns,
   BreakdownDimension,
@@ -13,7 +14,7 @@ import type {
   SettledTicketRow,
 } from '../lib/resultsAnalytics';
 import type { ActiveSliceFilter, PassiveExoticSummaryItem } from './DesktopResultsView';
-import { VERSION_HISTORY_OPTIONS } from '../lib/plainLabels';
+import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
 import { ResultsEquityChart } from './ResultsEquityChart';
@@ -21,8 +22,8 @@ import { ResultsEquityChart } from './ResultsEquityChart';
 type MobileSubTab = 'overview' | 'breakdowns' | 'settled';
 
 interface Props {
-  modelView: ModelVersionView;
-  onSelectModelView: (v: ModelVersionView) => void;
+  historyScope: HistoryScope;
+  onHistoryScopeChange: (v: HistoryScope) => void;
   coreOnly: boolean;
   onToggleCoreOnly: (enable: boolean) => void;
   timeframe: ResultsTimeframe;
@@ -93,8 +94,8 @@ function fmtWholeOrDec(val: number): string {
 }
 
 export function MobileResultsView({
-  modelView,
-  onSelectModelView,
+  historyScope,
+  onHistoryScopeChange,
   coreOnly,
   onToggleCoreOnly,
   timeframe,
@@ -215,18 +216,11 @@ export function MobileResultsView({
           </button>
         </div>
 
-        <select
-          aria-label="Model history version"
-          value={modelView}
-          onChange={(e) => onSelectModelView(e.target.value as ModelVersionView)}
-          className="min-h-[40px] rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2.5 text-xs font-semibold text-[var(--ink)] focus:border-[#0D3B4C] focus:outline-none"
-        >
-          {VERSION_HISTORY_OPTIONS.map((opt) => (
-            <option key={opt.key} value={opt.key}>
-              {opt.label}
-            </option>
-          ))}
-        </select>
+        <HistoryScopeSelect
+          value={historyScope}
+          onChange={onHistoryScopeChange}
+          compact
+        />
       </div>
 
       {/* Active Dashboard Cross-Filter Chips (visible across Overview, Breakdowns & Settled) */}

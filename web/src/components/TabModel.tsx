@@ -2,12 +2,14 @@ import { useEffect, useMemo, useState } from 'react';
 import type { MeetingDoc, RaceDoc, SettlementDoc } from '../lib/types';
 import {
   CORE_PROFITABLE_STATES,
-  applyModelVersionView,
   buildStateLookup,
   filterSettlements,
-  getSettlementModelVersion,
   type ProfitabilityFilters,
 } from '../lib/profitability';
+import {
+  applyHistoryScopeToSettlements,
+  type HistoryScope,
+} from '../lib/historyScope';
 import {
   computeCalibrationReport,
   computeDataHygiene,
@@ -21,6 +23,8 @@ interface Props {
   settlements: SettlementDoc[];
   auditMeetings?: MeetingDoc[];
   auditRaces?: RaceDoc[];
+  historyScope?: HistoryScope;
+  onHistoryScopeChange?: (next: HistoryScope) => void;
   loadingSettlements?: boolean;
   loadingAuditRaces?: boolean;
   onRequestAuditRaces?: () => void;
@@ -50,6 +54,8 @@ export function TabModel({
   settlements,
   auditMeetings = [],
   auditRaces = [],
+  historyScope: controlledHistoryScope,
+  onHistoryScopeChange,
   loadingSettlements = false,
   loadingAuditRaces = false,
   onRequestAuditRaces,
@@ -58,18 +64,19 @@ export function TabModel({
   onNavigateResults,
 }: Props) {
   const isMdUp = useIsMdUp();
+  const [internalHistoryScope, setInternalHistoryScope] = useState<HistoryScope>('v1.2_live');
+  const historyScope = controlledHistoryScope ?? internalHistoryScope;
   const [coreOnly, setCoreOnly] = useState<boolean>(true);
   const [calibrationMode, setCalibrationMode] = useState<'top_picks' | 'all_runners'>('top_picks');
+
+  const handleSelectHistoryScope = (next: HistoryScope) => {
+    setInternalHistoryScope(next);
+    onHistoryScopeChange?.(next);
+  };
 
   const stateLookup = useMemo(
     () => buildStateLookup(auditMeetings, auditRaces),
     [auditMeetings, auditRaces]
-  );
-
-  // Focus Model diagnostics primarily on v1.2 when available (falling back cleanly to all if no v1.2)
-  const hasV12 = useMemo(
-    () => settlements.some((s) => getSettlementModelVersion(s) === 'v1.2'),
-    [settlements]
   );
 
   const trackScopedAll = useMemo(() => {
@@ -83,33 +90,35 @@ export function TabModel({
     return filterSettlements(settlements, pf, stateLookup);
   }, [settlements, coreOnly, stateLookup]);
 
-  const v12Scoped = useMemo(
-    () => (hasV12 ? applyModelVersionView(trackScopedAll, 'v1.2') : trackScopedAll),
-    [trackScopedAll, hasV12]
+  const scopedSettlements = useMemo(
+    () => applyHistoryScopeToSettlements(trackScopedAll, historyScope),
+    [trackScopedAll, historyScope]
   );
 
   const calibration = useMemo(
     () =>
-      computeCalibrationReport(v12Scoped, {
+      computeCalibrationReport(scopedSettlements, {
         mode: calibrationMode,
         auditRaces,
       }),
-    [v12Scoped, calibrationMode, auditRaces]
+    [scopedSettlements, calibrationMode, auditRaces]
   );
 
-  const shadow = useMemo(() => computeShadowHeadToHead(v12Scoped), [v12Scoped]);
+  const shadow = useMemo(() => computeShadowHeadToHead(scopedSettlements), [scopedSettlements]);
 
   const factorHealth = useMemo(
-    () => computeFactorHealth(v12Scoped, auditRaces),
-    [v12Scoped, auditRaces]
+    () => computeFactorHealth(scopedSettlements, auditRaces),
+    [scopedSettlements, auditRaces]
   );
 
   const hygiene = useMemo(
-    () => computeDataHygiene(v12Scoped, auditRaces),
-    [v12Scoped, auditRaces]
+    () => computeDataHygiene(scopedSettlements, auditRaces),
+    [scopedSettlements, auditRaces]
   );
 
   const sharedProps = {
+    historyScope,
+    onHistoryScopeChange: handleSelectHistoryScope,
     coreOnly,
     onToggleCoreOnly: setCoreOnly,
     calibrationMode,

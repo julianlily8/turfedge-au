@@ -10,7 +10,8 @@ import {
   Search,
   X,
 } from 'lucide-react';
-import type { ModelVersionView, OddsOverrideMap } from '../lib/profitability';
+import type { OddsOverrideMap } from '../lib/profitability';
+import type { HistoryScope } from '../lib/historyScope';
 import type {
   AllDimensionBreakdowns,
   BreakdownDimension,
@@ -22,7 +23,7 @@ import type {
   ResultsTimeframe,
   SettledTicketRow,
 } from '../lib/resultsAnalytics';
-import { VERSION_HISTORY_OPTIONS } from '../lib/plainLabels';
+import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
 import { ResultsEquityChart } from './ResultsEquityChart';
@@ -46,8 +47,8 @@ export interface PassiveExoticSummaryItem {
 }
 
 interface Props {
-  modelView: ModelVersionView;
-  onSelectModelView: (v: ModelVersionView) => void;
+  historyScope: HistoryScope;
+  onHistoryScopeChange: (v: HistoryScope) => void;
   coreOnly: boolean;
   onToggleCoreOnly: (enable: boolean) => void;
   timeframe: ResultsTimeframe;
@@ -132,8 +133,8 @@ function formatReconciledLine(s: ReconciledReturnsSummary): string {
 }
 
 export function DesktopResultsView({
-  modelView,
-  onSelectModelView,
+  historyScope,
+  onHistoryScopeChange,
   coreOnly,
   onToggleCoreOnly,
   timeframe,
@@ -285,22 +286,20 @@ export function DesktopResultsView({
             </button>
           </div>
 
-          {/* Model Version History Select */}
-          <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
-            <span className="font-medium">History</span>
-            <select
-              aria-label="Model history version"
-              value={modelView}
-              onChange={(e) => onSelectModelView(e.target.value as ModelVersionView)}
-              className="min-h-[40px] rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold text-[var(--ink)] focus:border-[#0D3B4C] focus:outline-none xl:min-h-[32px]"
+          {/* Shared History Scope Select */}
+          <HistoryScopeSelect
+            value={historyScope}
+            onChange={onHistoryScopeChange}
+            showLabel
+          />
+          {historyScope === 'v1.2_reassessed_all' && (
+            <span
+              data-testid="reassessed-scope-pill"
+              className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-muted)]"
             >
-              {VERSION_HISTORY_OPTIONS.map((opt) => (
-                <option key={opt.key} value={opt.key}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
-          </label>
+              Reassessed
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">

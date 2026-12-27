@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { MeetingDoc, RaceDoc } from '../lib/types';
+import type { HistoryScope } from '../lib/historyScope';
 import {
   areAllMeetingsMainTracks,
   buildAwaitingResultList,
@@ -19,6 +20,9 @@ interface Props {
   dates: string[];
   selectedDate: string;
   onDateChange: (d: string) => void;
+  historyScope?: HistoryScope;
+  onHistoryScopeChange?: (s: HistoryScope) => void;
+  hiddenEarlierDatesCount?: number;
   tierFilter: TodayTierFilter;
   onTierFilterChange: (t: TodayTierFilter) => void;
   meetings: MeetingDoc[];
@@ -51,6 +55,9 @@ export function TabToday({
   dates,
   selectedDate,
   onDateChange,
+  historyScope = 'v1.2_live',
+  onHistoryScopeChange,
+  hiddenEarlierDatesCount = 0,
   tierFilter,
   onTierFilterChange,
   meetings,
@@ -186,6 +193,9 @@ export function TabToday({
     dates,
     selectedDate,
     onDateChange,
+    historyScope,
+    onHistoryScopeChange,
+    hiddenEarlierDatesCount,
     tierFilter,
     onTierFilterChange,
     tierCounts,

@@ -16,11 +16,15 @@ import {
   type FactorHealthReport,
   type ShadowHeadToHeadReport,
 } from '../lib/modelDiagnostics';
+import type { HistoryScope } from '../lib/historyScope';
 import { CalibrationChart } from './CalibrationChart';
+import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { InfoPopover } from './InfoPopover';
 import { ResultsEquityChart } from './ResultsEquityChart';
 
 export interface ModelViewProps {
+  historyScope: HistoryScope;
+  onHistoryScopeChange: (next: HistoryScope) => void;
   coreOnly: boolean;
   onToggleCoreOnly: (enable: boolean) => void;
   calibrationMode: 'top_picks' | 'all_runners';
@@ -52,6 +56,8 @@ function fmtSignedPot(val: number): string {
 }
 
 export function DesktopModelView({
+  historyScope,
+  onHistoryScopeChange,
   coreOnly,
   onToggleCoreOnly,
   calibrationMode,
@@ -150,9 +156,24 @@ export function DesktopModelView({
             </button>
           </div>
 
+          <HistoryScopeSelect
+            value={historyScope}
+            onChange={onHistoryScopeChange}
+            showLabel
+          />
+
+          {historyScope === 'v1.2_reassessed_all' && (
+            <span
+              data-testid="reassessed-scope-pill"
+              className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-muted)]"
+            >
+              Reassessed
+            </span>
+          )}
+
           {isEarlySample && (
             <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-muted)]">
-              Early Sample ({shadow.pairedCount} v1.2 paired races · target ≥200 for significance)
+              Early Sample ({shadow.pairedCount} paired races · target ≥200 for significance)
             </span>
           )}
         </div>

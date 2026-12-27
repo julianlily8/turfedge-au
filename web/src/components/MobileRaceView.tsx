@@ -29,6 +29,12 @@ import {
   type PodiumRow,
   type RunnerSortMode,
 } from '../lib/raceViewHelpers';
+import {
+  V1_2_LIVE_START_DATE,
+  isReassessedBackdatedDoc,
+  type HistoryScope,
+} from '../lib/historyScope';
+import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
 import { RecentStartsList } from './RecentStartsList';
@@ -37,6 +43,9 @@ interface MobileRaceViewProps {
   dates: string[];
   selectedDate: string;
   onDateChange: (d: string) => void;
+  historyScope?: HistoryScope;
+  onHistoryScopeChange?: (s: HistoryScope) => void;
+  hiddenEarlierDatesCount?: number;
   meetings: MeetingDoc[];
   activeMeeting: MeetingDoc | null;
   onSelectMeeting: (slug: string) => void;
@@ -72,6 +81,9 @@ export function MobileRaceView({
   dates,
   selectedDate,
   onDateChange,
+  historyScope = 'v1.2_live',
+  onHistoryScopeChange,
+  hiddenEarlierDatesCount = 0,
   meetings,
   activeMeeting,
   onSelectMeeting,
@@ -795,6 +807,33 @@ export function MobileRaceView({
             ))}
           </select>
         </div>
+
+        {/* Compact Mobile History Scope Strip */}
+        {onHistoryScopeChange && (
+          <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-band)]/60 px-2.5 py-1.5">
+            <div className="flex min-w-0 items-center gap-1.5">
+              {(selectedDate < V1_2_LIVE_START_DATE || isReassessedBackdatedDoc(activeRace)) ? (
+                <span
+                  data-testid="reassessed-racecard-pill"
+                  className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
+                >
+                  Reassessed
+                </span>
+              ) : historyScope === 'v1.2_live' && hiddenEarlierDatesCount > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => onHistoryScopeChange('v1.2_reassessed_all')}
+                  className="truncate text-[10.5px] font-medium text-[var(--ink-muted)] underline decoration-dotted underline-offset-2"
+                >
+                  +{hiddenEarlierDatesCount} earlier dates
+                </button>
+              ) : (
+                <span className="text-[10.5px] font-medium text-[var(--ink-muted)]">History</span>
+              )}
+            </div>
+            <HistoryScopeSelect value={historyScope} onChange={onHistoryScopeChange} compact />
+          </div>
+        )}
 
         {/* Horizontally Scrollable R1..R10 Pill Strip (hidden scrollbar) */}
         {meetingRaces.length > 0 && (

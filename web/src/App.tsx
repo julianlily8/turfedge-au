@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -23,6 +23,11 @@ import {
 import { loadRaceDayWithGuard } from './lib/raceDayLoader';
 import { buildDemoPreviewData } from './lib/sampleData';
 import type { MeetingDoc, RaceDoc, SettlementDoc } from './lib/types';
+import {
+  V1_2_LIVE_START_DATE,
+  filterDatesForHistoryScope,
+  type HistoryScope,
+} from './lib/historyScope';
 import { TabToday } from './components/TabToday';
 import { TabUpcoming, type RaceDeepLinkTarget } from './components/TabUpcoming';
 import { TabProfitability } from './components/TabProfitability';
@@ -103,6 +108,7 @@ export default function App() {
   const [isDark, setIsDark] = useState<boolean>(getInitialDarkMode);
   const [dates, setDates] = useState<string[]>([todayIso]);
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
+  const [historyScope, setHistoryScope] = useState<HistoryScope>('v1.2_live');
   const [tierFilter, setTierFilter] = useState<TodayTierFilter>('All');
   const [deepLinkTarget, setDeepLinkTarget] = useState<RaceDeepLinkTarget | null>(null);
   const [meetings, setMeetings] = useState<MeetingDoc[]>([]);
@@ -325,7 +331,27 @@ export default function App() {
     setActiveTab('upcoming');
   };
 
+  const scopedDates = useMemo(
+    () => filterDatesForHistoryScope(dates, historyScope),
+    [dates, historyScope]
+  );
+  const hiddenEarlierDatesCount = Math.max(0, dates.length - scopedDates.length);
+
+  const handleHistoryScopeChange = (next: HistoryScope) => {
+    setHistoryScope(next);
+    if (next === 'v1.2_live' && selectedDate < V1_2_LIVE_START_DATE) {
+      const liveDates = filterDatesForHistoryScope(dates, 'v1.2_live');
+      const fallback = liveDates[0] || todayIso;
+      if (fallback && fallback !== selectedDate) {
+        setSelectedDate(fallback);
+      }
+    }
+  };
+
   const handleOpenRaceFromModel = (date: string, meetingSlug: string, raceId?: string) => {
+    if (date && date < V1_2_LIVE_START_DATE && historyScope === 'v1.2_live') {
+      setHistoryScope('v1.2_reassessed_all');
+    }
     if (date && date !== selectedDate && dates.includes(date)) {
       setSelectedDate(date);
     }
@@ -443,9 +469,12 @@ export default function App() {
         {activeTab === 'today' && (
           <div key="tab-today">
             <TabToday
-              dates={dates}
+              dates={scopedDates}
               selectedDate={selectedDate}
               onDateChange={setSelectedDate}
+              historyScope={historyScope}
+              onHistoryScopeChange={handleHistoryScopeChange}
+              hiddenEarlierDatesCount={hiddenEarlierDatesCount}
               tierFilter={tierFilter}
               onTierFilterChange={setTierFilter}
               meetings={meetings}
@@ -461,9 +490,12 @@ export default function App() {
         {activeTab === 'upcoming' && (
           <div key="tab-upcoming">
             <TabUpcoming
-              dates={dates}
+              dates={scopedDates}
               selectedDate={selectedDate}
               onDateChange={setSelectedDate}
+              historyScope={historyScope}
+              onHistoryScopeChange={handleHistoryScopeChange}
+              hiddenEarlierDatesCount={hiddenEarlierDatesCount}
               tierFilter={tierFilter}
               onTierFilterChange={setTierFilter}
               deepLinkTarget={deepLinkTarget}
@@ -483,6 +515,8 @@ export default function App() {
               auditMeetings={auditMeetings}
               auditRaces={auditRaces}
               selectedDate={selectedDate}
+              historyScope={historyScope}
+              onHistoryScopeChange={handleHistoryScopeChange}
               loading={loadingSettlements}
               loadingAuditRaces={loadingAuditRaces}
               onRequestAuditRaces={handleRequestAuditRaces}
@@ -498,6 +532,8 @@ export default function App() {
               settlements={settlements}
               auditMeetings={auditMeetings}
               auditRaces={auditRaces}
+              historyScope={historyScope}
+              onHistoryScopeChange={handleHistoryScopeChange}
               loadingSettlements={loadingSettlements}
               loadingAuditRaces={loadingAuditRaces}
               onRequestAuditRaces={handleRequestAuditRaces}
