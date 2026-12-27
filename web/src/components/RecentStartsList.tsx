@@ -13,6 +13,8 @@ interface RecentStartsListProps {
   maxStarts?: number;
   compact?: boolean;
   showHeader?: boolean;
+  /** Render all start fields on a single clean horizontal line at md+/lg+ (used in Desktop Expand Form) */
+  singleLineDesktop?: boolean;
 }
 
 /**
@@ -26,6 +28,7 @@ export function RecentStartsList({
   maxStarts = 10,
   compact = false,
   showHeader = false,
+  singleLineDesktop = false,
 }: RecentStartsListProps) {
   const hasStructuredHistory = Array.isArray(runner.recent_history) && runner.recent_history.length > 0;
   const rawStarts = hasStructuredHistory
@@ -124,12 +127,21 @@ export function RecentStartsList({
                       return (
                         <div
                           key={`${st.date}-${st.track}-${sIdx}`}
+                          data-testid={singleLineDesktop ? 'recent-start-row-singleline' : 'recent-start-row'}
                           className={`${compact ? 'px-2.5 py-1.5' : 'px-2.5 py-2'} min-w-0 text-xs tabular-nums`}
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                          <div className="flex items-center justify-between gap-3">
+                            <div
+                              className={`flex min-w-0 items-center gap-x-1.5 gap-y-0.5 ${
+                                singleLineDesktop
+                                  ? 'flex-wrap md:flex-nowrap md:overflow-hidden'
+                                  : 'flex-wrap'
+                              }`}
+                            >
                               <span
-                                className={`shrink-0 rounded px-1.5 py-0.5 text-[9.5px] font-bold leading-none ${
+                                className={`shrink-0 rounded px-1.5 py-0.5 text-center text-[9.5px] font-bold leading-none ${
+                                  singleLineDesktop ? 'w-[54px]' : ''
+                                } ${
                                   st.type === 'race'
                                     ? 'bg-[var(--brand-petrol-btn)] text-white'
                                     : 'border border-[var(--hairline)] bg-[var(--market-pill)] text-[var(--ink-muted)]'
@@ -137,17 +149,22 @@ export function RecentStartsList({
                               >
                                 {typeLabel}
                               </span>
-                              <span className="text-[11px] text-[var(--ink-muted)]">{st.date}</span>
-                              <span className="font-semibold text-[var(--ink)]">{st.track}</span>
+                              <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.date}</span>
+                              <span className="shrink-0 font-semibold text-[var(--ink)]">{st.track}</span>
                               {st.distance_m !== undefined && (
-                                <span className="text-[11px] text-[var(--ink-muted)]">{st.distance_m}m</span>
+                                <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.distance_m}m</span>
                               )}
                               {st.track_condition && (
-                                <span className="text-[11px] text-[var(--ink-muted)]">{st.track_condition}</span>
+                                <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.track_condition}</span>
                               )}
                               {st.class_label && (
-                                <span className="rounded bg-[var(--surface-band)] px-1 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
+                                <span className="shrink-0 rounded bg-[var(--surface-band)] px-1 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
                                   {st.class_label}
+                                </span>
+                              )}
+                              {singleLineDesktop && extraBits.length > 0 && (
+                                <span className="hidden min-w-0 truncate text-[11px] text-[var(--ink-muted)] md:inline">
+                                  · {extraBits.join(' · ')}
                                 </span>
                               )}
                             </div>
@@ -173,7 +190,11 @@ export function RecentStartsList({
                           </div>
 
                           {extraBits.length > 0 && (
-                            <div className="mt-0.5 break-words text-[10.5px] text-[var(--ink-muted)]">
+                            <div
+                              className={`mt-0.5 break-words text-[10.5px] text-[var(--ink-muted)] ${
+                                singleLineDesktop ? 'md:hidden' : ''
+                              }`}
+                            >
                               {extraBits.join(' · ')}
                             </div>
                           )}

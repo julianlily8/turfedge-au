@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
 import {
@@ -53,6 +53,7 @@ interface Props {
   tierFilter?: 'All' | 'Metro' | 'Provincial' | 'Country Feature';
   onTierFilterChange?: (t: 'All' | 'Metro' | 'Provincial' | 'Country Feature') => void;
   deepLinkTarget?: RaceDeepLinkTarget | null;
+  onConsumeDeepLink?: () => void;
   meetings: MeetingDoc[];
   races: RaceDoc[];
   loading?: boolean;
@@ -71,6 +72,7 @@ export function TabUpcoming({
   tierFilter: controlledTierFilter,
   onTierFilterChange,
   deepLinkTarget = null,
+  onConsumeDeepLink,
   meetings,
   races,
   loading = false,
@@ -91,6 +93,7 @@ export function TabUpcoming({
   const [selectedRaceId, setSelectedRaceId] = useState<string>('');
   const [drawerRunner, setDrawerRunner] = useState<ScoredRunner | null>(null);
   const [showTrackedExotics, setShowTrackedExotics] = useState(false);
+  const consumedDeepLinkNonceRef = useRef<number | null>(null);
 
   useEffect(() => {
     if (!controlledTierFilter) setInternalTierFilter('All');
@@ -100,11 +103,21 @@ export function TabUpcoming({
   }, [selectedDate]);
 
   // Apply deep links coming from Today (Next to Jump / Best Leans / Market Movers) or Model (Flipped Races)
+  // Consume immediately once applied so returning to Racecards/Today never replays a stale jump.
   useEffect(() => {
     if (!deepLinkTarget) return;
+    if (consumedDeepLinkNonceRef.current === deepLinkTarget.nonce) return;
+
+    const targetRace =
+      (deepLinkTarget.raceId && races.find((r) => r.race_id === deepLinkTarget.raceId)) ||
+      (deepLinkTarget.meetingSlug && races.find((r) => r.meeting_slug === deepLinkTarget.meetingSlug)) ||
+      null;
+
+    // Wait briefly if races for a newly switched date haven't arrived yet
+    if (races.length === 0 && loading) return;
+
     if (deepLinkTarget.meetingSlug) {
       setSelectedMeetingSlug(deepLinkTarget.meetingSlug);
-      // Ensure tier filter doesn't hide the deep-linked meeting
       const targetMeeting = meetings.find((m) => m.meeting_slug === deepLinkTarget.meetingSlug);
       if (targetMeeting && tierFilter !== 'All' && targetMeeting.tier !== tierFilter) {
         setTierFilter('All');
@@ -114,9 +127,6 @@ export function TabUpcoming({
       setSelectedRaceId(deepLinkTarget.raceId);
     }
     if (typeof deepLinkTarget.runnerNumber === 'number') {
-      const targetRace =
-        races.find((r) => r.race_id === deepLinkTarget.raceId) ||
-        races.find((r) => r.meeting_slug === deepLinkTarget.meetingSlug);
       const runner = targetRace?.scored_runners?.find(
         (sr) => sr.runner_number === deepLinkTarget.runnerNumber
       );
@@ -124,7 +134,10 @@ export function TabUpcoming({
     } else {
       setDrawerRunner(null);
     }
-  }, [deepLinkTarget?.nonce, races, meetings]);
+
+    consumedDeepLinkNonceRef.current = deepLinkTarget.nonce;
+    onConsumeDeepLink?.();
+  }, [deepLinkTarget, races, meetings, loading, onConsumeDeepLink]);
 
   const allMeetingsForDate = useMemo(() => {
     const map = new Map<string, MeetingDoc>();
@@ -216,12 +229,14 @@ export function TabUpcoming({
   const jumpTime = formatJumpTimeSydney(activeRace?.advertised_start);
 
   const handleSelectMeeting = (slug: string) => {
+    onConsumeDeepLink?.();
     setSelectedMeetingSlug(slug);
     setSelectedRaceId('');
     setDrawerRunner(null);
   };
 
   const handleSelectRace = (raceId: string) => {
+    onConsumeDeepLink?.();
     setSelectedRaceId(raceId);
     setDrawerRunner(null);
   };

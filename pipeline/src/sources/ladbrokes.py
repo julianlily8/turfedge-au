@@ -355,7 +355,9 @@ def extract_runner_preview_comments(race_comment: str, runners: List[Dict[str, A
     if not text or not runners:
         return {}
 
-    # Locate every 'UPPERCASE NAME (num)' or runner-name anchor in the pre-race preview text
+    # Locate every 'UPPERCASE NAME (num)' anchor first; only allow bare-name fallback at sentence start
+    # so rival horse names mentioned mid-sentence (e.g. "...having beaten WRITTEN WORDS here...") NEVER
+    # chop a runner's sentence in half!
     anchors: List[Tuple[int, int]] = []
     seen_pos = set()
     for r in runners:
@@ -370,12 +372,12 @@ def extract_runner_preview_comments(race_comment: str, runners: List[Dict[str, A
             anchors.append((m.start(), rn))
             seen_pos.add(m.start())
             continue
-        # Fallback: runner name boundary match
-        pat_name = re.compile(rf"\b{re.escape(name)}\b", re.IGNORECASE)
-        m2 = pat_name.search(text)
-        if m2 and m2.start() not in seen_pos:
-            anchors.append((m2.start(), rn))
-            seen_pos.add(m2.start())
+        # Sentence-start fallback ONLY (never split mid-clause on a rival mention)
+        pat_sent_start = re.compile(rf"(?:^|[.!?]\s+)({re.escape(name)})\b", re.IGNORECASE)
+        m2 = pat_sent_start.search(text)
+        if m2 and m2.start(1) not in seen_pos:
+            anchors.append((m2.start(1), rn))
+            seen_pos.add(m2.start(1))
 
     if not anchors:
         return {}

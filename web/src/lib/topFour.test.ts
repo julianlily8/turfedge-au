@@ -218,7 +218,7 @@ describe('cleanEditorialBlurb & Sportsbet-style buildRunnerSelectionBlurb', () =
     });
 
     const blurb = buildRunnerSelectionBlurb(jackknife, { trackCondition: 'Good4' });
-    expect(blurb).toMatch(/^Has been building through the campaign/);
+    expect(blurb).toMatch(/^Jackknife has been building through the campaign/);
     expect(blurb).toContain('Backed firmly in early betting from $7.50 into $6.00.');
     expect(blurb).not.toContain('JACKKNIFE');
     expect(blurb).not.toContain('Bayes SR');
@@ -656,5 +656,118 @@ describe('buildRaceContextNote', () => {
     expect(jasorBlurb).not.toContain('DEAG');
     expect(kickBlurb).toContain('2 wins from 9 recent starts');
     expect(kickBlurb).not.toMatch(/strong record at the class/i);
+  });
+
+  it('prevents double-predicate stacking, fixes "who easy" grammar, restores standalone subject in Expand Form, strips orphan rival tails, and varies pace copy', () => {
+    const meeting = {
+      venue: 'Geraldton',
+      state: 'WA',
+      date: '2026-12-27',
+    } as unknown as MeetingDoc;
+
+    // 1. Double-predicate + redundant danger + "Easy in early betting" + orphan rival-mention tail
+    const raceR2 = {
+      id: 'geraldton-r2',
+      race_number: 2,
+      name: 'Class 2 Handicap',
+      distance_m: 1400,
+      runners: [],
+    } as unknown as RaceDoc;
+
+    const r2Runners = [
+      makeRunner({
+        runner_number: 5,
+        name: 'Rastafari',
+        speedmap_label: 'On-Pace',
+        form_comment: 'RASTAFARI (5) gets the nod in an open race after a tidy trial.',
+      }),
+      makeRunner({
+        runner_number: 7,
+        name: 'Mighty Halo',
+        speedmap_label: 'Leader',
+        form_comment: 'MIGHTY HALO (7) is the obvious danger after finishing strongly last start.',
+      }),
+      makeRunner({
+        runner_number: 3,
+        name: "Beau's A Lad",
+        speedmap_label: 'Midfield',
+        form_comment: "BEAU'S A LAD (3) brings the strongest recent local result, having beaten",
+      }),
+      makeRunner({
+        runner_number: 4,
+        name: 'Written Words',
+        speedmap_label: 'Backmarker',
+        form_comment: 'WRITTEN WORDS here by just over a length after leading into the straight.',
+        last_twenty_starts: '2342',
+        locked_audit_23pt: [
+          { key: 'market_fluc', label: 'Market', category: 'Market', weight: 10, score: 4.1, weighted_points: 4.1, has_data: true, populated: true, reason: 'Drifted from $3.20 to $4.00.' },
+        ],
+      }),
+    ];
+
+    const r2Preview = buildUnifiedRacePreview(raceR2, meeting, r2Runners);
+    expect(r2Preview).not.toMatch(/gets the nod on top and gets the nod/i);
+    expect(r2Preview).toContain('#5 Rastafari gets the nod in an open race');
+    expect(r2Preview).not.toMatch(/Main danger is #7 Mighty Halo, who is the obvious danger/i);
+    expect(r2Preview).toContain('Main danger is #7 Mighty Halo after finishing strongly last start');
+    expect(r2Preview).not.toMatch(/having beaten\./i);
+    expect(r2Preview).not.toContain('here by just over a length');
+    expect(r2Preview).not.toMatch(/\bwho easy\b/i);
+
+    // 2. "Easy in early betting" -> "Eased in early betting" + "who eased in early betting"
+    const easyRunner = makeRunner({
+      runner_number: 2,
+      name: 'Slipper Star',
+      form_comment: 'SLIPPER STAR (2) easy in early betting but holds key claims.',
+    });
+    const easyStandalone = buildRunnerSelectionBlurb(easyRunner);
+    expect(easyStandalone).toMatch(/eased in early betting/i);
+    expect(easyStandalone).not.toMatch(/\beasy in early betting/i);
+
+    const r3Runners = [
+      makeRunner({
+        runner_number: 1,
+        name: 'Life Young Ever',
+        speedmap_label: 'Leader',
+        form_comment: 'LIFE YOUNG EVER (1) gets top billing after back-to-back wins.',
+      }),
+      easyRunner,
+      makeRunner({
+        runner_number: 8,
+        name: 'Gold Chantilly',
+        speedmap_label: 'Leader',
+        form_comment: 'GOLD CHANTILLY (8) is the one to beat after a smart fresh win.',
+      }),
+      makeRunner({
+        runner_number: 9,
+        name: 'Jolly Joy',
+        speedmap_label: 'Midfield',
+        form_comment: 'JOLLY JOY (9) is the main danger after a sharp trial.',
+      }),
+    ];
+    const raceR3 = {
+      id: 'geraldton-r3',
+      race_number: 3,
+      name: 'Maiden Plate',
+      distance_m: 1100,
+      runners: r3Runners,
+    } as unknown as RaceDoc;
+
+    const r3Preview = buildUnifiedRacePreview(raceR3, meeting, r3Runners);
+    expect(r3Preview).not.toMatch(/gets the nod on top and gets top billing/i);
+    expect(r3Preview).toContain('#1 Life Young Ever gets top billing');
+    expect(r3Preview).toMatch(/#2 Slipper Star, who eased in early betting/i);
+    expect(r3Preview).not.toMatch(/who easy\b/i);
+
+    // 3. Standalone Expand Form subject restoration (no bare "Is the one to beat...")
+    expect(buildRunnerSelectionBlurb(r3Runners[2])).toMatch(/^Gold Chantilly is the one to beat/i);
+    expect(buildRunnerSelectionBlurb(r3Runners[3])).toMatch(/^Jolly Joy is the main danger/i);
+
+    // 4. Pace variety: two races with different IDs & tempo profiles shouldn't repeat identical canned pace line
+    const raceR2WithRunners = { ...raceR2, runners: r2Runners } as unknown as RaceDoc;
+    const p1 = buildUnifiedRacePreview(raceR2WithRunners, meeting, r2Runners);
+    const p2 = buildUnifiedRacePreview(raceR3, meeting, r3Runners);
+    const firstSentence = (s: string) => s.split(/(?<=[.!?])\s+/)[0];
+    expect(firstSentence(p1)).not.toBe(firstSentence(p2));
   });
 });

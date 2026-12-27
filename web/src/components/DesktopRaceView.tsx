@@ -327,8 +327,10 @@ export function DesktopRaceView({
               )}
             </div>
             <div className="flex shrink-0 items-center gap-1.5 pr-5 xl:gap-2">
-              <span className="w-[58px] text-center xl:w-[64px]">Open</span>
-              <span className="hidden w-[96px] text-center lg:inline-block xl:w-[138px]">Flucs</span>
+              <span className="mr-1 w-[58px] text-center xl:mr-2 xl:w-[66px]">Open</span>
+              <span className="mr-2 hidden w-[124px] text-center lg:inline-block xl:mr-4 xl:w-[184px]">
+                Flucs
+              </span>
               <span className="w-[64px] text-center xl:w-[68px]">Market</span>
               <span className="w-[64px] text-center xl:w-[68px]">Rated</span>
             </div>
@@ -534,15 +536,15 @@ export function DesktopRaceView({
                     <div className="flex shrink-0 items-start gap-1.5 tabular-nums xl:gap-2">
                       <div
                         data-testid="row-open-cell"
-                        className="flex h-9 w-[58px] items-center justify-center text-xs font-semibold text-[var(--ink-muted)] xl:w-[64px]"
+                        className="mr-1 flex h-9 w-[58px] items-center justify-center text-xs font-semibold text-[var(--ink-muted)] xl:mr-2 xl:w-[66px]"
                       >
                         {runner.opening_win > 1 ? `$${runner.opening_win.toFixed(2)}` : '—'}
                       </div>
 
-                      {/* Desktop / Laptop Flucs Column (strictly right of OPEN, green shorter / red longer) */}
+                      {/* Desktop / Laptop Flucs Column (balanced spacing right of OPEN, clear breathing room before MARKET) */}
                       <div
                         data-testid="row-fluc-col"
-                        className="hidden h-9 w-[96px] items-center justify-center whitespace-nowrap text-[11px] tabular-nums lg:flex xl:w-[138px]"
+                        className="mr-2 hidden h-9 w-[124px] items-center justify-center whitespace-nowrap text-[11px] tabular-nums lg:flex xl:mr-4 xl:w-[184px]"
                       >
                         {intermediateFlucs3.length === 0 ? (
                           <span className="text-[var(--ink-muted)]/55">—</span>
@@ -653,6 +655,7 @@ export function DesktopRaceView({
                           raceDateIso={race.date || ''}
                           maxStarts={5}
                           compact
+                          singleLineDesktop
                         />
                       </div>
                       <div className="mt-2 flex justify-end">

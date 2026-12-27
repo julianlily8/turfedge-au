@@ -321,6 +321,11 @@ export default function App() {
     }
   };
 
+  const navigateTab = (nextTab: AppTab) => {
+    setDeepLinkTarget(null);
+    setActiveTab(nextTab);
+  };
+
   const handleJumpToRace = (meetingSlug: string, raceId: string, runnerNumber?: number) => {
     setDeepLinkTarget({
       meetingSlug,
@@ -376,7 +381,7 @@ export default function App() {
           <div className="flex min-w-0 items-center gap-5 md:gap-6">
             <button
               type="button"
-              onClick={() => setActiveTab('today')}
+              onClick={() => navigateTab('today')}
               className="inline-flex shrink-0 items-center py-2.5 text-left focus:outline-none sm:py-3"
             >
               <FormlineLogo variant="onPetrol" />
@@ -390,7 +395,7 @@ export default function App() {
                     <button
                       key={item.key}
                       type="button"
-                      onClick={() => setActiveTab(item.key)}
+                      onClick={() => navigateTab(item.key)}
                       className={`relative min-h-[44px] whitespace-nowrap px-3 py-4 text-sm font-semibold transition md:px-3.5 ${
                         active ? 'text-white' : 'text-white/70 hover:text-white'
                       }`}
@@ -483,7 +488,7 @@ export default function App() {
               error={raceDayError}
               onRetry={() => void loadRaceDay(selectedDate, false, true)}
               onJumpToRace={handleJumpToRace}
-              onNavigateTab={(t) => setActiveTab(t)}
+              onNavigateTab={(t) => navigateTab(t)}
             />
           </div>
         )}
@@ -499,6 +504,7 @@ export default function App() {
               tierFilter={tierFilter}
               onTierFilterChange={setTierFilter}
               deepLinkTarget={deepLinkTarget}
+              onConsumeDeepLink={() => setDeepLinkTarget(null)}
               meetings={meetings}
               races={races}
               loading={loadingRaces}
@@ -522,7 +528,7 @@ export default function App() {
               onRequestAuditRaces={handleRequestAuditRaces}
               isDark={isDark}
               onOpenRatingsHelp={() => setShowRatingsModal(true)}
-              onNavigateModel={() => setActiveTab('model')}
+              onNavigateModel={() => navigateTab('model')}
             />
           </div>
         )}
@@ -539,7 +545,7 @@ export default function App() {
               onRequestAuditRaces={handleRequestAuditRaces}
               isDark={isDark}
               onOpenRace={handleOpenRaceFromModel}
-              onNavigateResults={() => setActiveTab('profitability')}
+              onNavigateResults={() => navigateTab('profitability')}
             />
           </div>
         )}
@@ -563,7 +569,7 @@ export default function App() {
               <button
                 key={item.key}
                 type="button"
-                onClick={() => setActiveTab(item.key)}
+                onClick={() => navigateTab(item.key)}
                 className={`relative flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-semibold tracking-tight transition ${
                   active ? 'text-white' : 'text-white/65'
                 }`}

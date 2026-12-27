@@ -214,4 +214,46 @@ describe('groupStartsByPrep', () => {
     expect(starts[0].distance_m).toBe(1030);
     expect(starts[0].field_size).toBe(7);
   });
+
+  it('inserts a spell divider between consecutive starts/trials >= 60 days apart (Geraldton R1 #9 Jolly Joy case)', () => {
+    const jollyJoyStarts: RecentStart[] = [
+      { type: 'race', date: '2026-12-10', track: 'GERA', distance_m: 1200, finish_pos: 2, field_size: 11, margin_l: 0.4 },
+      { type: 'trial', date: '2026-11-16', track: 'LARK', distance_m: 950, finish_pos: 2, field_size: 8, margin_l: 0.2 },
+      // 154-day gap between consecutive trials -> MUST split with spell divider!
+      { type: 'trial', date: '2026-06-15', track: 'LARK', distance_m: 950, finish_pos: 4, field_size: 9, margin_l: 2.1 },
+      { type: 'trial', date: '2026-06-02', track: 'LARK', distance_m: 950, finish_pos: 5, field_size: 7, margin_l: 3.0 },
+      // 113-day gap between consecutive trials -> MUST split with spell divider!
+      { type: 'trial', date: '2026-02-09', track: 'LARK', distance_m: 950, finish_pos: 6, field_size: 8, margin_l: 4.5 },
+    ];
+
+    const grouped = groupStartsByPrep(jollyJoyStarts, '2026-12-27', {
+      isDebutant: false,
+      lastTwentyStarts: '2',
+    });
+
+    expect(grouped.status).toBe('raced');
+    expect(grouped.preps).toHaveLength(3);
+    expect(grouped.preps[0].label).toBe('Current Prep');
+    expect(grouped.preps[0].starts.map((s) => s.date)).toEqual(['2026-12-10', '2026-11-16']);
+    expect(grouped.preps[0].spellBeforeBanner).toBe('Spelled ~154 days · 22 wks');
+    expect(grouped.preps[1].label).toBe('Earlier Trials');
+    expect(grouped.preps[1].starts.map((s) => s.date)).toEqual(['2026-06-15', '2026-06-02']);
+    expect(grouped.preps[1].spellBeforeBanner).toBe('Spelled ~113 days · 16 wks');
+    expect(grouped.preps[2].label).toBe('Earlier Trials');
+    expect(grouped.preps[2].starts.map((s) => s.date)).toEqual(['2026-02-09']);
+  });
+
+  it('also splits debutant trial-to-trial >= 60-day gaps with a spell divider', () => {
+    const starts: RecentStart[] = [
+      { type: 'trial', date: '2026-12-14', track: 'LARK', distance_m: 950, finish_pos: 1, field_size: 8, margin_l: 0 },
+      { type: 'trial', date: '2026-08-03', track: 'LARK', distance_m: 950, finish_pos: 5, field_size: 9, margin_l: 3.2 },
+    ];
+    const grouped = groupStartsByPrep(starts, '2026-12-27', {
+      isDebutant: true,
+      careerStarts: 0,
+    });
+    expect(grouped.status).toBe('debutant_with_trials');
+    expect(grouped.preps).toHaveLength(2);
+    expect(grouped.preps[0].spellBeforeBanner).toBe('Spelled ~133 days · 19 wks');
+  });
 });

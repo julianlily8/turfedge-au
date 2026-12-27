@@ -4882,6 +4882,61 @@ def test_apply_reassess_flipped_winner_safety_and_immutable_backup(tmp_path):
         _write_immutable_backup(str(bpath), [race], [orig_settlement], {"pass": "B"})
 
 
+def test_ladbrokes_preview_comment_does_not_chop_mid_sentence_rival_mentions():
+    from pipeline.src.sources.ladbrokes import extract_runner_preview_comments
+
+    comment = (
+        "BEAU'S A LAD (3) brings the strongest recent local result, having beaten "
+        "WRITTEN WORDS here by just over a length after leading into the straight. "
+        "WRITTEN WORDS (4) maps softly from barrier 2 and gets weight relief to turn the tables."
+    )
+    runners = [
+        {"runner_number": 3, "name": "Beau's A Lad"},
+        {"runner_number": 4, "name": "Written Words"},
+    ]
+    extracted = extract_runner_preview_comments(comment, runners)
+    assert "having beaten WRITTEN WORDS here by just over a length" in extracted[3]
+    assert not extracted[3].rstrip().endswith("having beaten")
+    assert extracted[4].startswith("WRITTEN WORDS (4) maps softly")
+    assert not extracted[4].startswith("WRITTEN WORDS here by just over")
+
+
+def test_gemini_meeting_prompt_includes_honest_form_consistency_rule():
+    from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
+
+    analyzer = GeminiBatchAnalyzer(api_key="test-dummy")
+    prompt = analyzer._build_meeting_prompt(
+        meeting_name="Geraldton",
+        weather={"track_condition": "Good 4", "wind_speed_kph": 12},
+        meeting_bias={"summary": "Fair"},
+        races=[
+            {
+                "race_id": "test-r1",
+                "race_number": 1,
+                "name": "Maiden",
+                "distance": 1200,
+                "track_condition": "Good 4",
+                "rail_position": "True",
+                "scored_runners": [
+                    {
+                        "runner_number": 1,
+                        "name": "Auburn",
+                        "last_twenty_starts": "60354",
+                        "barrier": 2,
+                        "jockey": "J. Doe",
+                        "trainer": "T. Smith",
+                        "weight_carried": 58.0,
+                        "audit_23pt": [],
+                    }
+                ],
+            }
+        ],
+    )
+    assert "HONEST FORM CONSISTENCY RULE" in prompt
+    assert "consistent" in prompt.lower()
+
+
+
 
 
 

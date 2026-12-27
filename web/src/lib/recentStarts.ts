@@ -2,6 +2,8 @@ import type { LegacyTrialRun, RecentStart } from './types';
 
 /** Fallback gap between actual race starts (in days) that marks a spell break */
 export const SPELL_GAP_DAYS = 42;
+/** Any consecutive start-to-start gap (RACE, TRIAL, or JUMPOUT) >= 60d inserts a spell divider */
+export const CONSECUTIVE_SPELL_GAP_DAYS = 60;
 /** Maximum combined recent starts (races + trials + jumpouts) shown */
 export const MAX_RECENT_STARTS = 10;
 
@@ -55,6 +57,56 @@ export function formatSpellLabel(days: number | null, prefix?: string): string {
   const weeksPart = days >= 28 ? ` · ${Math.round(days / 7)} wks` : '';
   const core = `Spelled ~${days} days${weeksPart}`;
   return prefix ? `${prefix} — ${core}` : core;
+}
+
+function splitPrepsOnConsecutiveGaps(preps: PrepGroup[]): PrepGroup[] {
+  const out: PrepGroup[] = [];
+  for (const prep of preps) {
+    if (prep.starts.length <= 1) {
+      out.push(prep);
+      continue;
+    }
+    // Walk newest -> oldest; split whenever ANY two consecutive starts (RACE, TRIAL, or JUMPOUT) are >= 60d apart
+    const chunks: { starts: RecentStart[]; gapAfter: number | null }[] = [];
+    let current: RecentStart[] = [prep.starts[0]];
+    for (let i = 1; i < prep.starts.length; i++) {
+      const newer = prep.starts[i - 1];
+      const older = prep.starts[i];
+      const gap = daysBetweenIso(older.date, newer.date);
+      if (gap !== null && gap >= CONSECUTIVE_SPELL_GAP_DAYS) {
+        chunks.push({ starts: current, gapAfter: gap });
+        current = [older];
+      } else {
+        current.push(older);
+      }
+    }
+    chunks.push({ starts: current, gapAfter: null });
+
+    if (chunks.length === 1) {
+      out.push(prep);
+      continue;
+    }
+
+    chunks.forEach((ch, idx) => {
+      const isFirst = idx === 0;
+      const isLast = idx === chunks.length - 1;
+      const allNonRace = ch.starts.every((s) => s.type !== 'race');
+      const label = isFirst
+        ? prep.label
+        : allNonRace
+        ? formatTrialJumpoutHeading(ch.starts).replace(/^Recent\s+/i, 'Earlier ')
+        : 'Prior Prep';
+      out.push({
+        label,
+        topSpellBanner: isFirst ? prep.topSpellBanner : null,
+        spellBeforeBanner: !isLast
+          ? formatSpellLabel(ch.gapAfter)
+          : prep.spellBeforeBanner ?? null,
+        starts: ch.starts,
+      });
+    });
+  }
+  return out;
 }
 
 function prepHeading(index: number): string {
@@ -305,12 +357,12 @@ export function groupStartsByPrep(
       lastRaceDate: null,
       daysSinceLastRace: null,
       isFirstUp: false,
-      preps: [
+      preps: splitPrepsOnConsecutiveGaps([
         {
           label: `Debutant — ${countLabel.replace(/^(\d+)\s+/, '$1 prior ')}`,
           starts: nonRaceEntriesDesc,
         },
-      ],
+      ]),
     };
   }
 
@@ -324,12 +376,12 @@ export function groupStartsByPrep(
       lastRaceDate: null,
       daysSinceLastRace: null,
       isFirstUp: false,
-      preps: [
+      preps: splitPrepsOnConsecutiveGaps([
         {
           label: formatTrialJumpoutHeading(nonRaceEntriesDesc),
           starts: nonRaceEntriesDesc,
         },
-      ],
+      ]),
     };
   }
 
@@ -505,6 +557,6 @@ export function groupStartsByPrep(
     lastRaceDate,
     daysSinceLastRace,
     isFirstUp,
-    preps: finalPreps,
+    preps: splitPrepsOnConsecutiveGaps(finalPreps),
   };
 }

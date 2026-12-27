@@ -68,10 +68,16 @@ function trimDanglingTrailingPrepositions(text: string): string {
   let s = text.trim();
   const trailingPunct = s.match(/[.!?]$/)?.[0] || '';
   if (trailingPunct) s = s.slice(0, -1).trim();
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 4; i++) {
     const next = s
+      // Strip chopped trailing participial/transitive clauses left when an upstream rival mention was cut off
+      // e.g. "brings the strongest recent local result, having beaten" -> "brings the strongest recent local result"
       .replace(
-        /\s+\b(?:at|in|for|of|to|by|with|on|from|into|over|under|as|and|or|the|a|an)\s*$/i,
+        /[,;:\-\s]+\b(?:having\s+(?:beaten|defeated|edged|finished|placed|run|gone)|after\s+(?:beating|defeating|edging)|(?:beating|defeating|edging|behind|to\s+beat))\s*$/i,
+        ''
+      )
+      .replace(
+        /\s+\b(?:at|in|for|of|to|by|with|on|from|into|over|under|as|and|or|the|a|an|having|beaten|defeated|beating)\s*$/i,
         ''
       )
       .replace(/[,;:\-\s]+$/, '')
@@ -192,12 +198,16 @@ export function normalizeUpstreamAllCaps(text: string): string {
   );
 }
 
+const ORPHAN_MID_CLAUSE_START_RE =
+  /^(?:here\b|there\b|when\b|where\b|while\b|although\b|though\b|because\b|or\s+the\b|and\s+|but\s+|by\s+just\b|to\s+beat\b|who\s+)/i;
+
 /**
  * Cleans editorial `form_comment` or `ai_note` text:
  * - Strips leading horse-name + optional `(N)` tab-number prefix (e.g. "JACKKNIFE (2) ", "BOURNE LEGACY (5)")
- * - Strips leading punctuation left after prefix removal (e.g. ", also from the Starlight")
+ * - Rejects orphaned mid-clause fragments left by upstream comment splits (e.g. "here by just over a length...")
+ * - Strips chopped trailing participial clauses (e.g. ", having beaten")
  * - Normalizes upstream ALL-CAPS horse names while preserving racing acronyms
- * - Strips Ladbrokes boilerplate headers/trailers ("Something for the Multiples:", "Best Bet:", dangling labels ending in `:`)
+ * - Softens awkward "comes through a sound form reference when beaten" phrasing
  * - Returns `null` if the remaining meaningful text is `< 25` characters.
  */
 export function cleanEditorialBlurb(raw?: string | null, horseName?: string): string | null {
@@ -220,6 +230,11 @@ export function cleanEditorialBlurb(raw?: string | null, horseName?: string): st
   // Strip any stray leading comma/semicolon/dash left after prefix removal
   s = s.replace(/^[\s,;:\-–—]+/, '').trim();
 
+  // Reject orphaned mid-clause fragments (e.g., upstream split on a rival horse mention: "here by just over a length...")
+  if (ORPHAN_MID_CLAUSE_START_RE.test(s)) {
+    return null;
+  }
+
   // Strip trailing Ladbrokes boilerplate phrases (loop in case stacked)
   for (let i = 0; i < 3; i++) {
     const next = s
@@ -233,10 +248,16 @@ export function cleanEditorialBlurb(raw?: string | null, horseName?: string): st
     s = next;
   }
 
+  // Soften clunky upstream phrasing & fix legacy "Easy in early betting" grammar
+  s = s
+    .replace(/\bcomes through a sound form reference when beaten\s+([0-9.]+L?)/gi, 'comes off a solid last-start effort, beaten $1')
+    .replace(/\bcomes through a sound form reference\b/gi, 'comes off a solid last-start form reference')
+    .replace(/^easy in early betting\b/i, 'Eased in early betting');
+
   // Normalize ALL-CAPS horse names inside blurbs while preserving G1/G2/G3/LR/BM70/NZ/etc.
   s = expandTrackCodesInProse(normalizeUpstreamAllCaps(s));
 
-  // Strip any bare trailing colon and dangling trailing prepositions
+  // Strip any bare trailing colon, dangling prepositions, and chopped participial tails (", having beaten")
   s = trimDanglingTrailingPrepositions(s.replace(/\s*:\s*$/, '').trim());
 
   if (s.length < 25) return null;
@@ -463,7 +484,7 @@ function buildMarketAndMediaSentences(runner: ScoredRunner, audit: AuditFactor[]
       );
     } else if (fluc.direction === 'Drifter') {
       out.push(
-        `Easy in early betting from $${fluc.opening_win.toFixed(2)} out to $${fluc.live_win.toFixed(2)}.`
+        `Eased in early betting from $${fluc.opening_win.toFixed(2)} out to $${fluc.live_win.toFixed(2)}.`
       );
     }
   }
@@ -517,14 +538,19 @@ export function buildRunnerSelectionBlurb(
   const connectionsSentence = buildConnectionsSentence(runner, audit);
   const marketMediaSentences = buildMarketAndMediaSentences(runner, audit);
 
-  // If we have a clean editorial base: keep it in full, and enrich with 1–2 non-redundant
-  // plain-English supporting sentences when short (< 180 chars) so every Top 4 runner is substantive
+  // If we have a clean editorial base: restore runner subject when stripping the header left a bare copula/auxiliary
+  // ("Is the one to beat..." -> "Gold Chantilly is the one to beat..."), and enrich short blurbs (< 180 chars)
   if (baseEditorial) {
-    if (baseEditorial.length >= 180) {
-      return baseEditorial;
+    const restoredEditorial =
+      runner.name && /^(?:Is|Was|Are|Were|Has\s+been)\b/.test(baseEditorial)
+        ? `${runner.name} ${baseEditorial.charAt(0).toLowerCase()}${baseEditorial.slice(1)}`
+        : baseEditorial;
+
+    if (restoredEditorial.length >= 180) {
+      return restoredEditorial;
     }
 
-    const baseLower = baseEditorial.toLowerCase();
+    const baseLower = restoredEditorial.toLowerCase();
     const extras: string[] = [];
 
     // Prioritize non-redundant market move, pace/draw, connections, fitness/form
@@ -545,13 +571,13 @@ export function buildRunnerSelectionBlurb(
       if (cLower.includes('resumes') && (baseLower.includes('resumes') || baseLower.includes('kicks off'))) continue;
       if (runner.jockey && cLower.includes(runner.jockey.toLowerCase()) && baseLower.includes(runner.jockey.toLowerCase())) continue;
 
-      const combinedLen = baseEditorial.length + 1 + [...extras, c].join(' ').length;
+      const combinedLen = restoredEditorial.length + 1 + [...extras, c].join(' ').length;
       if (combinedLen <= 420) {
         extras.push(c);
       }
     }
 
-    return extras.length > 0 ? `${baseEditorial} ${extras.join(' ')}` : baseEditorial;
+    return extras.length > 0 ? `${restoredEditorial} ${extras.join(' ')}` : restoredEditorial;
   }
 
   // No editorial blurb (or stub like "BOURNE LEGACY (5)") -> build full 2–4 sentence racing prose
@@ -861,22 +887,52 @@ function selectDistinctTopFourAngles(
   return chosen;
 }
 
-function summarizeExpectedPace(runners: ScoredRunner[]): string {
+function summarizeExpectedPace(runners: ScoredRunner[], race?: Pick<RaceDoc, 'race_id' | 'meeting_slug' | 'race_number' | 'distance'>): string {
   const active = runners.filter((r) => !r.is_scratched);
-  const leaders = active.filter((r) => {
+  const pureLeaders = active.filter((r) => (r.speedmap_label || '').toLowerCase() === 'leader');
+  const onPace = active.filter((r) => {
     const sm = (r.speedmap_label || '').toLowerCase();
     return sm === 'leader' || sm === 'on-pace' || sm === 'pace';
   });
-  if (leaders.length >= 4) {
-    return 'Expect a genuine early tempo with several on-pace runners pushing forward.';
+  const dist = race?.distance || 0;
+  const distLbl = dist > 0 ? `${dist}m` : 'trip';
+  const seed = hashString(
+    `${race?.race_id || `${race?.meeting_slug || 'race'}-${race?.race_number || 0}`}|${active.length}|${pureLeaders.length}|${onPace.length}|${dist}`
+  );
+
+  if (onPace.length >= 4 || pureLeaders.length >= 3) {
+    const pool = [
+      `Expect genuine early pressure over the ${distLbl} with ${onPace.length} forward runners jostling for spots.`,
+      `A brisk early tempo looks likely with plenty of on-pace speed engaged across this ${active.length}-horse field.`,
+      `With ${onPace.length} runners pushing forward early, race shape should give stalkers and swoopers a fair shot.`,
+      `Strong early speed is mapped up front, which should ensure every runner gets its chance.`,
+    ];
+    return pool[seed % pool.length];
   }
-  if (leaders.length >= 2) {
-    return 'Honest early speed looks likely with a couple of natural pace runners engaged.';
+  if (onPace.length >= 2) {
+    const pool = [
+      `Genuine speed looks likely with ${onPace.length} forward types keeping the ${distLbl} honest.`,
+      `Early tempo should be fair with ${pureLeaders.length >= 2 ? 'a pair of leaders' : 'a handful of handy runners'} setting the pace.`,
+      `Pace looks evenly spread up front, favouring runners able to hold a prominent spot without working overtime.`,
+      `A true tempo is on the cards over the ${distLbl} with ${onPace.length} natural on-pace runners engaged.`,
+      `Expect a clean, genuine gallop early with enough speed to string the field out.`,
+    ];
+    return pool[seed % pool.length];
   }
-  if (leaders.length === 1) {
-    return 'A steady tempo looks on the cards with one clear leader mapped up front.';
+  if (onPace.length === 1) {
+    const pool = [
+      `A controlled tempo looks on the cards with only one clear on-speed runner mapped up front.`,
+      `Early pace looks moderate over the ${distLbl}, giving the lone pace runner every chance to dictate.`,
+      `With just one natural leader engaged, tactical positioning through the middle stages will be vital.`,
+    ];
+    return pool[seed % pool.length];
   }
-  return 'The speed map looks even with tactical positions up for grabs early.';
+  const pool = [
+    `The speed map looks wide open with no standout leader, putting early tactical decisions in focus.`,
+    `An even speed profile over the ${distLbl} leaves the front-running role up for grabs.`,
+    `Without a clear-cut leader mapped, riders who take the initiative early could hold a key edge.`,
+  ];
+  return pool[seed % pool.length];
 }
 
 const DANGER_TAUTOLOGY_RE =
@@ -893,7 +949,10 @@ function isGenericDangerFiller(text: string): boolean {
 }
 
 const VERB_LEAD_RE =
-  /^(?:(?:is|has|was|does|did|wo|ca|could|should|would)n['’]t|(?:was|has|had|is|are|can|will|should|could|may|might|looks|comes|goes|gets|gives|takes|makes|holds|keeps|shows|brings|continues|remains|loves|likes|handles|enjoys|appreciates|suits|boasts|carries|returns|steps|strips|faces|meets|drops|rises|peaks|improves|rates|rolls|maps|kicks|resumes|arrives|draws|sits|settles|races|runs|ran|won|placed|finished|flashed|surged|fought|worked|trialled|backed|easy))\b/i;
+  /^(?:(?:is|has|was|does|did|wo|ca|could|should|would)n['’]t|(?:was|has|had|is|are|can|will|should|could|may|might|looks|comes|goes|gets|earns|gives|takes|makes|holds|keeps|shows|brings|continues|remains|loves|likes|handles|enjoys|appreciates|suits|boasts|carries|returns|steps|strips|faces|meets|drops|rises|peaks|improves|rates|rolls|maps|kicks|resumes|arrives|draws|sits|settles|races|runs|ran|won|placed|finished|flashed|surged|fought|worked|trialled|backed|eased))\b/i;
+
+const SELF_CONTAINED_TOP_PICK_PREDICATE_RE =
+  /^(?:gets\s+(?:the\s+nod|top\s+billing)|earns\s+(?:the\s+nod|top\s+billing)|takes\s+top\s+billing|looks\s+(?:the\s+)?one\s+to\s+beat|is\s+(?:the\s+)?one\s+to\s+beat|rates\s+(?:the\s+)?one\s+to\s+beat|stands\s+out|sets\s+the\s+standard|hard\s+to\s+beat)\b/i;
 
 function stripLeadingConnectorPunct(text: string): string {
   return text.replace(/^[\s,;:\-–—]+/, '').trim();
@@ -904,9 +963,20 @@ function formatRunnerClause(
   runner: ScoredRunner,
   angle: string
 ): string {
-  const cleanAngle = stripLeadingConnectorPunct(angle);
+  const cleanAngle = stripLeadingConnectorPunct(angle).replace(/^easy in early betting\b/i, 'Eased in early betting');
   const lower = cleanAngle ? `${cleanAngle.charAt(0).toLowerCase()}${cleanAngle.slice(1)}` : '';
   if (!lower) return `${leadPhrase} #${runner.runner_number} ${runner.name}.`;
+  // Avoid redundant "Main danger is #7 X, who is the obvious danger after..."
+  const redundantDanger = cleanAngle.match(
+    /^(?:is|looks|rates)\s+(?:the\s+)?(?:obvious|main|primary|clear|immediate|biggest|chief)\s+(?:danger|threat|challenger)\s*(?:,?\s*(?:after|with|following|off|given|on)\b.+)$/i
+  );
+  if (redundantDanger && /danger/i.test(leadPhrase)) {
+    const tail = cleanAngle.replace(
+      /^(?:is|looks|rates)\s+(?:the\s+)?(?:obvious|main|primary|clear|immediate|biggest|chief)\s+(?:danger|threat|challenger)\s*,?\s*/i,
+      ''
+    );
+    return `${leadPhrase} #${runner.runner_number} ${runner.name} ${tail}.`;
+  }
   if (VERB_LEAD_RE.test(cleanAngle)) {
     return `${leadPhrase} #${runner.runner_number} ${runner.name}, who ${lower}.`;
   }
@@ -914,8 +984,18 @@ function formatRunnerClause(
 }
 
 function formatTopPickSentence(runner: ScoredRunner, angle: string): string {
-  const cleanAngle = stripLeadingConnectorPunct(angle);
+  const cleanAngle = stripLeadingConnectorPunct(angle).replace(/^easy in early betting\b/i, 'Eased in early betting');
   if (!cleanAngle) return `#${runner.runner_number} ${runner.name} gets the nod on top.`;
+
+  const lower = `${cleanAngle.charAt(0).toLowerCase()}${cleanAngle.slice(1)}`;
+
+  // Avoid double predicates ("#5 Rastafari gets the nod on top and gets the nod..." / "...and gets top billing...")
+  if (SELF_CONTAINED_TOP_PICK_PREDICATE_RE.test(cleanAngle)) {
+    if (/^hard\s+to\s+beat\b/i.test(cleanAngle)) {
+      return `#${runner.runner_number} ${runner.name} looks ${lower}.`;
+    }
+    return `#${runner.runner_number} ${runner.name} ${lower}.`;
+  }
 
   // "Is a genuine mare..." -> "#7 Bohemian Angel gets the nod on top — a genuine mare..."
   const isArticleMatch = cleanAngle.match(/^is\s+(a|an|the)\s+(.+)$/i);
@@ -925,7 +1005,6 @@ function formatTopPickSentence(runner: ScoredRunner, angle: string): string {
 
   // Bare-verb fragment ("Looks...", "Arrives...", "Continues...", "Remains...", "Makes...", "Maps...") -> join naturally with "and ..."
   if (VERB_LEAD_RE.test(cleanAngle)) {
-    const lower = `${cleanAngle.charAt(0).toLowerCase()}${cleanAngle.slice(1)}`;
     return `#${runner.runner_number} ${runner.name} gets the nod on top and ${lower}.`;
   }
 
@@ -1031,8 +1110,8 @@ export function buildUnifiedRacePreview(
   // 1. Race-specific natural opener (only calls out extreme Heavy surface or strong >=25 km/h wind)
   sentences.push(buildVariedRaceOpener(race, meeting, activeCount));
 
-  // 2. Pace / tempo expectation (no bolded runner names here so Top 4 stand out cleanly once each)
-  sentences.push(summarizeExpectedPace(race.scored_runners || []));
+  // 2. Pace / tempo expectation (varied & data-driven; no bolded runner names here so Top 4 stand out cleanly once each)
+  sentences.push(summarizeExpectedPace(race.scored_runners || [], race));
 
   // 3-6. Race-wide de-duplicated complete form angles across #1-#4 (zero duplicate stems, zero mid-clause cutoffs)
   const distinctAngles = selectDistinctTopFourAngles(topFour.slice(0, 4), cond);
