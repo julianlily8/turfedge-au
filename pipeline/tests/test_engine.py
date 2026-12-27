@@ -4720,20 +4720,50 @@ def test_ra_starting_price_parser_and_stale_trial_and_deduction_fluc():
                         {"runner_number": 1, "name": "Active Horse", "barrier": 2, "is_scratched": False, "odds": {"fixed_win": 2.5}, "flucs": [3.0, 2.5]},
                         {
                             "runner_number": 3,
-                            "name": "Booya Boy",
-                            "barrier": 4,
+                            "name": "Call Da Vinci",
+                            "barrier": 7,
                             "is_scratched": True,
-                            "odds": {"fixed_win": 4.0},
-                            "deduction": {"win": 0.19, "place": 0.15},
-                            "scratch_time": 1798174496,
+                            "jockey": "Unknown",
+                            "trainer_name": "Richard Laming",
+                            "silk_url_64x64": "https://cdn.prod.pricekinetics.com/silks/call-da-vinci_64x64.png",
+                            "silk_colours": "LIME GREEN, BLACK LOGO",
+                            "odds": {"fixed_win": 5.5, "fixed_place": 2.2},
+                            "flucs": [8.5, 5.5],
+                            "deduction": {"win": 0.15, "place": 0.13},
+                            "scratch_time": 1798144616,
                         },
                         {
                             "runner_number": 6,
-                            "name": "Early Scr",
-                            "barrier": 7,
+                            "name": "Ramp It Up",
+                            "barrier": 15,
+                            "is_scratched": True,
+                            "jockey": "Unknown",
+                            "trainer_name": "Barry Lockwood",
+                            "silk_url_64x64": "https://cdn.prod.pricekinetics.com/silks/ramp-it-up_64x64.png",
+                            "odds": {"fixed_win": 0, "fixed_place": 0},
+                            "flucs": [],
+                            "deduction": {"win": 0.0, "place": 0.0},
+                            "scr_time": "2026-12-22T01:48:56Z",
+                        },
+                        {
+                            "runner_number": 15,
+                            "name": "Zia Maria",
+                            "barrier": 9,
+                            "is_scratched": True,
+                            "jockey": "Jade Hampson",
+                            "trainer_name": "Barry Lockwood",
+                            "silk_url_64x64": "https://cdn.prod.pricekinetics.com/silks/zia-maria_64x64.png",
+                            "odds": {"fixed_win": 46.0, "fixed_place": 8.5},
+                            "flucs": [67.0, 46.0],
+                            "deduction": {"win": 0.0, "place": 0.0},
+                            "scr_time": "2026-12-25T21:13:49Z",
+                        },
+                        {
+                            "runner_number": 18,
+                            "name": "Legacy Unknown Ded",
+                            "barrier": 2,
                             "is_scratched": True,
                             "odds": {"fixed_win": 0},
-                            "deduction": {"win": 0.0, "place": 0.0},
                         },
                     ],
                     "results": [],
@@ -4742,13 +4772,19 @@ def test_ra_starting_price_parser_and_stale_trial_and_deduction_fluc():
             }
 
     ev = LadbrokesSource(_StubLbHttp()).fetch_race_event("test-rid", use_cache=False)
-    assert ev["scratched_numbers"] == [3, 6]
-    assert len(ev["scratched_runners"]) == 2
-    assert ev["scratched_runners"][0]["win_deduction_cents"] == 19
-    assert ev["scratched_runners"][0]["place_deduction_cents"] == 15
-    assert ev["scratched_runners"][0]["deduction_source"] == "official"
-    assert ev["scratched_runners"][0]["scratch_time_utc"].startswith("2026-")
-    assert ev["scratched_runners"][1]["win_deduction_cents"] == 0
+    assert ev["scratched_numbers"] == [3, 6, 15, 18]
+    by_rn = {x["runner_number"]: x for x in ev["scratched_runners"]}
+    assert by_rn[3]["deduction_status"] == "applied"
+    assert by_rn[3]["win_deduction_cents"] == 15 and by_rn[3]["place_deduction_cents"] == 13
+    assert by_rn[3]["jockey"] == "" and by_rn[3]["trainer"] == "Richard Laming"
+    assert by_rn[3]["silk_url"].endswith("call-da-vinci_64x64.png")
+    assert by_rn[3]["silk_colours"] == "LIME GREEN, BLACK LOGO"
+    assert by_rn[3]["scratch_time_utc"].startswith("2026-")
+    assert by_rn[6]["deduction_status"] == "pre_market"
+    assert by_rn[6]["scratch_time_utc"] == "2026-12-22T01:48:56+00:00"
+    assert by_rn[15]["deduction_status"] == "none"
+    assert by_rn[15]["jockey"] == "Jade Hampson"
+    assert by_rn[18]["deduction_status"] == "unknown"
 
 
 def test_apply_reassess_flipped_winner_safety_and_immutable_backup(tmp_path):

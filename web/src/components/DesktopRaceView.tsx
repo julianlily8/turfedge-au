@@ -23,6 +23,7 @@ import {
 import {
   buildScratchedRunnersSummary,
   extractRaceResultsPodium,
+  formatDeductionDollars,
   formatPositionMedal,
   partitionAndSortRunners,
   type PodiumRow,
@@ -312,12 +313,12 @@ export function DesktopRaceView({
                 Runner ({activeRunners.length}
                 {scratchedRunners.length > 0 ? ` · ${scratchedRunners.length} Scr` : ''})
               </span>
-              {scratchedSummary.summaryText && (
+              {scratchedSummary.headerChipText && (
                 <span
                   data-testid="race-deduction-chip"
                   className="inline-flex items-center gap-1 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2 py-0.5 text-[10.5px] font-semibold normal-case tracking-normal text-[var(--ink-muted)] tabular-nums"
                 >
-                  <span>{scratchedSummary.summaryText}</span>
+                  <span>{scratchedSummary.headerChipText}</span>
                   <InfoPopover
                     label="Scratching deductions explained"
                     content="Bookmaker scratching deductions apply to earlier fixed-odds tickets and re-frame surviving prices. Formline adjusts OPEN → MARKET moves for field deductions so Firming/Drifting reflects real money."
@@ -672,58 +673,116 @@ export function DesktopRaceView({
               );
             })}
 
-            {/* Scratched Runners Grouped Dimmed at Bottom */}
+            {/* Scratched Runners Grouped Dimmed at Bottom (TAB + Sportsbet Hybrid) */}
             {scratchedRunners.length > 0 && (
-              <div data-testid="scratched-runners-section" className="bg-[var(--surface-band)]/60">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)]/70 px-4 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+              <div data-testid="scratched-runners-section" className="bg-[var(--surface-band)]/45">
+                <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)]/80 bg-[var(--surface-band)] px-4 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
                   <span>Scratched ({scratchedRunners.length})</span>
-                  {scratchedSummary.totalWinDeductionCents > 0 && (
-                    <span className="font-semibold normal-case tracking-normal tabular-nums">
-                      Total win deduction: {scratchedSummary.totalWinDeductionCents}c/$
-                    </span>
+                  {scratchedSummary.hasAnyAppliedDeduction && (
+                    <div className="flex shrink-0 items-center gap-1.5 pr-5 text-center xl:gap-2">
+                      <span className="w-[64px] xl:w-[68px]">Win</span>
+                      <span className="w-[64px] xl:w-[68px]">Place</span>
+                    </div>
                   )}
                 </div>
                 <div className="divide-y divide-[var(--hairline)]/60">
-                  {scratchedRunners.map((runner) => (
-                    <div
-                      key={runner.runner_number}
-                      data-testid={`scratched-runner-${runner.runner_number}`}
-                      className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 opacity-65"
-                    >
-                      <div className="flex min-w-0 items-center gap-3">
-                        <JockeySilk
-                          runnerName={runner.name}
-                          runnerNumber={runner.runner_number}
-                          silkUrl={runner.silk_url}
-                          size={30}
-                        />
-                        <div className="min-w-0">
-                          <span className="truncate text-sm font-medium text-[var(--ink-muted)] line-through">
-                            {runner.runner_number}. {runner.name}
-                            {runner.barrier ? ` (${runner.barrier})` : ''}
-                          </span>
-                          {(runner.jockey || runner.trainer || runner.scratchTimeLabel) && (
-                            <div className="truncate text-[11px] text-[var(--ink-muted)]">
-                              {[runner.jockey, runner.trainer, runner.scratchTimeLabel ? `Scr ${runner.scratchTimeLabel}` : '']
-                                .filter(Boolean)
-                                .join(' · ')}
+                  {scratchedRunners.map((runner) => {
+                    const jtLine = [
+                      runner.jockey ? `J: ${runner.jockey}` : '',
+                      runner.trainer ? `T: ${runner.trainer}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+                    const metaLine = [
+                      jtLine,
+                      runner.scratchTimeLabel ? `Scratched ${runner.scratchTimeLabel}` : '',
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+                    const hasWinDed = runner.winDeductionCents !== null && runner.winDeductionCents > 0;
+                    const hasPlaceDed = runner.placeDeductionCents !== null && runner.placeDeductionCents > 0;
+
+                    return (
+                      <div
+                        key={runner.runner_number}
+                        data-testid={`scratched-runner-${runner.runner_number}`}
+                        className="flex items-center justify-between gap-3 px-4 py-2.5"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <JockeySilk
+                            runnerName={runner.name}
+                            runnerNumber={runner.runner_number}
+                            silkUrl={runner.silk_url}
+                            size={30}
+                            scratched
+                          />
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-medium text-[var(--ink-muted)] line-through">
+                              {runner.runner_number}. {runner.name}
+                              {runner.barrier ? ` (${runner.barrier})` : ''}
                             </div>
+                            {metaLine && (
+                              <div className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]/85 tabular-nums">
+                                {metaLine}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 flex-col items-end pr-5 tabular-nums">
+                          {runner.deductionStatus === 'applied' ? (
+                            <>
+                              <div className="flex items-center gap-1.5 text-center xl:gap-2">
+                                <span className="font-display w-[64px] text-sm font-bold text-[var(--ink-muted)] xl:w-[68px]">
+                                  {hasWinDed ? formatDeductionDollars(runner.winDeductionCents) : '—'}
+                                </span>
+                                {hasPlaceDed ? (
+                                  <span className="font-display w-[64px] text-sm font-bold text-[var(--ink-muted)] xl:w-[68px]">
+                                    {formatDeductionDollars(runner.placeDeductionCents)}
+                                  </span>
+                                ) : (
+                                  scratchedSummary.hasAnyAppliedDeduction && (
+                                    <span className="w-[64px] text-xs text-[var(--ink-muted)]/60 xl:w-[68px]">—</span>
+                                  )
+                                )}
+                              </div>
+                              <span className="mt-0.5 text-[10px] font-medium text-[var(--ink-muted)]/80">
+                                Deductions applied
+                              </span>
+                            </>
+                          ) : runner.deductionStatus === 'none' ? (
+                            <span className="text-xs font-medium text-[var(--ink-muted)]/85">
+                              No deductions
+                            </span>
+                          ) : (
+                            <span className="text-xs font-medium text-[var(--ink-muted)]/75">
+                              Scratched
+                            </span>
                           )}
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1.5 tabular-nums">
-                        {runner.deductionBadge && (
-                          <span className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]">
-                            {runner.deductionBadge}
-                          </span>
-                        )}
-                        <span className="rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-2 py-0.5 text-[10px] font-semibold uppercase text-[var(--ink-muted)]">
-                          Scratched
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
+
+                {/* TAB-Style Bottom Deductions Summary Bar */}
+                {scratchedSummary.summaryText && (
+                  <div
+                    data-testid="race-deductions-footer"
+                    className="border-t border-[var(--hairline)] bg-[var(--surface-band)] px-4 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center gap-1.5 text-xs font-semibold text-[var(--ink)] tabular-nums">
+                      <span>{scratchedSummary.summaryText}</span>
+                      <InfoPopover
+                        label="Scratching deductions explained"
+                        content="Bookmaker scratching deductions apply to fixed-odds bets placed before a final-field withdrawal and re-frame surviving prices. Formline adjusts OPEN → MARKET moves for field deductions so Firming/Drifting reflects real money."
+                      />
+                    </div>
+                    <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                      Only final-field scratchings incur deductions. Rates from Ladbrokes (may vary slightly across bookmakers).
+                    </p>
+                  </div>
+                )}
               </div>
             )}
           </div>

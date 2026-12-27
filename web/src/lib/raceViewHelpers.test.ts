@@ -1,10 +1,14 @@
 import { describe, it, expect } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import {
   buildScratchedRunnersSummary,
   extractRaceResultsPodium,
+  formatDeductionDollars,
   formatPositionMedal,
   partitionAndSortRunners,
 } from './raceViewHelpers';
+import { JockeySilk } from '../components/JockeySilk';
 import { computeRaceNoVigEdges } from './modelMetrics';
 import type { RaceDoc, ScoredRunner } from './types';
 
@@ -105,35 +109,133 @@ describe('extractRaceResultsPodium', () => {
 });
 
 describe('buildScratchedRunnersSummary', () => {
-  it('sums per-horse win deductions (2c + 7c + 10c = 19c/$), handles 0c/$ early scratchings, omits missing c/$, and merges legacy scratched_numbers', () => {
+  it('handles all 4 deduction states (applied, none, pre_market, unknown), sums Win & Place totals ($0.15+$0.12=$0.27 win, $0.13+$0.12=$0.25 place), formats AU timestamps, and excludes scratched runners from active count', () => {
     const race = {
-      race_id: 'twba-r1',
+      race_id: 'ef-r3',
       scored_runners: [
         makeRunner({ runner_number: 1, name: 'Active One', is_scratched: false }),
         makeRunner({ runner_number: 2, name: 'Active Two', is_scratched: false }),
-        makeRunner({ runner_number: 8, name: 'Late Scr No Ded', is_scratched: true }),
+        makeRunner({ runner_number: 16, name: 'Late Scr Unknown Ded', is_scratched: true }),
       ],
       scratched_runners: [
-        { runner_number: 3, name: 'Scr Two Cents', is_scratched: true as const, win_deduction_cents: 2, deduction_source: 'official' as const },
-        { runner_number: 4, name: 'Scr Seven Cents', is_scratched: true as const, win_deduction_cents: 7, place_deduction_cents: 5, deduction_source: 'official' as const },
-        { runner_number: 5, name: 'Scr Ten Cents', is_scratched: true as const, win_deduction_cents: 10, deduction_source: 'official' as const },
-        { runner_number: 6, name: 'Early Zero', is_scratched: true as const, win_deduction_cents: 0, deduction_source: 'official' as const },
+        {
+          runner_number: 3,
+          name: 'Ramp It Up',
+          barrier: 15,
+          jockey: 'Unknown',
+          trainer: 'Barry Lockwood',
+          silk_url: 'https://cdn.prod.pricekinetics.com/silks/ramp-it-up_64x64.png',
+          is_scratched: true as const,
+          deduction_status: 'pre_market' as const,
+          win_deduction_cents: 0,
+          place_deduction_cents: 0,
+          deduction_source: 'official' as const,
+          scratch_time_utc: '2026-12-22T01:48:56+00:00',
+        },
+        {
+          runner_number: 6,
+          name: 'Call Da Vinci',
+          barrier: 7,
+          jockey: '',
+          trainer: 'Richard Laming',
+          silk_url: 'https://cdn.prod.pricekinetics.com/silks/call-da-vinci_64x64.png',
+          is_scratched: true as const,
+          deduction_status: 'applied' as const,
+          win_deduction_cents: 15,
+          place_deduction_cents: 13,
+          deduction_source: 'official' as const,
+          scratch_time_utc: '2026-12-24T20:36:56+00:00',
+        },
+        {
+          runner_number: 12,
+          name: 'The Grey One',
+          barrier: 11,
+          jockey: 'Tim Clark',
+          trainer: 'Michael Freedman',
+          silk_url: 'https://cdn.prod.pricekinetics.com/silks/the-grey-one_64x64.png',
+          is_scratched: true as const,
+          deduction_status: 'applied' as const,
+          win_deduction_cents: 12,
+          place_deduction_cents: 12,
+          deduction_source: 'official' as const,
+          scratch_time_utc: '2026-12-25T20:54:47+00:00',
+        },
+        {
+          runner_number: 15,
+          name: 'Zia Maria',
+          barrier: 9,
+          jockey: 'Jade Hampson',
+          trainer: 'Barry Lockwood',
+          silk_url: 'https://cdn.prod.pricekinetics.com/silks/zia-maria_64x64.png',
+          is_scratched: true as const,
+          deduction_status: 'none' as const,
+          win_deduction_cents: 0,
+          place_deduction_cents: 0,
+          pre_scratch_win_odds: 46,
+          deduction_source: 'official' as const,
+          scratch_time_utc: '2026-12-25T21:13:49+00:00',
+        },
       ],
-      scratched_numbers: [3, 4, 5, 6, 8, 9],
+      scratched_numbers: [3, 6, 12, 15, 16, 18],
     } as unknown as RaceDoc;
 
     const summary = buildScratchedRunnersSummary(race);
-    expect(summary.runners.map((r) => r.runner_number)).toEqual([3, 4, 5, 6, 8, 9]);
-    expect(summary.totalWinDeductionCents).toBe(19);
-    expect(summary.summaryText).toBe('6 scratched · Total win deduction: 19c/$');
-    expect(summary.runners.find((r) => r.runner_number === 4)?.deductionBadge).toBe('7c/$ win ded. · 5c/$ pl.');
-    expect(summary.runners.find((r) => r.runner_number === 6)?.deductionBadge).toBe('0c/$ · early scr.');
-    // Missing/null deduction omits c/$ cleanly (never fabricates!)
-    expect(summary.runners.find((r) => r.runner_number === 8)?.deductionBadge).toBeNull();
-    // Legacy scratched_numbers-only entry still surfaces cleanly at the bottom
-    expect(summary.runners.find((r) => r.runner_number === 9)?.name).toBe('Runner #9');
-    expect(summary.runners.find((r) => r.runner_number === 9)?.deductionBadge).toBeNull();
+    expect(summary.runners.map((r) => r.runner_number)).toEqual([3, 6, 12, 15, 16, 18]);
+    expect(summary.totalWinDeductionCents).toBe(27);
+    expect(summary.totalPlaceDeductionCents).toBe(25);
+    expect(summary.hasAnyAppliedDeduction).toBe(true);
+    expect(summary.headerChipText).toBe('Deductions: $0.27 win');
+    expect(summary.summaryText).toBe('6 scratched · Total deductions: $0.27 win · $0.25 place');
+    expect(formatDeductionDollars(27)).toBe('$0.27');
+
+    const r3 = summary.runners.find((r) => r.runner_number === 3)!;
+    expect(r3.deductionStatus).toBe('pre_market');
+    expect(r3.jockey).toBe(''); // 'Unknown' stripped cleanly
+    expect(r3.deductionBadge).toBeNull();
+
+    const r6 = summary.runners.find((r) => r.runner_number === 6)!;
+    expect(r6.deductionStatus).toBe('applied');
+    expect(r6.deductionBadge).toBe('$0.15 win · $0.13 place');
+    expect(r6.scratchTimeLabel).toBe('25 Dec 07:36');
+
+    const r12 = summary.runners.find((r) => r.runner_number === 12)!;
+    expect(r12.deductionStatus).toBe('applied');
+    expect(r12.jockey).toBe('Tim Clark');
+
+    const r15 = summary.runners.find((r) => r.runner_number === 15)!;
+    expect(r15.deductionStatus).toBe('none');
+    expect(r15.deductionBadge).toBe('No deductions');
+
+    const r16 = summary.runners.find((r) => r.runner_number === 16)!;
+    expect(r16.deductionStatus).toBe('unknown');
+    expect(r16.deductionBadge).toBeNull();
+
+    const r18 = summary.runners.find((r) => r.runner_number === 18)!;
+    expect(r18.name).toBe('Runner #18');
+    expect(r18.deductionStatus).toBe('unknown');
+
     // Active partition stays strictly active-only
     expect(partitionAndSortRunners(race.scored_runners, 'rating').active.map((r) => r.runner_number)).toEqual([1, 2]);
+  });
+
+  it('renders neutral muted blank silk outline when scratched silkUrl is missing (never hashed colours), and dimmed real silk when silkUrl exists', () => {
+    const missingHtml = renderToStaticMarkup(
+      createElement(JockeySilk, { runnerName: 'The Grey One', runnerNumber: 12, silkUrl: '', scratched: true })
+    );
+    expect(missingHtml).toContain('data-silk-mode="neutral-outline"');
+    expect(missingHtml).not.toContain('data-silk-mode="svg"');
+    expect(missingHtml).not.toContain('#1B5E20'); // no hashed random palette
+
+    const realHtml = renderToStaticMarkup(
+      createElement(JockeySilk, {
+        runnerName: 'The Grey One',
+        runnerNumber: 12,
+        silkUrl: 'https://cdn.prod.pricekinetics.com/silks/the-grey-one_64x64.png',
+        scratched: true,
+      })
+    );
+    expect(realHtml).toContain('data-silk-mode="image-scratched"');
+    expect(realHtml).toContain('opacity-45');
+    expect(realHtml).toContain('the-grey-one_64x64.png');
   });
 });

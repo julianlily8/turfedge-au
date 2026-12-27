@@ -83,6 +83,10 @@ interface JockeySilkProps {
   silkMeta?: string;
   size?: number;
   className?: string;
+  /** When true: renders real silk dimmed/desaturated, or neutral muted blank silhouette if silkUrl is absent (never hashed colours). */
+  scratched?: boolean;
+  /** Forces neutral blank silhouette when silkUrl is absent instead of hashed fallback colours. */
+  neutralFallback?: boolean;
 }
 
 export function JockeySilk({
@@ -92,6 +96,8 @@ export function JockeySilk({
   silkMeta,
   size = 30,
   className = '',
+  scratched = false,
+  neutralFallback = false,
 }: JockeySilkProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const rawId = useId();
@@ -110,7 +116,7 @@ export function JockeySilk({
         style={{ width: size, height: size }}
         className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-[var(--silk-border)] bg-[var(--silk-bg)] p-0.5 ${className}`}
         title={runnerName}
-        data-silk-mode="image"
+        data-silk-mode={scratched ? 'image-scratched' : 'image'}
       >
         <img
           src={trimmedUrl}
@@ -120,8 +126,62 @@ export function JockeySilk({
           decoding="async"
           referrerPolicy="no-referrer"
           onError={() => setImgFailed(true)}
-          className="h-full w-full object-contain"
+          className={`h-full w-full object-contain ${scratched ? 'opacity-45 grayscale-[35%]' : ''}`}
         />
+      </span>
+    );
+  }
+
+  if (scratched || neutralFallback) {
+    return (
+      <span
+        style={{ width: size, height: size }}
+        className={`inline-flex shrink-0 items-center justify-center rounded-md border border-[var(--silk-border)] bg-[var(--surface-band)] p-0.5 ${className}`}
+        title={runnerName}
+        aria-label={`${runnerName} silk unavailable`}
+        data-silk-mode="neutral-outline"
+      >
+        <svg
+          viewBox="0 0 36 36"
+          width={size - 2}
+          height={size - 2}
+          fill="none"
+          xmlns="http://www.w3.org/2000/svg"
+          role="img"
+        >
+          <path
+            d="M12.5 7.5C12.5 4.3 15 2.5 18 2.5C21 2.5 23.5 4.3 23.5 7.5H12.5Z"
+            fill="var(--surface)"
+            stroke="var(--ink-muted)"
+            strokeOpacity="0.45"
+            strokeWidth="1.1"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M11 11.5L4.5 17L7.4 21.8L10.7 18.6L11 11.5Z"
+            fill="var(--surface)"
+            stroke="var(--ink-muted)"
+            strokeOpacity="0.45"
+            strokeWidth="1.1"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M25 11.5L31.5 17L28.6 21.8L25.3 18.6L25 11.5Z"
+            fill="var(--surface)"
+            stroke="var(--ink-muted)"
+            strokeOpacity="0.45"
+            strokeWidth="1.1"
+            strokeLinejoin="round"
+          />
+          <path
+            d="M11 11.5L14.8 10.5L18 12.6L21.2 10.5L25 11.5L26 32.5H10L11 11.5Z"
+            fill="var(--surface)"
+            stroke="var(--ink-muted)"
+            strokeOpacity="0.45"
+            strokeWidth="1.15"
+            strokeLinejoin="round"
+          />
+        </svg>
       </span>
     );
   }

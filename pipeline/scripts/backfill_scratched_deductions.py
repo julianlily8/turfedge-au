@@ -18,7 +18,10 @@ def _has_existing_scratched_runners(race: Dict[str, Any]) -> bool:
     covered = {
         int(sr.get("runner_number") or 0)
         for sr in existing
-        if isinstance(sr, dict) and int(sr.get("runner_number") or 0) > 0 and sr.get("name")
+        if isinstance(sr, dict)
+        and int(sr.get("runner_number") or 0) > 0
+        and sr.get("name")
+        and sr.get("deduction_status") in ("applied", "none", "pre_market", "unknown")
     }
     return bool(covered) and nums.issubset(covered)
 
@@ -61,9 +64,10 @@ def run_backfill_scratched_deductions(
     target_races.sort(key=lambda r: (str(r.get("date") or ""), str(r.get("meeting_slug") or ""), int(r.get("race_number") or 0)))
 
     if race_id_filter:
+        wanted_ids = {x.strip() for x in str(race_id_filter).split(",") if x.strip()}
         target_races = [
             r for r in target_races
-            if (r.get("race_id") or r.get("_doc_id")) == race_id_filter
+            if (r.get("race_id") or r.get("_doc_id")) in wanted_ids
         ]
     if max_races > 0:
         target_races = target_races[:max_races]
@@ -118,11 +122,15 @@ def run_backfill_scratched_deductions(
 
         scratched_runners_found += len(ev_scr_runners)
         race_ded_cents = 0
+        race_place_ded_cents = 0
         for sr in ev_scr_runners:
             wdc = sr.get("win_deduction_cents")
+            pdc = sr.get("place_deduction_cents")
             if isinstance(wdc, (int, float)):
                 official_deductions_found += 1
                 race_ded_cents += int(wdc)
+            if isinstance(pdc, (int, float)):
+                race_place_ded_cents += int(pdc)
         total_win_deduction_cents_sum += race_ded_cents
 
         patch: Dict[str, Any] = {
@@ -140,18 +148,8 @@ def run_backfill_scratched_deductions(
                         "race_id": rid,
                         "scratched_count": len(ev_scr_runners),
                         "total_win_deduction_cents": race_ded_cents,
-                        "scratched_runners": [
-                            {
-                                "runner_number": sr.get("runner_number"),
-                                "name": sr.get("name"),
-                                "win_deduction_cents": sr.get("win_deduction_cents"),
-                                "place_deduction_cents": sr.get("place_deduction_cents"),
-                                "deduction_source": sr.get("deduction_source"),
-                                "pre_scratch_win_odds": sr.get("pre_scratch_win_odds"),
-                                "scratch_time_utc": sr.get("scratch_time_utc"),
-                            }
-                            for sr in ev_scr_runners
-                        ],
+                        "total_place_deduction_cents": race_place_ded_cents,
+                        "scratched_runners": ev_scr_runners,
                     }
                 )
 

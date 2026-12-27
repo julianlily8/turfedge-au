@@ -669,6 +669,44 @@ class LadbrokesSource:
             trial_runs = self._extract_trials_from_past_runs(all_structured_runs)
             vet_notes = self._extract_vet_notes(form_comment, stewards_notes, race_preview_note)
 
+            raw_jockey = (r.get("jockey") or "").strip()
+            raw_trainer = (r.get("trainer_name") or "").strip()
+            raw_silk_colours = (r.get("silk_colours") or r.get("colours") or "").strip()
+            raw_ded = r.get("deduction")
+            has_official_ded = isinstance(raw_ded, dict) and ("win" in raw_ded or "place" in raw_ded)
+            win_ded_cents: Optional[int] = (
+                int(round(_safe_float(raw_ded.get("win"), 0.0) * 100)) if has_official_ded else None
+            )
+            place_ded_cents: Optional[int] = (
+                int(round(_safe_float(raw_ded.get("place"), 0.0) * 100)) if has_official_ded else None
+            )
+
+            scratch_time_utc: Optional[str] = None
+            raw_epoch = r.get("scratch_time")
+            raw_iso = r.get("scr_time")
+            if raw_epoch is not None and str(raw_epoch).strip().isdigit() and int(str(raw_epoch).strip()) > 1_000_000_000:
+                scratch_time_utc = datetime.fromtimestamp(int(str(raw_epoch).strip()), tz=timezone.utc).isoformat()
+            elif isinstance(raw_iso, str) and raw_iso.strip():
+                s_iso = raw_iso.strip()
+                if s_iso.isdigit() and int(s_iso) > 1_000_000_000:
+                    scratch_time_utc = datetime.fromtimestamp(int(s_iso), tz=timezone.utc).isoformat()
+                else:
+                    try:
+                        parsed_dt = datetime.fromisoformat(s_iso.replace("Z", "+00:00"))
+                        scratch_time_utc = parsed_dt.astimezone(timezone.utc).isoformat()
+                    except ValueError:
+                        scratch_time_utc = None
+
+            if has_official_ded:
+                if (win_ded_cents or 0) > 0 or (place_ded_cents or 0) > 0:
+                    deduction_status = "applied"
+                elif fixed_win > 1.0 or fixed_place > 1.0 or bool(flucs):
+                    deduction_status = "none"
+                else:
+                    deduction_status = "pre_market"
+            else:
+                deduction_status = "unknown"
+
             runners.append(
                 {
                     "entrant_id": r.get("entrant_id") or "",
@@ -676,8 +714,8 @@ class LadbrokesSource:
                     "name": (r.get("name") or "").strip(),
                     "barrier": int(r.get("barrier") or 0),
                     "is_scratched": bool(r.get("is_scratched", False)),
-                    "jockey": (r.get("jockey") or "TBA").strip(),
-                    "trainer": (r.get("trainer_name") or "Unknown").strip(),
+                    "jockey": raw_jockey or "TBA",
+                    "trainer": raw_trainer or "Unknown",
                     "trainer_location": (r.get("trainer_location") or "").strip(),
                     "apprentice_claim_kg": claim_kg,
                     "weight_allocated": allocated_w,
@@ -695,6 +733,7 @@ class LadbrokesSource:
                         else (raw_l20 or "").strip()
                     ),
                     "silk_url": r.get("silk_url_64x64") or r.get("silk_url_128x128") or "",
+                    "silk_colours": raw_silk_colours,
                     "favourite": bool(r.get("favourite", False)),
                     "mover": bool(r.get("mover", False)),
                     "opening_win": opening_win,
@@ -718,25 +757,17 @@ class LadbrokesSource:
                     "past_performance_stats": past_perfs_stats,
                     "jockey_past_performances": jockey_perfs_list,
                     "jockey_stats": jockey_perfs_stats,
+                    "deduction_status": deduction_status,
                     **(
                         {
-                            "win_deduction_cents": int(round(_safe_float((r.get("deduction") or {}).get("win"), 0.0) * 100)),
-                            "place_deduction_cents": int(round(_safe_float((r.get("deduction") or {}).get("place"), 0.0) * 100)),
+                            "win_deduction_cents": win_ded_cents,
+                            "place_deduction_cents": place_ded_cents,
                             "deduction_source": "official",
                         }
-                        if isinstance(r.get("deduction"), dict) and ("win" in r["deduction"] or "place" in r["deduction"])
+                        if has_official_ded
                         else {}
                     ),
-                    **(
-                        {
-                            "scratch_time_utc": datetime.fromtimestamp(
-                                int(r.get("scratch_time") or r.get("scr_time")), tz=timezone.utc
-                            ).isoformat()
-                        }
-                        if str(r.get("scratch_time") or r.get("scr_time") or "").isdigit()
-                        and int(r.get("scratch_time") or r.get("scr_time") or 0) > 1_000_000_000
-                        else {}
-                    ),
+                    **({"scratch_time_utc": scratch_time_utc} if scratch_time_utc else {}),
                 }
             )
 
@@ -749,14 +780,22 @@ class LadbrokesSource:
                 continue
             rn_i = int(rr["runner_number"])
             scratched_numbers.append(rn_i)
+            j_clean = str(rr.get("jockey") or "").strip()
+            if j_clean.lower() in ("unknown", "tba", "not notified", "none"):
+                j_clean = ""
+            t_clean = str(rr.get("trainer") or "").strip()
+            if t_clean.lower() in ("unknown", "none"):
+                t_clean = ""
             s_entry: Dict[str, Any] = {
                 "runner_number": rn_i,
                 "name": rr.get("name") or f"Runner #{rn_i}",
                 "barrier": int(rr.get("barrier") or 0),
-                "jockey": rr.get("jockey") or "",
-                "trainer": rr.get("trainer") or "",
+                "jockey": j_clean,
+                "trainer": t_clean,
                 "silk_url": rr.get("silk_url") or "",
+                "silk_colours": rr.get("silk_colours") or "",
                 "is_scratched": True,
+                "deduction_status": rr.get("deduction_status") or "unknown",
             }
             if rr.get("win_deduction_cents") is not None:
                 s_entry["win_deduction_cents"] = int(rr["win_deduction_cents"])
@@ -767,6 +806,8 @@ class LadbrokesSource:
                 s_entry["scratch_time_utc"] = rr["scratch_time_utc"]
             if float(rr.get("live_win") or 0.0) > 1.0:
                 s_entry["pre_scratch_win_odds"] = round(float(rr["live_win"]), 2)
+            if float(rr.get("live_place") or 0.0) > 1.0:
+                s_entry["pre_scratch_place_odds"] = round(float(rr["live_place"]), 2)
             scratched_runners.append(s_entry)
 
         parsed_results = [

@@ -110,7 +110,10 @@ export interface ScoredRunner {
   place_deduction_cents?: number | null;
   scratch_time_utc?: string | null;
   deduction_source?: 'official' | 'estimated' | null;
+  deduction_status?: DeductionStatus;
 }
+
+export type DeductionStatus = 'applied' | 'none' | 'pre_market' | 'unknown';
 
 export interface ScratchedRunnerInfo {
   runner_number: number;
@@ -119,11 +122,14 @@ export interface ScratchedRunnerInfo {
   jockey?: string;
   trainer?: string;
   silk_url?: string;
+  silk_colours?: string;
   is_scratched: true;
+  deduction_status?: DeductionStatus;
   win_deduction_cents?: number | null;
   place_deduction_cents?: number | null;
   scratch_time_utc?: string | null;
   pre_scratch_win_odds?: number | null;
+  pre_scratch_place_odds?: number | null;
   deduction_source?: 'official' | 'estimated' | null;
 }
 
