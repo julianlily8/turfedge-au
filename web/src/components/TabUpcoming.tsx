@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
 import {
   V1_2_LIVE_START_DATE,
@@ -92,7 +91,6 @@ export function TabUpcoming({
   const [selectedMeetingSlug, setSelectedMeetingSlug] = useState<string>('');
   const [selectedRaceId, setSelectedRaceId] = useState<string>('');
   const [drawerRunner, setDrawerRunner] = useState<ScoredRunner | null>(null);
-  const [showTrackedExotics, setShowTrackedExotics] = useState(false);
   const consumedDeepLinkNonceRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -211,19 +209,6 @@ export function TabUpcoming({
   const topFourRunners = useMemo(
     () => getTopFourRunners(activeRace?.scored_runners || []),
     [activeRace]
-  );
-
-  const isV12Race = Boolean(
-    activeRace &&
-      (activeRace.model_version === 'v1.2' || (activeRace.date && activeRace.date >= '2026-12-22'))
-  );
-
-  const hasAnyExoticsOrQuaddie = Boolean(
-    activeRace &&
-      (activeRace.exotics?.exacta ||
-        activeRace.exotics?.trifecta ||
-        activeRace.exotics?.first4 ||
-        activeMeeting?.quaddie_ticket)
   );
 
   const jumpTime = formatJumpTimeSydney(activeRace?.advertised_start);
@@ -526,89 +511,6 @@ export function TabUpcoming({
               noVigEdges={noVigEdges}
               onSelectRunner={setDrawerRunner}
             />
-
-            {/* Quiet Secondary Tracked Exotics Toggle (Hidden by Default) */}
-            {hasAnyExoticsOrQuaddie && (
-              <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
-                <button
-                  type="button"
-                  onClick={() => setShowTrackedExotics((v) => !v)}
-                  className="flex w-full items-center justify-between bg-[var(--surface-band)] px-4 py-2.5 text-left text-xs font-semibold text-[var(--ink-muted)] transition hover:text-[var(--ink)]"
-                >
-                  <span>Tracked Exotics</span>
-                  <span className="inline-flex items-center gap-1 text-[11px] font-medium">
-                    {showTrackedExotics ? 'Hide' : 'Show'}
-                    {showTrackedExotics ? (
-                      <ChevronUp className="h-3.5 w-3.5" />
-                    ) : (
-                      <ChevronDown className="h-3.5 w-3.5" />
-                    )}
-                  </span>
-                </button>
-
-                {showTrackedExotics && (
-                  <div className="divide-y divide-[var(--hairline)] border-t border-[var(--hairline)] bg-[var(--surface)] px-4">
-                    {(['exacta', 'trifecta', 'first4'] as const).map((k) => {
-                      const ex = activeRace.exotics?.[k];
-                      if (!ex) return null;
-                      return (
-                        <div key={k} className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
-                          <div className="flex items-center gap-2">
-                            <span className="w-16 font-semibold text-[var(--ink)]">{ex.type}</span>
-                            {ex.skipped ? (
-                              <span className="rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]">
-                                Skipped
-                              </span>
-                            ) : (
-                              <span className="font-mono font-semibold text-[var(--rated-text)]">{ex.display}</span>
-                            )}
-                          </div>
-                          <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
-                            {ex.skipped
-                              ? ex.skip_reason || 'Below minimum threshold'
-                              : `${ex.combinations} combos · ${ex.flexi_pct.toFixed(0)}% flexi`}
-                          </span>
-                        </div>
-                      );
-                    })}
-
-                    {activeMeeting.quaddie_ticket && (
-                      <div className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-xs">
-                        <div className="flex items-center gap-2">
-                          <span className="w-16 font-semibold text-[var(--ink)]">Quaddie</span>
-                          <span className="font-mono font-semibold text-[var(--rated-text)]">
-                            {activeMeeting.quaddie_ticket.display}
-                          </span>
-                        </div>
-                        <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
-                          R{activeMeeting.quaddie_ticket.quaddie_races.join('–R')} ·{' '}
-                          {activeMeeting.quaddie_ticket.combinations} combos ·{' '}
-                          {activeMeeting.quaddie_ticket.flexi_pct.toFixed(0)}% flexi
-                        </span>
-                      </div>
-                    )}
-
-                    {!isV12Race && (activeRace.srm_combos || []).length > 0 && (
-                      <div className="py-2.5 text-xs text-[var(--ink-muted)]">
-                        <div className="mb-1.5 font-semibold text-[var(--ink)]">Legacy Same Race Multis</div>
-                        <div className="space-y-1">
-                          {(activeRace.srm_combos || []).map((srm) => (
-                            <div key={srm.leg_count} className="flex items-center justify-between gap-2">
-                              <span>
-                                {srm.label}: {srm.legs.map((l) => `#${l.runner_number} ${l.name}`).join(', ')}
-                              </span>
-                              <span className="tabular-nums font-semibold text-[var(--ink)]">
-                                {srm.skipped ? 'Skipped' : `$${srm.estimated_odds.toFixed(2)}`}
-                              </span>
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
           </div>
         )}
       </div>

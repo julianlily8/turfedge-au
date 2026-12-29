@@ -6,6 +6,7 @@ import {
   extractRaceResultsPodium,
   formatDeductionDollars,
   formatPositionMedal,
+  getFavouriteNumbers,
   partitionAndSortRunners,
 } from './raceViewHelpers';
 import { JockeySilk } from '../components/JockeySilk';
@@ -61,6 +62,8 @@ describe('partitionAndSortRunners', () => {
 
     const byRating = partitionAndSortRunners(runners, 'rating', edges);
     expect(byRating.favRunnerNumber).toBe(2); // scratched #3 ignored!
+    expect(Array.from(byRating.favRunnerNumbers)).toEqual([2]);
+    expect(byRating.favBadgeLabel).toBe('FAV');
     expect(byRating.scratched.map((r) => r.runner_number)).toEqual([3]);
     expect(byRating.active.map((r) => r.runner_number)).toEqual([4, 2, 1]);
 
@@ -68,6 +71,80 @@ describe('partitionAndSortRunners', () => {
     expect(partitionAndSortRunners(runners, 'market', edges).active.map((r) => r.runner_number)).toEqual([2, 4, 1]);
     // r3 (#1) has huge positive edge vs fair (pModel 0.18 vs pNoVig ~0.125/0.83 = 0.15 -> +20%)
     expect(partitionAndSortRunners(runners, 'edge', edges).active[0].runner_number).toBe(1);
+  });
+});
+
+describe('getFavouriteNumbers', () => {
+  it('returns FAV for a sole shortest-priced active runner', () => {
+    const res = getFavouriteNumbers([
+      makeRunner({ runner_number: 1, live_win: 2.4 }),
+      makeRunner({ runner_number: 2, live_win: 3.1 }),
+      makeRunner({ runner_number: 3, live_win: 5.5 }),
+    ]);
+    expect(res.label).toBe('FAV');
+    expect(res.minPrice).toBe(2.4);
+    expect(Array.from(res.numbers)).toEqual([1]);
+  });
+
+  it('returns =FAV for a 2-way equal favourite tie (and respects <0.001 float tolerance)', () => {
+    const runners = [
+      makeRunner({ runner_number: 2, live_win: 2.8 }),
+      makeRunner({ runner_number: 5, live_win: 2.8004 }),
+      makeRunner({ runner_number: 9, live_win: 4.6 }),
+    ];
+    const res = getFavouriteNumbers(runners);
+    expect(res.label).toBe('=FAV');
+    expect(res.minPrice).toBe(2.8);
+    expect(Array.from(res.numbers).sort((a, b) => a - b)).toEqual([2, 5]);
+
+    const parted = partitionAndSortRunners(runners, 'rating');
+    expect(parted.favBadgeLabel).toBe('=FAV');
+    expect(parted.favRunnerNumbers.has(2)).toBe(true);
+    expect(parted.favRunnerNumbers.has(5)).toBe(true);
+    expect(parted.favRunnerNumbers.has(9)).toBe(false);
+  });
+
+  it('returns =FAV for a 3-way equal favourite tie', () => {
+    const res = getFavouriteNumbers([
+      makeRunner({ runner_number: 1, live_win: 3.5 }),
+      makeRunner({ runner_number: 4, live_win: 3.5 }),
+      makeRunner({ runner_number: 7, live_win: 3.5 }),
+      makeRunner({ runner_number: 8, live_win: 6.0 }),
+    ]);
+    expect(res.label).toBe('=FAV');
+    expect(Array.from(res.numbers).sort((a, b) => a - b)).toEqual([1, 4, 7]);
+  });
+
+  it('ignores scratched runners even when priced shorter than active runners', () => {
+    const res = getFavouriteNumbers([
+      makeRunner({ runner_number: 1, live_win: 1.4, is_scratched: true }),
+      makeRunner({ runner_number: 3, live_win: 3.2, is_scratched: false }),
+      makeRunner({ runner_number: 6, live_win: 3.2, is_scratched: false }),
+      makeRunner({ runner_number: 8, live_win: 8.5, is_scratched: false }),
+    ]);
+    expect(res.label).toBe('=FAV');
+    expect(res.minPrice).toBe(3.2);
+    expect(Array.from(res.numbers).sort((a, b) => a - b)).toEqual([3, 6]);
+  });
+
+  it('ignores missing, zero, <= 1.0, or NaN odds cleanly', () => {
+    const empty = getFavouriteNumbers([
+      makeRunner({ runner_number: 1, live_win: 0 }),
+      makeRunner({ runner_number: 2, live_win: 1.0 }),
+      makeRunner({ runner_number: 3, live_win: Number.NaN }),
+      makeRunner({ runner_number: 4, live_win: undefined as unknown as number }),
+    ]);
+    expect(empty.label).toBeNull();
+    expect(empty.minPrice).toBeNull();
+    expect(empty.numbers.size).toBe(0);
+
+    const mixed = getFavouriteNumbers([
+      makeRunner({ runner_number: 1, live_win: 0 }),
+      makeRunner({ runner_number: 2, live_win: 1.0 }),
+      makeRunner({ runner_number: 5, live_win: 4.2 }),
+    ]);
+    expect(mixed.label).toBe('FAV');
+    expect(Array.from(mixed.numbers)).toEqual([5]);
   });
 });
 

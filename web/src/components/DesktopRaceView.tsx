@@ -33,6 +33,7 @@ import {
 import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
 import { RecentStartsList } from './RecentStartsList';
+import { TrackedExoticsAccordion } from './TrackedExoticsAccordion';
 
 interface DesktopRaceViewProps {
   race: RaceDoc;
@@ -73,7 +74,11 @@ export function DesktopRaceView({
   const trackCond = race.track_condition || meeting.track_condition;
   const jumpTime = formatJumpTimeSydney(race.advertised_start);
 
-  const { active: activeRunners, favRunnerNumber } = useMemo(
+  const {
+    active: activeRunners,
+    favRunnerNumbers,
+    favBadgeLabel,
+  } = useMemo(
     () => partitionAndSortRunners(race.scored_runners || [], sortMode, noVigEdges),
     [race.scored_runners, sortMode, noVigEdges]
   );
@@ -256,7 +261,10 @@ export function DesktopRaceView({
         )}
 
         {/* Race Card Table */}
-        <section className="card-lift overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+        <section
+          data-testid="racecard-main-section"
+          className="card-lift overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]"
+        >
           {/* Compact Control Strip */}
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-band)] px-4 py-2.5">
             <div className="flex flex-wrap items-center gap-1.5">
@@ -341,7 +349,7 @@ export function DesktopRaceView({
           <div className="divide-y divide-[var(--hairline)]">
             {activeRunners.map((runner) => {
               const isTopPick = Boolean(winSel && winSel.runner_number === runner.runner_number);
-              const isFav = favRunnerNumber === runner.runner_number;
+              const isFav = favRunnerNumbers.has(runner.runner_number);
               const noVigEdge = noVigEdges.get(runner.runner_number) ?? null;
               const marketMove = classifyRunnerMarketMove(runner, race.scored_runners);
               const tag = getRunnerSingleTag(runner, winSel, noVigEdge, race.scored_runners);
@@ -602,9 +610,12 @@ export function DesktopRaceView({
                         >
                           {runner.live_win > 0 ? `$${runner.live_win.toFixed(2)}` : '—'}
                         </div>
-                        {isFav && (
-                          <span className="mt-1 rounded bg-[#E05A2B]/15 px-1.5 py-0.5 text-[9.5px] font-bold uppercase leading-none text-[var(--brand-coral-text)]">
-                            Fav
+                        {isFav && favBadgeLabel && (
+                          <span
+                            data-testid="fav-badge"
+                            className="mt-1 rounded bg-[#E05A2B]/15 px-1.5 py-0.5 text-[9.5px] font-bold uppercase leading-none text-[var(--brand-coral-text)]"
+                          >
+                            {favBadgeLabel}
                           </span>
                         )}
                         {spVal !== null && (
@@ -791,6 +802,9 @@ export function DesktopRaceView({
             )}
           </div>
         </section>
+
+        {/* Quiet Secondary Tracked Exotics Toggle (Left-Column Width, Collapsed by Default) */}
+        <TrackedExoticsAccordion race={race} meeting={meeting} />
       </div>
 
       {/* RIGHT STICKY SIDEBAR: Formline Top 4 (Unified Preview + Compact 4-Row List) */}

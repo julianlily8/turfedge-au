@@ -4,11 +4,60 @@ import { formatStartMargin } from './recentStarts';
 
 export type RunnerSortMode = 'rating' | 'number' | 'market' | 'edge';
 
+export interface FavouriteSummary {
+  /** Active non-scratched runner numbers tied for the shortest valid live_win (> 1.0) */
+  numbers: Set<number>;
+  /** 'FAV' for a sole favourite, '=FAV' for 2+ equal favourites, or null when no valid odds exist */
+  label: 'FAV' | '=FAV' | null;
+  /** Shortest active live_win price, or null when none */
+  minPrice: number | null;
+}
+
 export interface PartitionedRunners {
   active: ScoredRunner[];
   scratched: ScoredRunner[];
-  /** Lowest-priced active runner (live_win > 1.0); tie-breaks by win prob desc then runner_number asc */
+  /** Primary lowest-priced active runner (live_win > 1.0); tie-breaks by win prob desc then runner_number asc */
   favRunnerNumber: number | null;
+  /** All active runners tied at the shortest live_win (> 1.0) within 0.001 tolerance */
+  favRunnerNumbers: Set<number>;
+  /** Badge text for market favourites: 'FAV' (sole) or '=FAV' (2+ tied) */
+  favBadgeLabel: 'FAV' | '=FAV' | null;
+}
+
+const FAV_PRICE_TOLERANCE = 0.001;
+
+/**
+ * Identifies the shortest-priced active (non-scratched) runner(s) with valid live_win > 1.0.
+ * When 2+ active runners tie within 0.001, returns label '=FAV' and all tied runner numbers.
+ */
+export function getFavouriteNumbers(runners: ScoredRunner[] = []): FavouriteSummary {
+  const numbers = new Set<number>();
+  let minPrice = Number.POSITIVE_INFINITY;
+
+  for (const r of runners) {
+    if (r.is_scratched) continue;
+    const price = r.live_win;
+    if (typeof price !== 'number' || !Number.isFinite(price) || price <= 1.0) continue;
+    if (price < minPrice) {
+      minPrice = price;
+    }
+  }
+
+  if (!Number.isFinite(minPrice)) {
+    return { numbers, label: null, minPrice: null };
+  }
+
+  for (const r of runners) {
+    if (r.is_scratched) continue;
+    const price = r.live_win;
+    if (typeof price !== 'number' || !Number.isFinite(price) || price <= 1.0) continue;
+    if (Math.abs(price - minPrice) < FAV_PRICE_TOLERANCE) {
+      numbers.add(r.runner_number);
+    }
+  }
+
+  const label = numbers.size >= 2 ? '=FAV' : numbers.size === 1 ? 'FAV' : null;
+  return { numbers, label, minPrice };
 }
 
 function winProbOf(r: ScoredRunner): number {
@@ -39,21 +88,19 @@ export function partitionAndSortRunners(
 
   scratched.sort((a, b) => a.runner_number - b.runner_number);
 
-  // Market favourite: shortest live_win > 1.0 among active runners
+  const favSummary = getFavouriteNumbers(activeRaw);
+
+  // Primary favourite (backwards-compatible single runner_number tie-break: win prob desc, runner_number asc)
   let favRunnerNumber: number | null = null;
-  let bestOdds = Number.POSITIVE_INFINITY;
   let bestProb = -1;
   for (const r of activeRaw) {
-    if (typeof r.live_win !== 'number' || r.live_win <= 1.0) continue;
+    if (!favSummary.numbers.has(r.runner_number)) continue;
     const p = winProbOf(r);
     if (
-      r.live_win < bestOdds - 1e-6 ||
-      (Math.abs(r.live_win - bestOdds) <= 1e-6 &&
-        (p > bestProb + 1e-6 ||
-          (Math.abs(p - bestProb) <= 1e-6 &&
-            (favRunnerNumber === null || r.runner_number < favRunnerNumber))))
+      favRunnerNumber === null ||
+      p > bestProb + 1e-6 ||
+      (Math.abs(p - bestProb) <= 1e-6 && r.runner_number < favRunnerNumber)
     ) {
-      bestOdds = r.live_win;
       bestProb = p;
       favRunnerNumber = r.runner_number;
     }
@@ -84,7 +131,13 @@ export function partitionAndSortRunners(
     return a.runner_number - b.runner_number;
   });
 
-  return { active, scratched, favRunnerNumber };
+  return {
+    active,
+    scratched,
+    favRunnerNumber,
+    favRunnerNumbers: favSummary.numbers,
+    favBadgeLabel: favSummary.label,
+  };
 }
 
 export interface NormalizedScratchedRunner {

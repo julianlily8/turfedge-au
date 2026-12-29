@@ -39,6 +39,7 @@ import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
 import { RecentStartsList } from './RecentStartsList';
+import { TrackedExoticsAccordion } from './TrackedExoticsAccordion';
 
 interface MobileRaceViewProps {
   dates: string[];
@@ -118,7 +119,11 @@ export function MobileRaceView({
     setResultedTab('results');
   }, [activeRace?.race_id]);
 
-  const { active: activeRunners, favRunnerNumber } = useMemo(
+  const {
+    active: activeRunners,
+    favRunnerNumbers,
+    favBadgeLabel,
+  } = useMemo(
     () => partitionAndSortRunners(activeRace?.scored_runners || [], sortMode, noVigEdges),
     [activeRace?.scored_runners, sortMode, noVigEdges]
   );
@@ -318,7 +323,7 @@ export function MobileRaceView({
         {/* Card-Per-Runner List */}
         {activeRunners.map((runner) => {
           const isTopPick = Boolean(winSel && winSel.runner_number === runner.runner_number);
-          const isFav = favRunnerNumber === runner.runner_number;
+          const isFav = favRunnerNumbers.has(runner.runner_number);
           const noVigEdge = noVigEdges.get(runner.runner_number) ?? null;
           const formStr = formatFormString(runner.last_twenty_starts);
           const finishPos = finishPosByRunner.get(runner.runner_number);
@@ -429,9 +434,12 @@ export function MobileRaceView({
                     <div className="font-display flex h-[38px] w-full items-center justify-center rounded bg-[var(--market-pill)] text-[14px] font-bold text-[var(--ink)]">
                       {runner.live_win > 0 ? `$${runner.live_win.toFixed(2)}` : '—'}
                     </div>
-                    {isFav && (
-                      <span className="mt-1 rounded bg-[#E05A2B]/15 px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-[var(--brand-coral-text)]">
-                        Fav
+                    {isFav && favBadgeLabel && (
+                      <span
+                        data-testid="fav-badge"
+                        className="mt-1 rounded bg-[#E05A2B]/15 px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-[var(--brand-coral-text)]"
+                      >
+                        {favBadgeLabel}
                       </span>
                     )}
                     {spVal !== null && (
@@ -1110,6 +1118,9 @@ export function MobileRaceView({
               {renderRunnerCards()}
             </div>
           )}
+
+          {/* Tracked Exotics Accordion (Collapsed by Default, Mobile Full-Width) */}
+          <TrackedExoticsAccordion race={activeRace} meeting={activeMeeting} compact />
         </>
       )}
     </div>
