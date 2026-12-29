@@ -554,8 +554,16 @@ def run_morning_ingest(
                     continue
                 if ra_rec.get("past_runs") and not r.get("past_performances"):
                     r["past_performances"] = list(ra_rec["past_runs"])
-                for rk in ("last_run_date", "days_since_last_run", "career_starts", "is_debutant", "recent_history"):
-                    if ra_rec.get(rk) is not None and r.get(rk) in (None, "", []):
+                for rk in (
+                    "last_run_date",
+                    "days_since_last_run",
+                    "career_starts",
+                    "is_debutant",
+                    "recent_history",
+                    "form_stats",
+                    "ra_horsecode",
+                ):
+                    if ra_rec.get(rk) is not None and r.get(rk) in (None, "", [], {}):
                         r[rk] = ra_rec[rk]
                 if not r.get("last_run_date") and ra_rec.get("past_runs"):
                     r["last_run_date"] = ra_rec["past_runs"][0].get("date")

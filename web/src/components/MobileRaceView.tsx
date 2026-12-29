@@ -15,7 +15,6 @@ import {
   normalizePersonName,
 } from '../lib/plainLabels';
 import {
-  buildRunnerSelectionBlurb,
   buildUnifiedRacePreview,
   formatTopFourSelections,
   getDisplayCompositeScore,
@@ -35,10 +34,11 @@ import {
   isReassessedBackdatedDoc,
   type HistoryScope,
 } from '../lib/historyScope';
+import { FullFormCard } from './FullFormCard';
 import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
-import { RecentStartsList } from './RecentStartsList';
+import { SpeedMapAccordion } from './SpeedMapAccordion';
 import { TrackedExoticsAccordion } from './TrackedExoticsAccordion';
 
 interface MobileRaceViewProps {
@@ -561,34 +561,15 @@ export function MobileRaceView({
                 </div>
               )}
 
-              {/* Optional Expand Form Blurb Strip + Latest 5 Structured Recent Starts */}
+              {/* Full Sportsbet-Style Form Card (Expand Form) */}
               {expandForm && (
-                <div className="border-t border-[var(--hairline)]/70 bg-[var(--surface-band)] px-3 py-2.5 text-xs">
-                  <p className="leading-relaxed text-[var(--ink-muted)]">
-                    {buildRunnerSelectionBlurb(runner, { trackCondition: trackCond })}
-                  </p>
-                  {formatRunnerFlucStrip(runner) && (
-                    <div className="mt-1.5 text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
-                      <span className="font-semibold text-[var(--ink)]">Flucs: </span>
-                      {formatRunnerFlucStrip(runner)}
-                    </div>
-                  )}
-                  <div className="mt-2">
-                    <RecentStartsList
-                      runner={runner}
-                      raceDateIso={activeRace.date || ''}
-                      maxStarts={5}
-                      compact
-                    />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => onSelectRunner(runner)}
-                    className="mt-1.5 inline-flex min-h-[34px] items-center text-xs font-semibold text-[var(--rated-text)]"
-                  >
-                    Full Breakdown →
-                  </button>
-                </div>
+                <FullFormCard
+                  runner={runner}
+                  race={activeRace}
+                  trackCondition={trackCond}
+                  onOpenBreakdown={onSelectRunner}
+                  compact
+                />
               )}
             </div>
           );
@@ -656,21 +637,21 @@ export function MobileRaceView({
                     <div className="shrink-0 text-right tabular-nums">
                       {runner.deductionStatus === 'applied' ? (
                         <>
-                          <div className="font-display text-xs font-bold leading-snug text-[var(--ink-muted)]">
+                          <div className="font-display whitespace-nowrap text-xs font-bold leading-snug text-[var(--ink-muted)]">
                             {hasWinDed ? `${formatDeductionDollars(runner.winDeductionCents)} W` : ''}
                             {hasWinDed && hasPlaceDed ? ' · ' : ''}
                             {hasPlaceDed ? `${formatDeductionDollars(runner.placeDeductionCents)} P` : ''}
                           </div>
-                          <div className="text-[9.5px] font-medium text-[var(--ink-muted)]/80">
+                          <div className="whitespace-nowrap text-[9.5px] font-medium text-[var(--ink-muted)]/80">
                             Deductions applied
                           </div>
                         </>
                       ) : runner.deductionStatus === 'none' ? (
-                        <span className="text-[11px] font-medium text-[var(--ink-muted)]/85">
+                        <span className="whitespace-nowrap text-[11px] font-medium text-[var(--ink-muted)]/85">
                           No deductions
                         </span>
                       ) : (
-                        <span className="text-[11px] font-medium text-[var(--ink-muted)]/75">
+                        <span className="whitespace-nowrap text-[11px] font-medium text-[var(--ink-muted)]/75">
                           Scratched
                         </span>
                       )}
@@ -1121,6 +1102,14 @@ export function MobileRaceView({
 
           {/* Tracked Exotics Accordion (Collapsed by Default, Mobile Full-Width) */}
           <TrackedExoticsAccordion race={activeRace} meeting={activeMeeting} compact />
+
+          {/* Speed Map Accordion (Collapsed by Default, Mobile Full-Width) */}
+          <SpeedMapAccordion
+            race={activeRace}
+            meeting={activeMeeting}
+            onSelectRunner={onSelectRunner}
+            compact
+          />
         </>
       )}
     </div>

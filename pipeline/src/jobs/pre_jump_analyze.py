@@ -240,6 +240,9 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             "career_starts",
             "is_debutant",
             "recent_history",
+            "form_stats",
+            "ra_horsecode",
+            "colour",
             "price_flucs",
             "price_history",
         )
@@ -292,7 +295,7 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 elif runner["opening_win"] <= 1.0 and runner["live_win"] > 1.0:
                     runner["opening_win"] = runner["live_win"]
                 for ek in enrichment_keys:
-                    if prior.get(ek) is not None and runner.get(ek) in (None, "", []):
+                    if prior.get(ek) is not None and runner.get(ek) in (None, "", [], {}):
                         runner[ek] = prior[ek]
                 # Non-fatally merge multi-point flucs and append live snapshot to price_history
                 try:
@@ -321,8 +324,16 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                     if isinstance(ra_rec, dict):
                         if ra_rec.get("past_runs") and not runner.get("past_performances"):
                             runner["past_performances"] = list(ra_rec["past_runs"])
-                        for rk in ("last_run_date", "days_since_last_run", "career_starts", "is_debutant", "recent_history"):
-                            if ra_rec.get(rk) is not None and runner.get(rk) in (None, "", []):
+                        for rk in (
+                            "last_run_date",
+                            "days_since_last_run",
+                            "career_starts",
+                            "is_debutant",
+                            "recent_history",
+                            "form_stats",
+                            "ra_horsecode",
+                        ):
+                            if ra_rec.get(rk) is not None and runner.get(rk) in (None, "", [], {}):
                                 runner[rk] = ra_rec[rk]
 
             live_ev["date"] = date_str

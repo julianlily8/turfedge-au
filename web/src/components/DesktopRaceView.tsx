@@ -7,7 +7,6 @@ import {
   formatFlucStepTooltip,
   formatFormString,
   formatJumpTimeSydney,
-  formatRunnerFlucStrip,
   formatSkipLabel,
   getRunnerFlucSteps,
   getRunnerIntermediateFlucSteps,
@@ -15,7 +14,6 @@ import {
   normalizePersonName,
 } from '../lib/plainLabels';
 import {
-  buildRunnerSelectionBlurb,
   buildUnifiedRacePreview,
   formatTopFourSelections,
   getDisplayCompositeScore,
@@ -30,9 +28,10 @@ import {
   type PodiumRow,
   type RunnerSortMode,
 } from '../lib/raceViewHelpers';
+import { FullFormCard } from './FullFormCard';
 import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
-import { RecentStartsList } from './RecentStartsList';
+import { SpeedMapAccordion } from './SpeedMapAccordion';
 import { TrackedExoticsAccordion } from './TrackedExoticsAccordion';
 
 interface DesktopRaceViewProps {
@@ -367,11 +366,6 @@ export function DesktopRaceView({
                 (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
                 Boolean(isTopPick && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
 
-              // Inline Expand Form snippet
-              const inlineBlurb = expandForm
-                ? buildRunnerSelectionBlurb(runner, { trackCondition: trackCond })
-                : '';
-
               return (
                 <div
                   key={runner.runner_number}
@@ -651,38 +645,14 @@ export function DesktopRaceView({
                     </div>
                   </div>
 
-                  {/* Inline Expand Form Panel */}
+                  {/* Full Sportsbet-Style Form Card (Expand Form) */}
                   {expandForm && (
-                    <div className="border-t border-[var(--hairline)]/60 bg-[var(--surface-band)] px-4 py-3 pl-[58px] text-xs">
-                      <p className="leading-relaxed text-[var(--ink-muted)]">{inlineBlurb}</p>
-                      {formatRunnerFlucStrip(runner) && (
-                        <div className="mt-1.5 text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
-                          <span className="font-semibold text-[var(--ink)]">Flucs: </span>
-                          {formatRunnerFlucStrip(runner)}
-                        </div>
-                      )}
-                      <div className="mt-2.5">
-                        <RecentStartsList
-                          runner={runner}
-                          raceDateIso={race.date || ''}
-                          maxStarts={5}
-                          compact
-                          singleLineDesktop
-                        />
-                      </div>
-                      <div className="mt-2 flex justify-end">
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onSelectRunner(runner);
-                          }}
-                          className="shrink-0 font-semibold text-[var(--rated-text)] hover:underline"
-                        >
-                          Full Breakdown →
-                        </button>
-                      </div>
-                    </div>
+                    <FullFormCard
+                      runner={runner}
+                      race={race}
+                      trackCondition={trackCond}
+                      onOpenBreakdown={onSelectRunner}
+                    />
                   )}
                 </div>
               );
@@ -694,9 +664,9 @@ export function DesktopRaceView({
                 <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)]/80 bg-[var(--surface-band)] px-4 py-1.5 text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
                   <span>Scratched ({scratchedRunners.length})</span>
                   {scratchedSummary.hasAnyAppliedDeduction && (
-                    <div className="flex shrink-0 items-center gap-1.5 pr-5 text-center xl:gap-2">
-                      <span className="w-[64px] xl:w-[68px]">Win</span>
-                      <span className="w-[64px] xl:w-[68px]">Place</span>
+                    <div className="mr-5 flex w-[134px] shrink-0 items-center justify-end gap-1.5 text-right tabular-nums xl:w-[144px] xl:gap-2">
+                      <span className="w-[64px] text-right xl:w-[68px]">Win</span>
+                      <span className="w-[64px] text-right xl:w-[68px]">Place</span>
                     </div>
                   )}
                 </div>
@@ -744,33 +714,41 @@ export function DesktopRaceView({
                           </div>
                         </div>
 
-                        <div className="flex shrink-0 flex-col items-end pr-5 tabular-nums">
+                        <div
+                          data-testid={`scratched-deductions-col-${runner.runner_number}`}
+                          className="mr-5 flex w-[134px] shrink-0 flex-col items-end text-right tabular-nums xl:w-[144px]"
+                        >
                           {runner.deductionStatus === 'applied' ? (
                             <>
-                              <div className="flex items-center gap-1.5 text-center xl:gap-2">
-                                <span className="font-display w-[64px] text-sm font-bold text-[var(--ink-muted)] xl:w-[68px]">
+                              <div className="flex w-full items-center justify-end gap-1.5 xl:gap-2">
+                                <span className="font-display w-[64px] text-right text-sm font-bold text-[var(--ink-muted)] xl:w-[68px]">
                                   {hasWinDed ? formatDeductionDollars(runner.winDeductionCents) : '—'}
                                 </span>
                                 {hasPlaceDed ? (
-                                  <span className="font-display w-[64px] text-sm font-bold text-[var(--ink-muted)] xl:w-[68px]">
+                                  <span className="font-display w-[64px] text-right text-sm font-bold text-[var(--ink-muted)] xl:w-[68px]">
                                     {formatDeductionDollars(runner.placeDeductionCents)}
                                   </span>
                                 ) : (
                                   scratchedSummary.hasAnyAppliedDeduction && (
-                                    <span className="w-[64px] text-xs text-[var(--ink-muted)]/60 xl:w-[68px]">—</span>
+                                    <span className="w-[64px] text-right text-xs text-[var(--ink-muted)]/60 xl:w-[68px]">
+                                      —
+                                    </span>
                                   )
                                 )}
                               </div>
-                              <span className="mt-0.5 text-[10px] font-medium text-[var(--ink-muted)]/80">
+                              <span
+                                data-testid="deductions-applied-label"
+                                className="mt-0.5 block w-full text-right text-[10px] font-medium whitespace-nowrap text-[var(--ink-muted)]/80"
+                              >
                                 Deductions applied
                               </span>
                             </>
                           ) : runner.deductionStatus === 'none' ? (
-                            <span className="text-xs font-medium text-[var(--ink-muted)]/85">
+                            <span className="block w-full text-right text-xs font-medium whitespace-nowrap text-[var(--ink-muted)]/85">
                               No deductions
                             </span>
                           ) : (
-                            <span className="text-xs font-medium text-[var(--ink-muted)]/75">
+                            <span className="block w-full text-right text-xs font-medium whitespace-nowrap text-[var(--ink-muted)]/75">
                               Scratched
                             </span>
                           )}
@@ -805,6 +783,9 @@ export function DesktopRaceView({
 
         {/* Quiet Secondary Tracked Exotics Toggle (Left-Column Width, Collapsed by Default) */}
         <TrackedExoticsAccordion race={race} meeting={meeting} />
+
+        {/* Expandable Speed Map Accordion (Left-Column Width, Collapsed by Default) */}
+        <SpeedMapAccordion race={race} meeting={meeting} onSelectRunner={onSelectRunner} />
       </div>
 
       {/* RIGHT STICKY SIDEBAR: Formline Top 4 (Unified Preview + Compact 4-Row List) */}
@@ -864,10 +845,6 @@ export function DesktopRaceView({
                 race.final_sp_by_runner?.[String(runner.runner_number)] ??
                 race.final_sp_by_runner?.[runner.runner_number as unknown as string];
               const spVal = isResulted && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
-              const inlineFlucStrip = formatRunnerFlucStrip(runner, { maxPoints: 5 });
-              const isUnderMinFloor =
-                (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
-                Boolean(isFirst && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
               const isSkippedTop = Boolean(
                 isFirst && winSel && winSel.runner_number === runner.runner_number && winSel.skipped
               );

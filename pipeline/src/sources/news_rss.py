@@ -450,6 +450,11 @@ def archive_pre_race_intel(
             }
             if rec.get("recent_history"):
                 out_rec["recent_history"] = list(rec["recent_history"])[:10]
+            if rec.get("form_stats"):
+                out_rec["form_stats"] = dict(rec["form_stats"])
+            hc_val = rec.get("ra_horsecode") or rec.get("horsecode")
+            if hc_val:
+                out_rec["ra_horsecode"] = str(hc_val)
             return out_rec
 
         compact_by_rn: Dict[str, Any] = {}

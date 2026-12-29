@@ -1,0 +1,362 @@
+import { describe, it, expect } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import {
+  buildBioSummary,
+  cleanSpeedmapData,
+  computeCareerSummary,
+  computeRacePace,
+  formatStatBucket,
+  getActiveConditionStatKey,
+  inferPrepRunNumber,
+} from './formCardHelpers';
+import { FullFormCard } from '../components/FullFormCard';
+import { SpeedMapAccordion } from '../components/SpeedMapAccordion';
+import { DesktopRaceView } from '../components/DesktopRaceView';
+import { buildExpandedDetailRows } from '../components/RecentStartsList';
+import { computeRaceNoVigEdges } from './modelMetrics';
+import type { MeetingDoc, RaceDoc, ScoredRunner } from './types';
+
+function makeRunner(overrides: Partial<ScoredRunner>): ScoredRunner {
+  return {
+    rank: 1,
+    runner_number: 1,
+    name: 'Alpha',
+    barrier: 1,
+    jockey: 'J. McDonald',
+    trainer: 'C. Waller',
+    apprentice_claim_kg: 0,
+    weight_allocated: 57,
+    weight_carried: 57,
+    gear: '',
+    sire: 'Pinatubo (IRE)',
+    dam: 'Muy Bien (AUS)',
+    last_twenty_starts: '339x7023x',
+    opening_win: 4.5,
+    live_win: 4.2,
+    rated_price: 3.9,
+    is_value_overlay: false,
+    edge_pct: 0,
+    speedmap_label: 'Backmarker',
+    settling_lengths: 2,
+    composite_score: 56.4,
+    market_fluc: {
+      opening_win: 4.5,
+      live_win: 4.2,
+      opening_implied_prob: 22.2,
+      live_implied_prob: 23.8,
+      implied_prob_delta_pct: 1.6,
+      fluc_pct: 7.1,
+      direction: 'Firmer',
+    },
+    probabilities: { win: 0.25, top2: 0.5, top3: 0.7, top4: 0.8, top10: 1 },
+    audit_23pt: [],
+    ...overrides,
+  };
+}
+
+const SAMPLE_MEETING: MeetingDoc = {
+  meeting_slug: 'yarra-valley',
+  date: '2026-12-29',
+  name: 'Yarra Valley',
+  display_name: 'Yarra Valley',
+  state: 'VIC',
+  tier: 'Provincial',
+  track_condition: 'Good4',
+  track_condition_band: 'Good',
+  rail_position: 'True',
+  quaddie_races: [],
+  race_count: 8,
+} as unknown as MeetingDoc;
+
+describe('formCardHelpers', () => {
+  it('standardizes JCKY/TRNR and JCKY/HORSE buckets to S: W-2-3 and handles missing buckets', () => {
+    expect(
+      formatStatBucket({
+        number_of_starts: 179,
+        number_of_wins: 24,
+        number_of_seconds: 21,
+        number_of_thirds: 19,
+      })
+    ).toBe('179: 24-21-19');
+    expect(formatStatBucket(undefined)).toBe('—');
+  });
+
+  it('maps empty and invalid settling labels strictly to No settling data and excludes them from Pace calculation', () => {
+    expect(cleanSpeedmapData('', null)).toEqual({ label: 'No settling data', pct: null, hasData: false });
+    expect(cleanSpeedmapData('invalid settling lengths', 1)).toEqual({
+      label: 'No settling data',
+      pct: null,
+      hasData: false,
+    });
+    const back = cleanSpeedmapData('Backmarker', 2);
+    expect(back.hasData).toBe(true);
+    expect(back.label).toBe('Backmarker');
+    expect(back.pct).toBeCloseTo(11.11, 1);
+
+    // Fewer than 3 mapped active runners -> Pace: —
+    const mostlyDebutants = [
+      makeRunner({ runner_number: 1, speedmap_label: 'Leader', settling_lengths: 9 }),
+      makeRunner({ runner_number: 2, speedmap_label: '', settling_lengths: null }),
+      makeRunner({ runner_number: 3, speedmap_label: 'invalid settling lengths', settling_lengths: 1 }),
+    ];
+    expect(computeRacePace(mostlyDebutants)).toBe('—');
+
+    // Mapped slow race (no leaders or on-pace)
+    const slowField = [
+      makeRunner({ runner_number: 1, speedmap_label: 'Midfield', settling_lengths: 5 }),
+      makeRunner({ runner_number: 2, speedmap_label: 'Backmarker', settling_lengths: 2 }),
+      makeRunner({ runner_number: 3, speedmap_label: 'Off Midfield', settling_lengths: 3 }),
+      makeRunner({ runner_number: 4, speedmap_label: '', settling_lengths: null }),
+    ];
+    expect(computeRacePace(slowField)).toBe('Slow');
+
+    // Mapped fast race (4 front-runners)
+    const fastField = [
+      makeRunner({ runner_number: 1, speedmap_label: 'Leader', settling_lengths: 9 }),
+      makeRunner({ runner_number: 2, speedmap_label: 'Leader', settling_lengths: 8 }),
+      makeRunner({ runner_number: 3, speedmap_label: 'Pace', settling_lengths: 7 }),
+      makeRunner({ runner_number: 4, speedmap_label: 'Pace', settling_lengths: 7 }),
+    ];
+    expect(computeRacePace(fastField)).toBe('Fast');
+  });
+
+  it('builds Bio cleanly with or without colour, infers prep count, and matches active track condition', () => {
+    expect(buildBioSummary(makeRunner({ age: 3, colour: 'Bay', sex: 'F' }))).toBe('3yo Bay Filly');
+    expect(buildBioSummary(makeRunner({ age: 4, colour: undefined, sex: 'G' }))).toBe('4yo Gelding');
+    expect(inferPrepRunNumber(makeRunner({ last_twenty_starts: '339x7023x' }), 118)).toBe(1);
+    expect(inferPrepRunNumber(makeRunner({ last_twenty_starts: '4x22' }), 14)).toBe(3);
+    expect(getActiveConditionStatKey('Soft6')).toBe('soft');
+    expect(getActiveConditionStatKey('Good4')).toBe('good');
+    expect(getActiveConditionStatKey('Synthetic')).toBe('synthetic');
+  });
+});
+
+describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
+  it('renders FullFormCard gracefully on legacy docs without form_stats or colour, and shows JCKY/TRNR as S: W-2-3', () => {
+    const legacyRunner = makeRunner({
+      runner_number: 2,
+      name: 'Fine Sierra',
+      age: 3,
+      sex: 'F',
+      colour: undefined,
+      form_stats: undefined,
+      prize_money: 39450,
+      jockey_stats: {
+        trainer: { number_of_starts: 179, number_of_wins: 24, number_of_seconds: 21, number_of_thirds: 19 },
+      },
+      past_performance_stats: {
+        jockey: { number_of_starts: 1, number_of_wins: 0, number_of_seconds: 0, number_of_thirds: 0 },
+      },
+      recent_history: [
+        {
+          type: 'race',
+          date: '2026-09-02',
+          track: 'SANH',
+          distance_m: 1300,
+          track_condition: 'Good4',
+          finish_pos: 3,
+          field_size: 11,
+          margin_l: 1.4,
+          starting_price: 8.5,
+        },
+      ],
+    });
+    const race = {
+      race_id: 'r1',
+      date: '2026-12-29',
+      distance: 1200,
+      track_condition: 'Good4',
+      scored_runners: [legacyRunner],
+    } as unknown as RaceDoc;
+
+    const career = computeCareerSummary(legacyRunner);
+    expect(career.careerText).toBe('7: 0-1-3');
+
+    const html = renderToStaticMarkup(
+      createElement(FullFormCard, {
+        runner: legacyRunner,
+        race,
+        trackCondition: 'Good4',
+        onOpenBreakdown: () => {},
+      })
+    );
+    expect(html).toContain('3yo Filly');
+    expect(html).toContain('179: 24-21-19');
+    expect(html).toContain('1: 0-0-0');
+    expect(html).toContain('56 / 100');
+    expect(html).toContain('SANH');
+    // Missing RA splits render cleanly as — (never undefined/NaN)
+    expect(html).not.toContain('undefined');
+    expect(html).not.toContain('NaN');
+  });
+
+  it('orders SpeedMapAccordion strictly by Barrier, displays No settling data, renders =FAV ties, and lists ALL scratched runners', () => {
+    const rBar7 = makeRunner({
+      runner_number: 5,
+      name: 'Monumentum',
+      barrier: 7,
+      live_win: 3.5,
+      speedmap_label: 'Off Pace',
+      settling_lengths: 6,
+    });
+    const rBar1 = makeRunner({
+      runner_number: 7,
+      name: 'Oman',
+      barrier: 1,
+      live_win: 7.0,
+      speedmap_label: 'Midfield',
+      settling_lengths: 4,
+    });
+    const rBar4Debut = makeRunner({
+      runner_number: 11,
+      name: 'Vale Of Tralee',
+      barrier: 4,
+      live_win: 3.5,
+      speedmap_label: '',
+      settling_lengths: null,
+    });
+    const rBar9 = makeRunner({
+      runner_number: 10,
+      name: 'Shinsiena',
+      barrier: 9,
+      live_win: 8.5,
+      speedmap_label: 'Backmarker',
+      settling_lengths: 2,
+    });
+
+    const race = {
+      race_id: 'yv-r1',
+      date: '2026-12-29',
+      distance: 1200,
+      track_condition: 'Good4',
+      scored_runners: [rBar7, rBar1, rBar4Debut, rBar9],
+      scratched_runners: [
+        { runner_number: 1, name: 'Bossy Babe', barrier: 12, is_scratched: true, deduction_status: 'none' },
+        { runner_number: 3, name: 'Fire Of Kumari', barrier: 13, is_scratched: true, deduction_status: 'unknown' },
+        { runner_number: 8, name: 'Our Broadway Belle', barrier: 2, is_scratched: true, deduction_status: 'applied', win_deduction_cents: 10, place_deduction_cents: 10 },
+      ],
+    } as unknown as RaceDoc;
+
+    const html = renderToStaticMarkup(
+      createElement(SpeedMapAccordion, {
+        race,
+        meeting: SAMPLE_MEETING,
+        defaultOpen: true,
+      })
+    );
+
+    // Barrier order: Bar 1 (#7) -> Bar 4 (#11) -> Bar 7 (#5) -> Bar 9 (#10)
+    const idx7 = html.indexOf('speed-map-row-7');
+    const idx11 = html.indexOf('speed-map-row-11');
+    const idx5 = html.indexOf('speed-map-row-5');
+    const idx10 = html.indexOf('speed-map-row-10');
+    expect(idx7).toBeGreaterThan(-1);
+    expect(idx7).toBeLessThan(idx11);
+    expect(idx11).toBeLessThan(idx5);
+    expect(idx5).toBeLessThan(idx10);
+
+    // Debutant shows No settling data, NOT Midfield
+    expect(html).toContain('No settling data');
+    // 2-way $3.50 tie renders =FAV
+    expect(html).toContain('=FAV');
+    // Pace computed strictly from mapped runners (3 mapped: Off Pace, Midfield, Backmarker -> Slow)
+    expect(html).toContain('Pace: Slow');
+    // ALL 3 scratched runners listed at bottom
+    expect(html).toContain('Scratched (3)');
+    expect(html).toContain('speed-map-scratched-1');
+    expect(html).toContain('speed-map-scratched-3');
+    expect(html).toContain('speed-map-scratched-8');
+  });
+
+  it('spans Deductions applied cleanly across combined WIN + PLACE width on DesktopRaceView', () => {
+    const active = [
+      makeRunner({ runner_number: 1, name: 'Active One', live_win: 2.5 }),
+      makeRunner({ runner_number: 2, name: 'Active Two', live_win: 4.0 }),
+    ];
+    const race = {
+      race_id: 'ded-r1',
+      date: '2026-12-29',
+      distance: 1100,
+      track_condition: 'Good4',
+      scored_runners: active,
+      scratched_runners: [
+        {
+          runner_number: 4,
+          name: 'Able Choices',
+          barrier: 4,
+          jockey: 'Tom Sherry',
+          trainer: 'C. Waller',
+          is_scratched: true,
+          deduction_status: 'applied',
+          win_deduction_cents: 5,
+          place_deduction_cents: 6,
+          deduction_source: 'official',
+        },
+      ],
+    } as unknown as RaceDoc;
+
+    const html = renderToStaticMarkup(
+      createElement(DesktopRaceView, {
+        race,
+        meeting: SAMPLE_MEETING,
+        topFourRunners: active,
+        noVigEdges: computeRaceNoVigEdges(active),
+        onSelectRunner: () => {},
+      })
+    );
+    expect(html).toContain('data-testid="scratched-deductions-col-4"');
+    expect(html).toContain('w-[134px]');
+    expect(html).toContain('data-testid="deductions-applied-label"');
+    expect(html).toContain('w-full text-right');
+    expect(html).toContain('data-testid="speed-map-accordion"');
+  });
+
+  it('builds Sportsbet-style expanded Recent Starts rows, omits null fields, and falls back from Last 600m to In-Running', () => {
+    const full = buildExpandedDetailRows({
+      type: 'race',
+      date: '2026-09-02',
+      track: 'SANH',
+      distance_m: 1300,
+      finish_pos: 3,
+      field_size: 11,
+      margin_l: 1.4,
+      jockey: 'L Nolen',
+      claim_kg: 2,
+      weight_kg: 57,
+      barrier: 6,
+      starting_price: 8.5,
+      class_label: '3YF Mdn',
+      race_time: '1:17.84',
+      last_600m: '35.12',
+      winner_name: 'Keepsake',
+      winner_weight_kg: 57,
+      second_place_name: 'Silver Halo',
+      second_weight_kg: 56.5,
+      prize_money: 55000,
+      pos_800m: 8,
+      pos_400m: 7,
+    });
+    expect(full.row1.map((c) => c.label)).toEqual(['Margin', 'Jockey', 'Weight', 'Barrier', 'SP']);
+    expect(full.row1[1].value).toBe('L Nolen (a2kg)');
+    expect(full.row2.map((c) => c.label)).toEqual(['Class', 'Time', 'Last 600m', '1st', '2nd']);
+    expect(full.row2[3].value).toBe('Keepsake (57.0kg)');
+    expect(full.footerNote).toContain('Prize $55,000');
+    expect(full.footerNote).toContain('800m: 8th · 400m: 7th');
+
+    // Missing last_600m falls back to In-Running; null fields strictly omitted (never empty labels!)
+    const sparse = buildExpandedDetailRows({
+      type: 'race',
+      date: '2026-08-18',
+      track: 'CRAN',
+      finish_pos: 2,
+      margin_l: 0.5,
+      pos_800m: 7,
+      pos_400m: 5,
+    });
+    expect(sparse.row1.map((c) => c.label)).toEqual(['Margin']);
+    expect(sparse.row2.map((c) => c.label)).toEqual(['In-Running']);
+    expect(sparse.row2[0].value).toBe('800m: 7th · 400m: 5th');
+    expect(sparse.footerNote).toBeNull();
+  });
+});

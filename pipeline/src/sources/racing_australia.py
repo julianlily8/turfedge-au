@@ -11,6 +11,7 @@ from urllib.parse import quote, unquote
 
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.sources.betfair_bsp import normalize_horse_name
+from pipeline.src.sources.ladbrokes import normalize_person_name
 
 logger = logging.getLogger(__name__)
 
@@ -235,6 +236,159 @@ def parse_ra_starting_price(rem_txt: str) -> Optional[float]:
     return None
 
 
+_FORM_STAT_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("career", re.compile(r"\b(?:Record|Career)\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+    ("track_distance", re.compile(r"\b(?:Trk\s*/\s*Dist|Track\s*/\s*Dist|T&D)\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+    ("track", re.compile(r"\bTrack(?!\s*/\s*Dist)\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+    ("distance", re.compile(r"(?<!/)\bDist(?:ance)?\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+    ("firm", re.compile(r"\bFirm\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+    ("good", re.compile(r"\bGood\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+    ("soft", re.compile(r"\bSoft\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+    ("heavy", re.compile(r"\bHeavy\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+    ("synthetic", re.compile(r"\bSynth(?:etic)?\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+    ("first_up", re.compile(r"\b(?:1st|First)\s*Up\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+    ("second_up", re.compile(r"\b(?:2nd|Second)\s*Up\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+    ("third_up", re.compile(r"\b(?:3rd|Third)\s*Up\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+    ("fourth_up", re.compile(r"\b(?:4th|Fourth)\s*Up\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+)
+
+
+def parse_ra_form_stats(header_html: str) -> Dict[str, str]:
+    """
+    Extract compact `S:W-2-3` career/track/distance/surface/prep splits from a runner's
+    Racing Australia `horse-form-table` summary block (excluding `horse-last-start` rows).
+    Only includes fields actually present in HTML (`third_up` / `fourth_up` omitted when absent).
+    """
+    if not header_html:
+        return {}
+    txt = _strip_tags(header_html).replace("\xa0", " ")
+    stats: Dict[str, str] = {}
+    for key, pat in _FORM_STAT_PATTERNS:
+        m = pat.search(txt)
+        if m:
+            stats[key] = f"{int(m.group(1))}:{int(m.group(2))}-{int(m.group(3))}-{int(m.group(4))}"
+    return stats
+
+
+_RACE_PRIZE_RE = re.compile(r"(?<!\()\$\s*(\d{1,3}(?:,\d{3})+|\d{4,})\b")
+_CLAIM_KG_RE = re.compile(r"\(\s*a\s*(\d+(?:\.\d+)?)(?:\s*/\s*\d+(?:\.\d+)?\s*kg)?\s*\)", re.I)
+_RACE_TIME_RE = re.compile(r"\b(\d:\d{2}\.\d{2})\b")
+_LAST_600M_RE = re.compile(r"(?:\(\s*600m\s+|\b600m\s*:?\s*)(\d{2}\.\d{2})\b", re.I)
+_POS_800M_RE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s*@\s*800m\b|\b800m\s*:?\s*(\d{1,2})(?:st|nd|rd|th)?\b", re.I)
+_POS_400M_RE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s*@\s*400m\b|\b400m\s*:?\s*(\d{1,2})(?:st|nd|rd|th)?\b", re.I)
+_PLACED_RUNNER_1ST_RE = re.compile(
+    r"\b1st\s+([A-Za-z0-9][A-Za-z0-9'\-\s\(\)]{1,42}?)\s+(\d{2}(?:\.\d)?)\s*kg\b",
+    re.I,
+)
+_PLACED_RUNNER_2ND_RE = re.compile(
+    r"\b2nd\s+([A-Za-z0-9][A-Za-z0-9'\-\s\(\)]{1,42}?)\s+(\d{2}(?:\.\d)?)\s*kg\b",
+    re.I,
+)
+_JOCKEY_BEFORE_WT_RE = re.compile(
+    r"(?:(?:\(\s*\$[\d,]+\s*\))|(?:\$[\d,]+)|(?:Good\s*[1-4]|Soft\s*[5-7]|Heavy\s*(?:10|[89])|Firm\s*[12]|Synth(?:etic)?)|(?:MDN(?:-?SW)?|BM\s*\d+|CL[1-6]|OPEN|HCP|WFA|SWP|0\s*-\s*\d+|G[123]|LR|BT|JumpOut))\s+"
+    r"((?:[A-Z][A-Za-z'\-]*\.?\s+){1,3}[A-Z][A-Za-z'\-]+)"
+    r"(?:\s*\(\s*a\s*\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?\s*kg)?\s*\))?\s+"
+    r"(\d{2}(?:\.\d)?)\s*kg\b"
+)
+_JOCKEY_BAD_TOKENS = {
+    "good", "soft", "heavy", "firm", "synth", "synthetic", "fast", "dead", "slow",
+    "maiden", "mdn", "open", "hcp", "barrier", "trial", "jumpout", "jump", "out",
+    "future", "run", "class", "listed", "group", "stakes", "plate", "cup",
+}
+
+
+def _clean_placed_horse_name(raw: str) -> str:
+    cleaned = re.sub(r"\s+", " ", (raw or "").strip(" ,;-:"))
+    if not cleaned or len(cleaned) < 2:
+        return ""
+    if cleaned.lower().startswith(("barrier ", "bar ", "br ")):
+        return ""
+    return cleaned
+
+
+def _extract_ra_row_details(rem_txt: str, is_trial: bool) -> Dict[str, Any]:
+    """
+    Defensively extract extended Sportsbet-style details from RA `horse-last-start` `<td class="remain">`.
+    Any field not reliably present is omitted (treated as null by callers) and never raises.
+    """
+    out: Dict[str, Any] = {}
+    if not rem_txt:
+        return out
+
+    try:
+        # 1. Race prizemoney (e.g. "$55,000", skipping horse share in parens "($4,950)" and "$000")
+        if not is_trial:
+            pm_m = _RACE_PRIZE_RE.search(rem_txt)
+            if pm_m:
+                pm_val = int(pm_m.group(1).replace(",", ""))
+                if pm_val > 0:
+                    out["prize_money"] = pm_val
+
+        # 2. Apprentice claim kg (e.g. "(a3/51.5kg)" or "(a1.5)")
+        cl_m = _CLAIM_KG_RE.search(rem_txt)
+        if cl_m:
+            cl_val = round(float(cl_m.group(1)), 1)
+            if 0.0 < cl_val <= 4.0:
+                out["claim_kg"] = cl_val
+
+        # 3. Jockey name (appears directly before horse's weight_kg, optional apprentice tag)
+        # Strip everything from "Barrier"/"1st"/"2nd" onward so we never match a placed horse name as jockey
+        prefix_cut = re.split(r"\b(?:Barrier|Bar\.?|1st|2nd)\b", rem_txt, maxsplit=1, flags=re.I)[0]
+        jk_m = _JOCKEY_BEFORE_WT_RE.search(prefix_cut)
+        if jk_m:
+            cand_jk = jk_m.group(1).strip()
+            toks = [t.lower() for t in cand_jk.split()]
+            if toks and not any(t in _JOCKEY_BAD_TOKENS for t in toks):
+                norm_jk = normalize_person_name(cand_jk)
+                if norm_jk:
+                    out["jockey"] = norm_jk
+
+        # 4. 1st / 2nd placed horse name & weight
+        w1_m = _PLACED_RUNNER_1ST_RE.search(rem_txt)
+        if w1_m:
+            w1_name = _clean_placed_horse_name(w1_m.group(1))
+            w1_wt = round(float(w1_m.group(2)), 1)
+            if w1_name:
+                out["winner_name"] = w1_name
+                if 40.0 <= w1_wt <= 80.0:
+                    out["winner_weight_kg"] = w1_wt
+
+        w2_m = _PLACED_RUNNER_2ND_RE.search(rem_txt)
+        if w2_m:
+            w2_name = _clean_placed_horse_name(w2_m.group(1))
+            w2_wt = round(float(w2_m.group(2)), 1)
+            if w2_name:
+                out["second_place_name"] = w2_name
+                if 40.0 <= w2_wt <= 80.0:
+                    out["second_weight_kg"] = w2_wt
+
+        # 5. Race time & last 600m sectional
+        rt_m = _RACE_TIME_RE.search(rem_txt)
+        if rt_m:
+            out["race_time"] = rt_m.group(1)
+
+        s6_m = _LAST_600M_RE.search(rem_txt)
+        if s6_m:
+            out["last_600m"] = s6_m.group(1)
+
+        # 6. In-running 800m & 400m positions
+        p8_m = _POS_800M_RE.search(rem_txt)
+        if p8_m:
+            p8_val = int(p8_m.group(1) or p8_m.group(2))
+            if 1 <= p8_val <= 30:
+                out["pos_800m"] = p8_val
+
+        p4_m = _POS_400M_RE.search(rem_txt)
+        if p4_m:
+            p4_val = int(p4_m.group(1) or p4_m.group(2))
+            if 1 <= p4_val <= 30:
+                out["pos_400m"] = p4_val
+    except Exception:
+        pass
+
+    return out
+
+
 def _parse_ra_start_row(pos_raw_html: str, rem_raw_html: str, cutoff_dt: Any) -> Optional[Tuple[bool, Dict[str, Any], Dict[str, Any]]]:
     """
     Parse one <tr class="OddRow|EvenRow"> from RA FreeFields `horse-last-start` or `HorseFullForm.aspx`.
@@ -323,6 +477,11 @@ def _parse_ra_start_row(pos_raw_html: str, rem_raw_html: str, cutoff_dt: Any) ->
         rh_entry["weight_kg"] = wt_val
     if sp_val is not None and not is_trial:
         rh_entry["starting_price"] = sp_val
+
+    row_details = _extract_ra_row_details(rem_txt, is_trial=is_trial)
+    for dk, dv in row_details.items():
+        if dv is not None and dv != "" and dk not in rh_entry:
+            rh_entry[dk] = dv
 
     if is_trial:
         legacy: Dict[str, Any] = {
@@ -435,8 +594,16 @@ def parse_ra_form_html(html_text: str, race_date_str: str) -> Dict[str, Any]:
             hc_m = re.search(r"horsecode=([^&'\"\s]+)", chunk, re.I)
             horsecode = unquote(hc_m.group(1)) if hc_m else ""
 
+            header_part = re.split(r"<table[^>]*class=['\"]horse-last-start['\"][^>]*>", chunk, maxsplit=1, flags=re.I)[0]
+            form_stats = parse_ra_form_stats(header_part)
+
             rec_m = re.search(r"<b>\s*Record:\s*</b>\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", chunk, re.I)
             career_starts = int(rec_m.group(1)) if rec_m else None
+            if career_starts is None and form_stats.get("career"):
+                try:
+                    career_starts = int(form_stats["career"].split(":", 1)[0])
+                except (ValueError, IndexError):
+                    pass
 
             past_runs: List[Dict[str, Any]] = []
             trial_runs: List[Dict[str, Any]] = []
@@ -489,6 +656,8 @@ def parse_ra_form_html(html_text: str, race_date_str: str) -> Dict[str, Any]:
                 "name": raw_name,
                 "norm_name": norm_name,
                 "horsecode": horsecode,
+                **({"ra_horsecode": horsecode} if horsecode else {}),
+                **({"form_stats": form_stats} if form_stats else {}),
                 "career_starts": career_starts,
                 "is_debutant": is_debutant,
                 "past_runs": past_runs,

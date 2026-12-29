@@ -5075,6 +5075,148 @@ def test_batch_b_pipeline_upgrades_person_names_snippet_trim_rss_trial_guard_set
     assert abs(renorm[0]["probabilities"]["win"] + renorm[1]["probabilities"]["win"] - 1.0) < 0.001
 
 
+def test_part_b_full_form_and_additive_backfill():
+    """Verify Part B forward-only parsers (colour, speedmap, RA form_stats/remain) & additive backfill guard."""
+    from pipeline.src.sources.ladbrokes import normalize_horse_colour, normalize_speedmap
+    from pipeline.src.sources.racing_australia import parse_ra_form_html, parse_ra_form_stats
+    from pipeline.scripts.backfill_full_form import apply_additive_runner_patch, sanitize_enriched_recent_history
+
+    # 1. Coat colour normalization
+    assert normalize_horse_colour("B") == "Bay"
+    assert normalize_horse_colour("BR") == "Brown"
+    assert normalize_horse_colour("CH") == "Chestnut"
+    assert normalize_horse_colour("GR") == "Grey"
+    assert normalize_horse_colour("BLK") == "Black"
+    assert normalize_horse_colour("B/BR") == "Bay/Brown"
+    assert normalize_horse_colour("BR/BLK") == "Brown/Black"
+    assert normalize_horse_colour("RO") == "Roan"
+    assert normalize_horse_colour("") == ""
+    assert normalize_horse_colour(None) == ""
+    assert normalize_horse_colour("PALOMINO") == "Palomino"
+
+    # 2. Speedmap guard: empty {} and "invalid settling lengths" -> ("", None, 0)
+    assert normalize_speedmap({}) == ("", None, 0)
+    assert normalize_speedmap(None) == ("", None, 0)
+    assert normalize_speedmap({"settling_lengths": 1, "label": "invalid settling lengths"}) == ("", None, 0)
+    assert normalize_speedmap({"settling_lengths": 2, "label": "Backmarker"}) == ("Backmarker", 2.0, 0)
+    assert normalize_speedmap({"settling_lengths": 7, "label": "Pace", "position": 2}) == ("Pace", 7.0, 2)
+
+    # 3. RA Form.aspx form_stats + ra_horsecode + extended <td class="remain"> parsing
+    sample_html = """
+    <span class="raceNum">Race 1</span>
+    <table class="horse-form-table">
+      <span class="horse-number">2</span>
+      <span class="horse-name"><a href="../InteractiveForm/HorseFullForm.aspx?horsecode=Mzc5OTAw">FINE SIERRA</a></span>
+      <div>
+        <b>Record:</b> 7: 0-1-3
+        <b>Track:</b> 0:0-0-0 <b>Dist:</b> 4:0-1-1 <b>Track/Dist:</b> 0:0-0-0
+        <b>Firm:</b> 0:0-0-0 <b>Good:</b> 4:0-0-2 <b>Soft:</b> 2:0-1-1 <b>Heavy:</b> 0:0-0-0 <b>Synthetic:</b> 1:0-0-0
+        <b>1st Up:</b> 2:0-0-1 <b>2nd Up:</b> 2:0-0-1
+      </div>
+      <table class="horse-last-start">
+        <tr class="OddRow">
+          <td class="Pos">3 of 11</td>
+          <td class="remain">SANH 02Sep26 1300m Good4 3YF MDN-SW $55,000 ($4,950) L Nolen 57kg Barrier 6 1st Keepsake 57kg, 2nd Silver Halo 56.5kg 1:17.84 (600m 35.12), 1.4L, 8th@800m, 7th@400m $9/$8.50</td>
+        </tr>
+        <tr class="EvenRow">
+          <td class="Pos">10 of 12</td>
+          <td class="remain">CAUL 01Aug26 1200m Soft5 3YF BM70 $150,000 ($3,000) L Cartwright(a3/51.5kg) 54.5kg Barrier 11 1st Velvet Crown 58kg, 2nd Starlight 56.5kg 1:11.09 (600m 34.80), 6.2L, 11th@800m, 10th@400m $19/$21</td>
+        </tr>
+        <tr class="OddRow">
+          <td class="Pos">1 of 9</td>
+          <td class="remain">YVL 29Dec26 1200m Good4 MDN $32,000 ($17,600) L Cartwright 57kg Barrier 4 2nd Oman 57kg 1:10.10, 0.5L $12</td>
+        </tr>
+        <tr class="EvenRow">
+          <td class="Pos">5 of 10</td>
+          <td class="remain">BDGO 10Mar26 1100m Good3 MDN, 3.2L</td>
+        </tr>
+      </table>
+    </table>
+    """
+    parsed = parse_ra_form_html(sample_html, race_date_str="2026-12-29")
+    rec = parsed["by_race_and_name"][(1, "finesierra")]
+    assert rec["ra_horsecode"] == "Mzc5OTAw"
+    fs = rec["form_stats"]
+    assert fs["career"] == "7:0-1-3"
+    assert fs["track"] == "0:0-0-0"
+    assert fs["distance"] == "4:0-1-1"
+    assert fs["track_distance"] == "0:0-0-0"
+    assert fs["firm"] == "0:0-0-0"
+    assert fs["good"] == "4:0-0-2"
+    assert fs["soft"] == "2:0-1-1"
+    assert fs["heavy"] == "0:0-0-0"
+    assert fs["synthetic"] == "1:0-0-0"
+    assert fs["first_up"] == "2:0-0-1"
+    assert fs["second_up"] == "2:0-0-1"
+    # Absent in HTML -> never fabricated!
+    assert "third_up" not in fs and "fourth_up" not in fs
+
+    # Zero-lookahead drops 29Dec26 same-day row -> 3 pre-race rows remain
+    rh = rec["recent_history"]
+    assert len(rh) == 3
+    assert all(row["date"] < "2026-12-29" for row in rh)
+
+    r0 = rh[0]
+    assert r0["track"] == "SANH" and r0["finish_pos"] == 3 and r0["field_size"] == 11
+    assert r0["jockey"] == "L Nolen"
+    assert r0["prize_money"] == 55000
+    assert r0["winner_name"] == "Keepsake" and r0["winner_weight_kg"] == 57.0
+    assert r0["second_place_name"] == "Silver Halo" and r0["second_weight_kg"] == 56.5
+    assert r0["race_time"] == "1:17.84" and r0["last_600m"] == "35.12"
+    assert r0["pos_800m"] == 8 and r0["pos_400m"] == 7
+    assert r0["starting_price"] == 8.5
+
+    r1 = rh[1]
+    assert r1["jockey"] == "L Cartwright"
+    assert r1["claim_kg"] == 3.0
+    assert r1["prize_money"] == 150000
+    assert r1["pos_800m"] == 11 and r1["pos_400m"] == 10
+
+    # Minimal row missing optional fields -> cleanly omitted (no crash, no bogus nulls)
+    r2 = rh[2]
+    assert r2["track"] == "BDGO" and r2["margin_l"] == 3.2
+    assert "jockey" not in r2 and "winner_name" not in r2 and "race_time" not in r2 and "last_600m" not in r2
+
+    # 3b. Track/Dist alone must NEVER pollute track or distance
+    only_td = parse_ra_form_stats("<b>Track/Dist:</b> 3:1-1-0 <b>3rd Up:</b> 1:0-1-0")
+    assert only_td == {"track_distance": "3:1-1-0", "third_up": "1:0-1-0"}
+
+    # 4. Additive backfill patch preserves all scoring/pricing/audit fields untouched & enforces zero-lookahead
+    orig = {
+        "runner_number": 2,
+        "name": "Fine Sierra",
+        "composite_score": 56.42,
+        "rated_price": 10.4,
+        "probabilities": {"win": 0.096, "top2": 0.21, "top3": 0.34, "top4": 0.45, "top10": 1.0},
+        "locked_audit_23pt": [{"key": "market_fluc", "score": 4.8}],
+        "price_flucs": [9.0, 9.5, 12.0],
+    }
+    raw_rh_with_future = list(rh) + [{"type": "race", "date": "2026-12-29", "track": "YVL", "finish_pos": 1}]
+    patched, changed = apply_additive_runner_patch(
+        orig,
+        race_date="2026-12-29",
+        colour="B",
+        form_stats=fs,
+        ra_horsecode="Mzc5OTAw",
+        recent_history=raw_rh_with_future,
+    )
+    assert changed is True
+    assert patched["colour"] == "Bay"
+    assert patched["form_stats"] == fs
+    assert patched["ra_horsecode"] == "Mzc5OTAw"
+    assert len(patched["recent_history"]) == 3
+    assert all(x["date"] < "2026-12-29" for x in patched["recent_history"])
+    # Existing fields 100% untouched!
+    assert patched["composite_score"] == orig["composite_score"]
+    assert patched["rated_price"] == orig["rated_price"]
+    assert patched["probabilities"] == orig["probabilities"]
+    assert patched["locked_audit_23pt"] == orig["locked_audit_23pt"]
+    assert patched["price_flucs"] == orig["price_flucs"]
+    # Sanitizer directly rejects future dates
+    assert sanitize_enriched_recent_history([{"type": "race", "date": "2026-12-30", "track": "FLEM"}], "2026-12-29") == []
+
+
+
 
 
 

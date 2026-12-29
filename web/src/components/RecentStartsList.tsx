@@ -1,4 +1,6 @@
-import type { ScoredRunner } from '../lib/types';
+import { useState } from 'react';
+import { ChevronDown, ChevronUp, ExternalLink } from 'lucide-react';
+import type { RecentStart, ScoredRunner } from '../lib/types';
 import {
   buildRecentStartsCaption,
   formatStartMargin,
@@ -6,6 +8,7 @@ import {
   mapLegacyTrialsToRecentStarts,
 } from '../lib/recentStarts';
 import { formatFormString, normalizePersonName } from '../lib/plainLabels';
+import { buildRaLongFormUrl, expandVenueCode, formatOrdinalPosition } from '../lib/formCardHelpers';
 
 interface RecentStartsListProps {
   runner: ScoredRunner;
@@ -15,11 +18,110 @@ interface RecentStartsListProps {
   showHeader?: boolean;
   /** Render all start fields on a single clean horizontal line at md+/lg+ (used in Desktop Expand Form) */
   singleLineDesktop?: boolean;
+  /** Enable Sportsbet-style expandable inset detail rows + View Long Form footer */
+  expandableDetails?: boolean;
+}
+
+interface DetailCell {
+  label: string;
+  value: string;
+}
+
+function formatInRunning(st: RecentStart): string | null {
+  const parts: string[] = [];
+  if (st.pos_800m !== undefined && st.pos_800m > 0) {
+    parts.push(`800m: ${formatOrdinalPosition(st.pos_800m)}`);
+  }
+  if (st.pos_400m !== undefined && st.pos_400m > 0) {
+    parts.push(`400m: ${formatOrdinalPosition(st.pos_400m)}`);
+  }
+  return parts.length > 0 ? parts.join(' · ') : null;
+}
+
+function formatPlacedHorse(name?: string, weightKg?: number): string | null {
+  const cleaned = (name || '').trim();
+  if (!cleaned) return null;
+  if (weightKg !== undefined && Number.isFinite(weightKg) && weightKg > 0) {
+    return `${cleaned} (${weightKg.toFixed(1)}kg)`;
+  }
+  return cleaned;
+}
+
+export function buildExpandedDetailRows(st: RecentStart): {
+  row1: DetailCell[];
+  row2: DetailCell[];
+  mobileLeft: DetailCell[];
+  mobileRight: DetailCell[];
+  footerNote: string | null;
+} {
+  const marginVal = formatStartMargin(st.margin_l, st.finish_pos);
+  const jockeyBase = st.jockey ? normalizePersonName(st.jockey) : '';
+  const jockeyVal = jockeyBase
+    ? st.claim_kg && st.claim_kg > 0
+      ? `${jockeyBase} (a${st.claim_kg}kg)`
+      : jockeyBase
+    : null;
+  const weightVal = st.weight_kg !== undefined && st.weight_kg > 0 ? `${st.weight_kg.toFixed(1)}kg` : null;
+  const barrierVal = st.barrier !== undefined && st.barrier > 0 ? String(st.barrier) : null;
+  const spVal = st.starting_price !== undefined && st.starting_price > 1 ? `$${st.starting_price.toFixed(2)}` : null;
+
+  const classVal = st.class_label?.trim() || null;
+  const timeVal = st.race_time?.trim() || null;
+  const inRunningVal = formatInRunning(st);
+  const last600Val = st.last_600m?.trim() || null;
+  const firstVal = formatPlacedHorse(st.winner_name, st.winner_weight_kg);
+  const secondVal = formatPlacedHorse(st.second_place_name, st.second_weight_kg);
+  const prizeVal =
+    st.prize_money !== undefined && Number.isFinite(st.prize_money) && st.prize_money > 0
+      ? `$${Math.round(st.prize_money).toLocaleString('en-AU')}`
+      : null;
+
+  const row1: DetailCell[] = [];
+  if (marginVal) row1.push({ label: 'Margin', value: marginVal });
+  if (jockeyVal) row1.push({ label: 'Jockey', value: jockeyVal });
+  if (weightVal) row1.push({ label: 'Weight', value: weightVal });
+  if (barrierVal) row1.push({ label: 'Barrier', value: barrierVal });
+  if (spVal) row1.push({ label: 'SP', value: spVal });
+
+  const row2: DetailCell[] = [];
+  if (classVal) row2.push({ label: 'Class', value: classVal });
+  if (timeVal) row2.push({ label: 'Time', value: timeVal });
+  if (last600Val) {
+    row2.push({ label: 'Last 600m', value: last600Val });
+  } else if (inRunningVal) {
+    row2.push({ label: 'In-Running', value: inRunningVal });
+  }
+  if (firstVal) row2.push({ label: '1st', value: firstVal });
+  if (secondVal) row2.push({ label: '2nd', value: secondVal });
+
+  const mobileLeft = [...row1];
+  const mobileRight = [...row2];
+  if (prizeVal) mobileRight.push({ label: 'Prize', value: prizeVal });
+
+  const footerBits: string[] = [];
+  if (prizeVal) footerBits.push(`Prize ${prizeVal}`);
+  if (last600Val && inRunningVal) footerBits.push(`In-Running: ${inRunningVal}`);
+
+  return {
+    row1,
+    row2,
+    mobileLeft,
+    mobileRight,
+    footerNote: footerBits.length > 0 ? footerBits.join(' · ') : null,
+  };
+}
+
+function finishPillClass(pos?: number, isTrial?: boolean): string {
+  if (isTrial) return 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]';
+  if (pos === 1) return 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]';
+  if (pos === 2) return 'border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] text-[var(--rated-text)]';
+  if (pos === 3) return 'border-[#E05A2B]/40 bg-[var(--value-tint)] text-[var(--brand-coral-text)]';
+  return 'border-[var(--hairline)] bg-[var(--market-pill)] text-[var(--ink-muted)]';
 }
 
 /**
- * Shared Recent Starts renderer used in both RunnerAuditDrawer (up to 10 starts)
- * and Expand Form on Desktop & Mobile Racecards (latest 5 starts, compact).
+ * Shared Recent Starts renderer used in RunnerAuditDrawer (up to 10 starts)
+ * and FullFormCard on Desktop & Mobile Racecards (Sportsbet-style expandable rows).
  * Zero horizontal overflow at 360px/390px/768px/1024px/1440px.
  */
 export function RecentStartsList({
@@ -29,11 +131,19 @@ export function RecentStartsList({
   compact = false,
   showHeader = false,
   singleLineDesktop = false,
+  expandableDetails = false,
 }: RecentStartsListProps) {
+  const [expandedKey, setExpandedKey] = useState<string | null>(null);
+  const [showAllStored, setShowAllStored] = useState<boolean>(false);
+
   const hasStructuredHistory = Array.isArray(runner.recent_history) && runner.recent_history.length > 0;
-  const rawStarts = hasStructuredHistory
-    ? runner.recent_history!.slice(0, maxStarts)
-    : mapLegacyTrialsToRecentStarts(runner.trial_runs).slice(0, maxStarts);
+  const fullPool = hasStructuredHistory
+    ? runner.recent_history!
+    : mapLegacyTrialsToRecentStarts(runner.trial_runs);
+
+  const effectiveLimit = showAllStored ? Math.max(maxStarts, 10) : maxStarts;
+  const rawStarts = fullPool.slice(0, effectiveLimit);
+  const hasMoreStored = fullPool.length > effectiveLimit;
 
   const grouped = groupStartsByPrep(rawStarts, raceDateIso, {
     isDebutant: runner.is_debutant,
@@ -47,6 +157,7 @@ export function RecentStartsList({
     hasStructuredHistory,
     lastTwentyStarts: runner.last_twenty_starts,
   });
+  const longFormUrl = buildRaLongFormUrl(runner.ra_horsecode);
 
   return (
     <div data-testid={compact ? 'expand-recent-starts' : 'drawer-recent-starts'} className="min-w-0">
@@ -57,7 +168,7 @@ export function RecentStartsList({
           </h4>
           {grouped.daysSinceLastRace !== null && (
             <span className="text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
-              {grouped.daysSinceLastRace}d since last race
+              {grouped.daysSinceLastRace} days since last race
             </span>
           )}
         </div>
@@ -105,8 +216,10 @@ export function RecentStartsList({
                   <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
                     {prep.label}
                   </div>
-                  <div className="divide-y divide-[var(--hairline)] rounded-md border border-[var(--hairline)] bg-[var(--surface)]">
+                  <div className="divide-y divide-[var(--hairline)] overflow-hidden rounded-md border border-[var(--hairline)] bg-[var(--surface)]">
                     {prep.starts.map((st, sIdx) => {
+                      const rowKey = `${pIdx}-${st.date}-${st.track}-${sIdx}`;
+                      const isTrial = st.type !== 'race';
                       const typeLabel =
                         st.type === 'race' ? 'RACE' : st.type === 'jumpout' ? 'JUMPOUT' : 'TRIAL';
                       const posText =
@@ -115,87 +228,226 @@ export function RecentStartsList({
                             ? `${st.finish_pos}/${st.field_size}`
                             : `#${st.finish_pos}`
                           : null;
+                      const mobilePosText =
+                        st.finish_pos !== undefined
+                          ? isTrial
+                            ? `${st.type === 'jumpout' ? 'J' : 'T'} ${st.finish_pos}${st.field_size ? `/${st.field_size}` : ''}`
+                            : `${formatOrdinalPosition(st.finish_pos)}${st.field_size ? `/${st.field_size}` : ''}`
+                          : null;
                       const marginText = formatStartMargin(st.margin_l, st.finish_pos);
+                      const spShort =
+                        st.starting_price !== undefined && st.starting_price > 1
+                          ? `$${st.starting_price.toFixed(2)}`
+                          : null;
+                      const venueFull = expandVenueCode(st.track);
+
+                      const details = buildExpandedDetailRows(st);
+                      const hasDetailCells = details.row1.length > 0 || details.row2.length > 0;
+                      const isExpanded = expandableDetails && hasDetailCells && expandedKey === rowKey;
+
                       const extraBits: string[] = [];
-                      if (st.barrier !== undefined) extraBits.push(`Br ${st.barrier}`);
-                      if (st.weight_kg !== undefined) extraBits.push(`${st.weight_kg.toFixed(1)}kg`);
-                      if (st.jockey) extraBits.push(normalizePersonName(st.jockey));
-                      if (st.starting_price !== undefined && st.starting_price > 1) {
-                        extraBits.push(`SP $${st.starting_price.toFixed(2)}`);
+                      if (!expandableDetails) {
+                        if (st.barrier !== undefined) extraBits.push(`Br ${st.barrier}`);
+                        if (st.weight_kg !== undefined) extraBits.push(`${st.weight_kg.toFixed(1)}kg`);
+                        if (st.jockey) extraBits.push(normalizePersonName(st.jockey));
+                        if (spShort) extraBits.push(`SP ${spShort}`);
                       }
 
-                      return (
-                        <div
-                          key={`${st.date}-${st.track}-${sIdx}`}
-                          data-testid={singleLineDesktop ? 'recent-start-row-singleline' : 'recent-start-row'}
-                          className={`${compact ? 'px-2.5 py-1.5' : 'px-2.5 py-2'} min-w-0 text-xs tabular-nums`}
-                        >
-                          <div className="flex items-center justify-between gap-3">
-                            <div
-                              className={`flex min-w-0 items-center gap-x-1.5 gap-y-0.5 ${
-                                singleLineDesktop
-                                  ? 'flex-wrap md:flex-nowrap md:overflow-hidden'
-                                  : 'flex-wrap'
+                      const rowContent = (
+                        <div className="flex items-center justify-between gap-2">
+                          <div
+                            className={`flex min-w-0 items-center gap-x-1.5 gap-y-0.5 ${
+                              singleLineDesktop
+                                ? 'flex-wrap md:flex-nowrap md:overflow-hidden'
+                                : 'flex-wrap'
+                            }`}
+                          >
+                            {/* Mobile compact finish pill when expandableDetails is active */}
+                            {expandableDetails && mobilePosText && (
+                              <span
+                                className={`inline-flex shrink-0 items-center justify-center rounded border px-1.5 py-0.5 text-[10px] font-bold leading-none md:hidden ${finishPillClass(
+                                  st.finish_pos,
+                                  isTrial
+                                )}`}
+                              >
+                                {mobilePosText}
+                              </span>
+                            )}
+                            <span
+                              className={`shrink-0 rounded px-1.5 py-0.5 text-center text-[9.5px] font-bold leading-none ${
+                                expandableDetails ? 'hidden md:inline-block' : ''
+                              } ${singleLineDesktop ? 'w-[54px]' : ''} ${
+                                st.type === 'race'
+                                  ? 'bg-[var(--brand-petrol-btn)] text-white'
+                                  : 'border border-[var(--hairline)] bg-[var(--market-pill)] text-[var(--ink-muted)]'
                               }`}
                             >
-                              <span
-                                className={`shrink-0 rounded px-1.5 py-0.5 text-center text-[9.5px] font-bold leading-none ${
-                                  singleLineDesktop ? 'w-[54px]' : ''
-                                } ${
-                                  st.type === 'race'
-                                    ? 'bg-[var(--brand-petrol-btn)] text-white'
-                                    : 'border border-[var(--hairline)] bg-[var(--market-pill)] text-[var(--ink-muted)]'
-                                }`}
-                              >
-                                {typeLabel}
+                              {typeLabel}
+                            </span>
+                            <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.date}</span>
+                            <span
+                              title={venueFull !== st.track ? venueFull : undefined}
+                              className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10.5px] font-bold leading-none text-[var(--ink)]"
+                            >
+                              {st.track}
+                            </span>
+                            {st.distance_m !== undefined && (
+                              <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.distance_m}m</span>
+                            )}
+                            {st.track_condition && (
+                              <span className="hidden shrink-0 text-[11px] text-[var(--ink-muted)] sm:inline">
+                                {st.track_condition}
                               </span>
-                              <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.date}</span>
-                              <span className="shrink-0 font-semibold text-[var(--ink)]">{st.track}</span>
-                              {st.distance_m !== undefined && (
-                                <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.distance_m}m</span>
-                              )}
-                              {st.track_condition && (
-                                <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.track_condition}</span>
-                              )}
-                              {st.class_label && (
-                                <span className="shrink-0 rounded bg-[var(--surface-band)] px-1 py-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
-                                  {st.class_label}
-                                </span>
-                              )}
-                              {singleLineDesktop && extraBits.length > 0 && (
-                                <span className="hidden min-w-0 truncate text-[11px] text-[var(--ink-muted)] md:inline">
-                                  · {extraBits.join(' · ')}
-                                </span>
-                              )}
-                            </div>
-
-                            {(posText || marginText) && (
-                              <div className="shrink-0 whitespace-nowrap text-right">
-                                {posText && (
-                                  <span
-                                    className={`font-bold ${
-                                      st.finish_pos === 1 ? 'text-[var(--pos)]' : 'text-[var(--ink)]'
-                                    }`}
-                                  >
-                                    {posText}
-                                  </span>
-                                )}
-                                {marginText && (
-                                  <span className="ml-1.5 text-[11px] text-[var(--ink-muted)]">
-                                    {marginText}
-                                  </span>
-                                )}
-                              </div>
+                            )}
+                            {st.class_label && (
+                              <span className="hidden shrink-0 rounded bg-[var(--surface-band)] px-1 py-0.5 text-[10px] font-medium text-[var(--ink-muted)] md:inline-block">
+                                {st.class_label}
+                              </span>
+                            )}
+                            {!expandableDetails && singleLineDesktop && extraBits.length > 0 && (
+                              <span className="hidden min-w-0 truncate text-[11px] text-[var(--ink-muted)] md:inline">
+                                · {extraBits.join(' · ')}
+                              </span>
                             )}
                           </div>
 
-                          {extraBits.length > 0 && (
-                            <div
-                              className={`mt-0.5 break-words text-[10.5px] text-[var(--ink-muted)] ${
-                                singleLineDesktop ? 'md:hidden' : ''
+                          <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-right">
+                            {posText && (
+                              <span
+                                className={`font-bold ${
+                                  expandableDetails ? 'hidden md:inline' : ''
+                                } ${st.finish_pos === 1 ? 'text-[var(--pos)]' : 'text-[var(--ink)]'}`}
+                              >
+                                {posText}
+                              </span>
+                            )}
+                            {marginText && (
+                              <span className="text-[11px] text-[var(--ink-muted)]">{marginText}</span>
+                            )}
+                            {expandableDetails && spShort && (
+                              <span className="w-[44px] text-right text-[11px] font-semibold text-[var(--ink)]">
+                                {spShort}
+                              </span>
+                            )}
+                            {expandableDetails && hasDetailCells && (
+                              <span className="text-[var(--ink-muted)]">
+                                {isExpanded ? (
+                                  <ChevronUp className="h-3.5 w-3.5" />
+                                ) : (
+                                  <ChevronDown className="h-3.5 w-3.5" />
+                                )}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      );
+
+                      return (
+                        <div
+                          key={rowKey}
+                          data-testid={singleLineDesktop ? 'recent-start-row-singleline' : 'recent-start-row'}
+                          className="min-w-0 text-xs tabular-nums"
+                        >
+                          {expandableDetails && hasDetailCells ? (
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setExpandedKey(isExpanded ? null : rowKey);
+                              }}
+                              className={`block w-full text-left transition hover:bg-[var(--surface-subtle)] ${
+                                compact ? 'px-2.5 py-2' : 'px-3 py-2'
                               }`}
                             >
-                              {extraBits.join(' · ')}
+                              {rowContent}
+                            </button>
+                          ) : (
+                            <div className={compact ? 'px-2.5 py-1.5' : 'px-2.5 py-2'}>
+                              {rowContent}
+                              {!expandableDetails && extraBits.length > 0 && (
+                                <div
+                                  className={`mt-0.5 break-words text-[10.5px] text-[var(--ink-muted)] ${
+                                    singleLineDesktop ? 'md:hidden' : ''
+                                  }`}
+                                >
+                                  {extraBits.join(' · ')}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {/* Sportsbet-Style Expanded Inset Labeled Key-Value Grid */}
+                          {isExpanded && (
+                            <div
+                              data-testid="recent-start-expanded-panel"
+                              onClick={(e) => e.stopPropagation()}
+                              className="border-t border-dashed border-[var(--hairline)] bg-[var(--surface-band)]/75 px-3 py-2.5"
+                            >
+                              {/* Desktop >= md: 5-column x 2-row labeled grid */}
+                              <div className="hidden space-y-2 md:block">
+                                {details.row1.length > 0 && (
+                                  <div className="grid grid-cols-5 gap-x-3 gap-y-1">
+                                    {details.row1.map((cell) => (
+                                      <div key={cell.label} className="min-w-0">
+                                        <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                                          {cell.label}
+                                        </div>
+                                        <div className="mt-0.5 truncate text-[11.5px] font-semibold text-[var(--ink)]">
+                                          {cell.value}
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                                {details.row2.length > 0 && (
+                                  <div className="grid grid-cols-5 gap-x-3 gap-y-1">
+                                    {details.row2.map((cell) => (
+                                      <div key={cell.label} className="min-w-0">
+                                        <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                                          {cell.label}
+                                        </div>
+                                        <div className="mt-0.5 truncate text-[11.5px] font-semibold text-[var(--ink)]">
+                                          {cell.value}
+                                        </div>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+                                {details.footerNote && (
+                                  <div className="border-t border-[var(--hairline)]/60 pt-1.5 text-[10.5px] font-medium text-[var(--ink-muted)]">
+                                    {details.footerNote}
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Mobile < md: 2-column labeled grid inside rounded muted card */}
+                              <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface)] p-2.5 md:hidden">
+                                <div className="space-y-1.5">
+                                  {details.mobileLeft.map((cell) => (
+                                    <div key={cell.label} className="min-w-0">
+                                      <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                                        {cell.label}
+                                      </div>
+                                      <div className="truncate text-[11px] font-semibold text-[var(--ink)]">
+                                        {cell.value}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                                <div className="space-y-1.5">
+                                  {details.mobileRight.map((cell) => (
+                                    <div key={cell.label} className="min-w-0">
+                                      <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                                        {cell.label}
+                                      </div>
+                                      <div className="truncate text-[11px] font-semibold text-[var(--ink)]">
+                                        {cell.value}
+                                      </div>
+                                    </div>
+                                  ))}
+                                </div>
+                              </div>
                             </div>
                           )}
                         </div>
@@ -215,14 +467,43 @@ export function RecentStartsList({
             </div>
           ))}
 
-          {caption && (
-            <p
-              className={`text-[11px] leading-snug text-[var(--ink-muted)] tabular-nums ${
-                isLegacyFallback ? 'italic' : ''
-              }`}
-            >
-              {caption}
-            </p>
+          {/* Footer: caption + inline expand + View Long Form link */}
+          {(caption || (expandableDetails && (hasMoreStored || longFormUrl))) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-[var(--ink-muted)] tabular-nums">
+              {caption ? (
+                <span className={isLegacyFallback ? 'italic' : ''}>{caption}</span>
+              ) : (
+                <span />
+              )}
+              {expandableDetails && (hasMoreStored || longFormUrl) && (
+                <div className="flex flex-wrap items-center gap-3">
+                  {hasMoreStored && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setShowAllStored(true);
+                      }}
+                      className="font-semibold text-[var(--rated-text)] hover:underline"
+                    >
+                      Show all {fullPool.length} stored starts
+                    </button>
+                  )}
+                  {longFormUrl && (
+                    <a
+                      href={longFormUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      onClick={(e) => e.stopPropagation()}
+                      className="inline-flex items-center gap-1 font-semibold text-[var(--rated-text)] hover:underline"
+                    >
+                      View Long Form
+                      <ExternalLink className="h-3 w-3" />
+                    </a>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}

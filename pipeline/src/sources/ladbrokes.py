@@ -280,6 +280,74 @@ def append_price_history_snapshot(
         return []
 
 
+_HORSE_COLOUR_MAP: Dict[str, str] = {
+    "b": "Bay",
+    "bay": "Bay",
+    "br": "Brown",
+    "brown": "Brown",
+    "ch": "Chestnut",
+    "chestnut": "Chestnut",
+    "gr": "Grey",
+    "grey": "Grey",
+    "gray": "Grey",
+    "blk": "Black",
+    "bl": "Black",
+    "black": "Black",
+    "b/br": "Bay/Brown",
+    "b or br": "Bay/Brown",
+    "br/b": "Bay/Brown",
+    "br/blk": "Brown/Black",
+    "br or blk": "Brown/Black",
+    "blk/br": "Brown/Black",
+    "b/blk": "Bay/Black",
+    "ro": "Roan",
+    "rn": "Roan",
+    "roan": "Roan",
+    "gr/b": "Grey/Bay",
+    "gr/br": "Grey/Brown",
+    "gr/ch": "Grey/Chestnut",
+    "gr/ro": "Grey/Roan",
+    "ch/ro": "Chestnut/Roan",
+    "wh": "White",
+    "white": "White",
+}
+
+
+def normalize_horse_colour(raw: Any) -> str:
+    """Normalize Ladbrokes coat colour codes (e.g. 'B' -> 'Bay', 'B/BR' -> 'Bay/Brown')."""
+    if raw is None:
+        return ""
+    s = re.sub(r"\s+", " ", str(raw).replace(".", "").strip())
+    if not s:
+        return ""
+    key = re.sub(r"\s*/\s*", "/", s.lower())
+    if key in _HORSE_COLOUR_MAP:
+        return _HORSE_COLOUR_MAP[key]
+    if "/" in key:
+        parts = [_HORSE_COLOUR_MAP.get(p.strip(), p.strip().title()) for p in key.split("/") if p.strip()]
+        if parts:
+            return "/".join(parts)
+    return s.title()
+
+
+def normalize_speedmap(raw_speedmap: Any) -> Tuple[str, Optional[float], int]:
+    """
+    Normalize Ladbrokes speedmap payload into `(speedmap_label, settling_lengths, settling_position)`.
+    Maps empty `{}` and invalid labels (e.g. 'invalid settling lengths') strictly to `('', None, 0)`
+    so debutants & unmapped runners never receive fabricated settling data.
+    """
+    if not isinstance(raw_speedmap, dict) or not raw_speedmap:
+        return "", None, 0
+    raw_label = re.sub(r"\s+", " ", str(raw_speedmap.get("label") or "").strip())
+    low = raw_label.lower()
+    if not raw_label or "invalid" in low or low in ("unknown", "none", "n/a", "tba"):
+        return "", None, 0
+    sl = _safe_float(raw_speedmap.get("settling_lengths"), -1.0)
+    settling_lengths: Optional[float] = round(sl, 2) if sl > 0 else None
+    settling_pos = int(_safe_float(raw_speedmap.get("settling_position") or raw_speedmap.get("position"), 0))
+    return raw_label, settling_lengths, settling_pos
+
+
 def _parse_allowance(runner: Dict[str, Any]) -> float:
     raw = runner.get("allowance_weight")
     if raw:
@@ -749,6 +817,9 @@ class LadbrokesSource:
             else:
                 deduction_status = "unknown"
 
+            colour_val = normalize_horse_colour(r.get("colour"))
+            sm_label, sm_lengths, sm_pos = normalize_speedmap(speedmap)
+
             runners.append(
                 {
                     "entrant_id": r.get("entrant_id") or "",
@@ -768,6 +839,7 @@ class LadbrokesSource:
                     "breeding": (r.get("breeding") or "").strip(),
                     "age": int(r.get("age") or 0),
                     "sex": (r.get("sex") or "").strip(),
+                    **({"colour": colour_val} if colour_val else {}),
                     "prize_money": _safe_float(r.get("prize_money"), 0.0),
                     "last_twenty_starts": (
                         raw_l20
@@ -783,9 +855,9 @@ class LadbrokesSource:
                     "live_place": fixed_place,
                     "flucs": flucs,
                     "price_flucs": price_flucs,
-                    "speedmap_label": (speedmap.get("label") or "").strip(),
-                    "settling_lengths": _safe_float(speedmap.get("settling_lengths"), -1.0),
-                    "settling_position": int(_safe_float(speedmap.get("settling_position") or speedmap.get("position"), 0)),
+                    "speedmap_label": sm_label,
+                    "settling_lengths": sm_lengths,
+                    "settling_position": sm_pos,
                     "form_comment": form_comment,
                     "race_preview_note": race_preview_note,
                     "form_indicators": form_indicators,

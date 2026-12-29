@@ -1,0 +1,75 @@
+name: Backfill Full Form & Coat Colour (Additive)
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "Start date (YYYY-MM-DD)"
+        required: true
+        default: "2026-12-23"
+      end_date:
+        description: "End date (YYYY-MM-DD)"
+        required: true
+        default: "2026-12-29"
+      mode:
+        description: "Execution mode (dry_run prints summary with 0 Firestore writes; apply writes additive patches)"
+        required: true
+        type: choice
+        default: "dry_run"
+        options:
+          - dry_run
+          - apply
+      include_older_ladbrokes_colour:
+        description: "Also query Ladbrokes event API for coat colour on dates older than 2026-12-23"
+        required: false
+        type: boolean
+        default: false
+
+concurrency:
+  group: turfedge-backfill-form
+  cancel-in-progress: false
+
+jobs:
+  backfill_full_form:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pipeline/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r pipeline/requirements.txt
+
+      - name: Run additive full-form & colour backfill (strictly zero-lookahead, 1x/meeting RA Form.aspx)
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          START="${{ github.event.inputs.start_date || '2026-12-23' }}"
+          END="${{ github.event.inputs.end_date || '2026-12-29' }}"
+          MODE="${{ github.event.inputs.mode || 'dry_run' }}"
+          INCLUDE_OLDER_LB="${{ github.event.inputs.include_older_ladbrokes_colour || 'false' }}"
+
+          EXTRA_FLAGS=""
+          if [ "$MODE" = "apply" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --apply"
+          else
+            EXTRA_FLAGS="$EXTRA_FLAGS --dry-run"
+          fi
+
+          # For older pre-v1.2 ranges (< 2026-12-23), skip Ladbrokes colour fetches unless explicitly enabled
+          if [ "$START" \< "2026-12-23" ] && [ "$INCLUDE_OLDER_LB" != "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --skip-ladbrokes"
+          fi
+
+          echo "Running backfill_full_form: start=$START end=$END flags=$EXTRA_FLAGS"
+          PYTHONPATH=. python -m pipeline.scripts.backfill_full_form \
+            --start "$START" \
+            --end "$END" \
+            --delay 3.5 \
+            $EXTRA_FLAGS

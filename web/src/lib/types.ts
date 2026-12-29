@@ -42,8 +42,42 @@ export interface RecentStart {
   barrier?: number;
   weight_kg?: number;
   jockey?: string;
+  claim_kg?: number;
+  winner_name?: string;
+  winner_weight_kg?: number;
+  second_place_name?: string;
+  second_weight_kg?: number;
+  race_time?: string;
+  last_600m?: string;
+  prize_money?: number;
+  pos_800m?: number;
+  pos_400m?: number;
   starting_price?: number;
   is_spell_before?: boolean;
+}
+
+export interface RunnerFormStats {
+  career?: string;
+  track?: string;
+  distance?: string;
+  track_distance?: string;
+  firm?: string;
+  good?: string;
+  soft?: string;
+  heavy?: string;
+  synthetic?: string;
+  first_up?: string;
+  second_up?: string;
+  third_up?: string;
+  fourth_up?: string;
+}
+
+export interface StatBucket {
+  number_of_starts?: number;
+  number_of_wins?: number;
+  number_of_seconds?: number;
+  number_of_thirds?: number;
+  number_of_placings?: number;
 }
 
 export interface LegacyTrialRun {
@@ -72,12 +106,18 @@ export interface ScoredRunner {
   is_scratched?: boolean;
   jockey: string;
   trainer: string;
+  trainer_location?: string;
   apprentice_claim_kg: number;
   weight_allocated: number;
   weight_carried: number;
   gear: string;
   sire: string;
   dam: string;
+  breeding?: string;
+  age?: number;
+  sex?: string;
+  colour?: string;
+  prize_money?: number;
   last_twenty_starts: string;
   silk_url?: string;
   opening_win: number;
@@ -91,7 +131,7 @@ export interface ScoredRunner {
   is_value_overlay: boolean;
   edge_pct: number;
   speedmap_label: string;
-  settling_lengths?: number;
+  settling_lengths?: number | null;
   composite_score: number;
   market_fluc: MarketFluc;
   probabilities: RunnerProbabilities;
@@ -100,10 +140,22 @@ export interface ScoredRunner {
   locked_composite_score?: number | null;
   ai_note?: string;
   form_comment?: string | null;
+  race_preview_note?: string | null;
   last_run_date?: string | null;
   days_since_last_run?: number | null;
   career_starts?: number | null;
   is_debutant?: boolean | null;
+  form_stats?: RunnerFormStats;
+  ra_horsecode?: string;
+  past_performance_stats?: {
+    jockey?: StatBucket;
+    [key: string]: StatBucket | undefined;
+  };
+  jockey_stats?: {
+    last_50_starts?: StatBucket;
+    trainer?: StatBucket;
+    [key: string]: StatBucket | undefined;
+  };
   recent_history?: RecentStart[];
   trial_runs?: LegacyTrialRun[];
   win_deduction_cents?: number | null;

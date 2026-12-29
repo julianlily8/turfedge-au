@@ -1,0 +1,410 @@
+from __future__ import annotations
+
+import argparse
+import copy
+import json
+import logging
+from collections import defaultdict
+from typing import Any, Dict, List, Optional, Tuple
+
+from pipeline.scripts._common import commit_patches, doc_size_bytes, in_date_range, load_collections
+from pipeline.src.http_client import PoliteHttpClient
+from pipeline.src.sources.betfair_bsp import normalize_horse_name
+from pipeline.src.sources.ladbrokes import LadbrokesSource, normalize_horse_colour
+from pipeline.src.sources.racing_australia import RacingAustraliaFormSource, normalize_ra_horse_name
+
+logger = logging.getLogger(__name__)
+
+MAX_SAFE_FIRESTORE_DOC_BYTES = 980_000
+
+ALLOWED_RECENT_START_KEYS: Tuple[str, ...] = (
+    "type",
+    "date",
+    "track",
+    "distance_m",
+    "track_condition",
+    "class_label",
+    "finish_pos",
+    "field_size",
+    "margin_l",
+    "barrier",
+    "weight_kg",
+    "jockey",
+    "claim_kg",
+    "winner_name",
+    "winner_weight_kg",
+    "second_place_name",
+    "second_weight_kg",
+    "race_time",
+    "last_600m",
+    "prize_money",
+    "pos_800m",
+    "pos_400m",
+    "starting_price",
+    "is_spell_before",
+)
+
+ALLOWED_FORM_STATS_KEYS: Tuple[str, ...] = (
+    "career",
+    "track",
+    "distance",
+    "track_distance",
+    "firm",
+    "good",
+    "soft",
+    "heavy",
+    "synthetic",
+    "first_up",
+    "second_up",
+    "third_up",
+    "fourth_up",
+)
+
+
+def sanitize_enriched_recent_history(rows: Any, race_date: str, max_items: int = 10) -> List[Dict[str, Any]]:
+    """
+    Strictly enforce zero-lookahead (`row.date < race_date`) and strip null/empty optional keys
+    so stored `recent_history` stays compact and 100% aligned with `web/src/lib/types.ts`.
+    """
+    if not isinstance(rows, list) or not race_date:
+        return []
+    cutoff = str(race_date).strip()[:10]
+    cleaned: List[Dict[str, Any]] = []
+    seen = set()
+    for raw in rows:
+        if not isinstance(raw, dict):
+            continue
+        r_date = str(raw.get("date") or "").strip()[:10]
+        r_track = str(raw.get("track") or "").strip()
+        r_type = str(raw.get("type") or "").strip().lower()
+        if not r_date or len(r_date) != 10 or r_date >= cutoff:
+            continue
+        if r_type not in ("race", "trial", "jumpout") or not r_track:
+            continue
+        item: Dict[str, Any] = {}
+        for k in ALLOWED_RECENT_START_KEYS:
+            v = raw.get(k)
+            if v is None or v == "":
+                continue
+            item[k] = v
+        sig = (item.get("type"), item.get("date"), item.get("track"), item.get("distance_m"))
+        if sig in seen:
+            continue
+        seen.add(sig)
+        cleaned.append(item)
+        if len(cleaned) >= max_items:
+            break
+    cleaned.sort(key=lambda x: str(x.get("date") or ""), reverse=True)
+    return cleaned[:max_items]
+
+
+def sanitize_form_stats(raw_stats: Any) -> Dict[str, str]:
+    if not isinstance(raw_stats, dict):
+        return {}
+    out: Dict[str, str] = {}
+    for k in ALLOWED_FORM_STATS_KEYS:
+        v = raw_stats.get(k)
+        if isinstance(v, str) and v.strip():
+            out[k] = v.strip()
+    return out
+
+
+def apply_additive_runner_patch(
+    existing_runner: Dict[str, Any],
+    race_date: str,
+    *,
+    colour: Optional[str] = None,
+    form_stats: Optional[Dict[str, Any]] = None,
+    ra_horsecode: Optional[str] = None,
+    recent_history: Optional[List[Dict[str, Any]]] = None,
+) -> Tuple[Dict[str, Any], bool]:
+    """
+    Strictly additive patch helper: copies `existing_runner` verbatim and updates ONLY
+    `colour`, `form_stats`, `ra_horsecode`, and `recent_history` (strict `date < race_date`).
+    NEVER mutates probabilities, composite_score, rated_price, audit_23pt, locked_audit_23pt,
+    price_flucs, or any other existing field.
+    """
+    updated = copy.deepcopy(existing_runner)
+    changed = False
+
+    norm_col = normalize_horse_colour(colour) if colour else ""
+    if norm_col and updated.get("colour") != norm_col:
+        updated["colour"] = norm_col
+        changed = True
+
+    clean_stats = sanitize_form_stats(form_stats)
+    if clean_stats and updated.get("form_stats") != clean_stats:
+        updated["form_stats"] = clean_stats
+        changed = True
+
+    hc = str(ra_horsecode or "").strip()
+    if hc and updated.get("ra_horsecode") != hc:
+        updated["ra_horsecode"] = hc
+        changed = True
+
+    if recent_history:
+        clean_rh = sanitize_enriched_recent_history(recent_history, race_date=race_date, max_items=10)
+        if clean_rh and updated.get("recent_history") != clean_rh:
+            updated["recent_history"] = clean_rh
+            changed = True
+
+    return updated, changed
+
+
+def run_backfill_full_form(
+    start: str = "2026-12-23",
+    end: str = "2026-12-29",
+    apply_mode: bool = False,
+    skip_ra: bool = False,
+    skip_ladbrokes: bool = False,
+    delay_seconds: float = 3.5,
+    snapshot_json: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    One-off additive backfill for `colour` (Ladbrokes) + `form_stats`, `ra_horsecode`, and
+    enriched `recent_history` (Racing Australia `Form.aspx`, strictly 1 HTTP call/meeting).
+    """
+    _, races, _, store = load_collections(snapshot_json=snapshot_json, apply_mode=apply_mode)
+    target_races = [
+        r
+        for r in races
+        if in_date_range(r.get("date"), start, end)
+        and (r.get("status") or "").lower() != "abandoned"
+    ]
+
+    by_meeting: Dict[Tuple[str, str, str], List[Dict[str, Any]]] = defaultdict(list)
+    for r in target_races:
+        key = (
+            str(r.get("date") or ""),
+            str(r.get("state") or "").upper(),
+            str(r.get("meeting_slug") or r.get("meeting_name") or ""),
+        )
+        by_meeting[key].append(r)
+
+    safe_delay = max(3.0, float(delay_seconds))
+    ra_http = PoliteHttpClient(min_delay_seconds=safe_delay, max_retries=0)
+    ra_source = RacingAustraliaFormSource(ra_http)
+    lb_client = LadbrokesSource(PoliteHttpClient(min_delay_seconds=max(3.0, safe_delay), max_retries=1))
+
+    patches: List[Tuple[str, str, Dict[str, Any]]] = []
+    meetings_ra_ok: List[Dict[str, Any]] = []
+    meetings_ra_skipped: List[Dict[str, Any]] = []
+    ladbrokes_races_fetched = 0
+    ladbrokes_races_failed = 0
+    runners_updated = 0
+    active_runners_total = 0
+    active_with_form_stats = 0
+    active_with_colour = 0
+    active_with_rh = 0
+    lookahead_violations = 0
+    max_race_doc_bytes = 0
+    oversized_races_skipped: List[str] = []
+    sample_race: Optional[Dict[str, Any]] = None
+
+    for (d, state, mslug), m_races in sorted(by_meeting.items()):
+        m_name = str(m_races[0].get("meeting_name") or mslug)
+        aliases: List[str] = []
+        if state == "QLD" and "warwick" in m_name.lower():
+            aliases.append("Warwick")
+        if "sandown" in m_name.lower():
+            aliases.extend(["Sportsbet Sandown Lakeside", "Sandown Lakeside", "Sandown Hillside"])
+        if "yarra valley" in m_name.lower():
+            aliases.append("bet365 Yarra Valley")
+
+        ra_by_rn: Dict[Tuple[int, str], Dict[str, Any]] = {}
+        ra_by_name: Dict[str, Dict[str, Any]] = {}
+        if not skip_ra:
+            ra_res = ra_source.fetch_meeting_form(d, state, m_name, aliases=aliases)
+            if ra_res.get("http_ok"):
+                ra_by_rn = ra_res.get("by_race_and_name") or {}
+                ra_by_name = ra_res.get("by_name") or {}
+                meetings_ra_ok.append(
+                    {
+                        "date": d,
+                        "state": state,
+                        "meeting": m_name,
+                        "key": ra_res.get("key"),
+                        "runner_count": int(ra_res.get("runner_count") or 0),
+                    }
+                )
+            else:
+                meetings_ra_skipped.append(
+                    {
+                        "date": d,
+                        "state": state,
+                        "meeting": m_name,
+                        "key_tried": ra_res.get("key"),
+                        "challenge_blocked": bool(ra_res.get("challenge_blocked")),
+                    }
+                )
+
+        for r in sorted(m_races, key=lambda x: int(x.get("race_number") or 0)):
+            rid = str(r.get("race_id") or r.get("_doc_id") or "")
+            rnum = int(r.get("race_number") or 0)
+            scored = r.get("scored_runners") or []
+            if not rid or not scored:
+                continue
+
+            # Optional Ladbrokes colour lookup (only fetch if at least 1 runner lacks `colour`)
+            lb_colour_by_num_name: Dict[Tuple[int, str], str] = {}
+            lb_colour_by_name: Dict[str, str] = {}
+            needs_colour = any(not sr.get("colour") for sr in scored if isinstance(sr, dict))
+            if not skip_ladbrokes and needs_colour:
+                try:
+                    ev = lb_client.fetch_race_event(rid, use_cache=False)
+                    ladbrokes_races_fetched += 1
+                    for lr in ev.get("runners") or []:
+                        col = normalize_horse_colour(lr.get("colour"))
+                        if not col:
+                            continue
+                        lr_num = int(lr.get("runner_number") or 0)
+                        lr_norm = normalize_horse_name(lr.get("name") or "")
+                        if lr_num > 0 and lr_norm:
+                            lb_colour_by_num_name[(lr_num, lr_norm)] = col
+                        if lr_norm:
+                            lb_colour_by_name[lr_norm] = col
+                except Exception as exc:
+                    ladbrokes_races_failed += 1
+                    logger.warning("Ladbrokes colour fetch skipped for %s (%s R%d): %s", rid, m_name, rnum, exc)
+
+            race_changed = False
+            new_scored: List[Dict[str, Any]] = []
+            for sr in scored:
+                if not isinstance(sr, dict):
+                    continue
+                is_scr = bool(sr.get("is_scratched"))
+                rn_i = int(sr.get("runner_number") or 0)
+                norm_lb = normalize_horse_name(sr.get("name") or "")
+                norm_ra = normalize_ra_horse_name(sr.get("name") or "")
+
+                col_val = lb_colour_by_num_name.get((rn_i, norm_lb)) or lb_colour_by_name.get(norm_lb)
+                ra_rec = ra_by_rn.get((rnum, norm_ra)) or ra_by_name.get(norm_ra) or {}
+
+                patched_sr, sr_changed = apply_additive_runner_patch(
+                    sr,
+                    race_date=d,
+                    colour=col_val,
+                    form_stats=ra_rec.get("form_stats") if isinstance(ra_rec, dict) else None,
+                    ra_horsecode=(
+                        (ra_rec.get("ra_horsecode") or ra_rec.get("horsecode"))
+                        if isinstance(ra_rec, dict)
+                        else None
+                    ),
+                    recent_history=ra_rec.get("recent_history") if isinstance(ra_rec, dict) else None,
+                )
+
+                # Hard zero-lookahead verification
+                for h_row in patched_sr.get("recent_history") or []:
+                    if str(h_row.get("date") or "") >= d:
+                        lookahead_violations += 1
+
+                if not is_scr:
+                    active_runners_total += 1
+                    if patched_sr.get("form_stats"):
+                        active_with_form_stats += 1
+                    if patched_sr.get("colour"):
+                        active_with_colour += 1
+                    if patched_sr.get("recent_history"):
+                        active_with_rh += 1
+
+                if sr_changed:
+                    runners_updated += 1
+                    race_changed = True
+                new_scored.append(patched_sr)
+
+            candidate_doc = {**r, "scored_runners": new_scored}
+            sz = doc_size_bytes(candidate_doc)
+            if sz > max_race_doc_bytes:
+                max_race_doc_bytes = sz
+
+            if race_changed:
+                if sz >= MAX_SAFE_FIRESTORE_DOC_BYTES:
+                    oversized_races_skipped.append(f"{rid} ({sz} B)")
+                    continue
+                patches.append(("races", rid, {"scored_runners": new_scored}))
+                if sample_race is None:
+                    sample_runner = next(
+                        (x for x in new_scored if not x.get("is_scratched") and x.get("form_stats")),
+                        new_scored[0],
+                    )
+                    sample_race = {
+                        "race_id": rid,
+                        "date": d,
+                        "meeting": m_name,
+                        "race_number": rnum,
+                        "doc_bytes": sz,
+                        "sample_runner": {
+                            "runner_number": sample_runner.get("runner_number"),
+                            "name": sample_runner.get("name"),
+                            "colour": sample_runner.get("colour"),
+                            "ra_horsecode": sample_runner.get("ra_horsecode"),
+                            "form_stats": sample_runner.get("form_stats"),
+                            "recent_history_count": len(sample_runner.get("recent_history") or []),
+                            "recent_history_first": (sample_runner.get("recent_history") or [None])[0],
+                        },
+                    }
+
+    if lookahead_violations > 0:
+        raise RuntimeError(f"ABORT: {lookahead_violations} lookahead violations detected in recent_history!")
+
+    written = commit_patches(store, patches, apply_mode=apply_mode)
+
+    def _pct(n: int, denom: int) -> float:
+        return round((100.0 * n / denom), 1) if denom > 0 else 0.0
+
+    return {
+        "mode": "APPLY" if apply_mode else "DRY_RUN",
+        "date_range": f"{start}..{end}",
+        "skip_ra": skip_ra,
+        "skip_ladbrokes": skip_ladbrokes,
+        "meetings_total": len(by_meeting),
+        "meetings_ra_ok": len(meetings_ra_ok),
+        "meetings_ra_skipped_count": len(meetings_ra_skipped),
+        "meetings_ra_skipped": meetings_ra_skipped,
+        "ladbrokes_races_fetched": ladbrokes_races_fetched,
+        "ladbrokes_races_failed": ladbrokes_races_failed,
+        "races_to_patch": len(patches),
+        "races_written": written,
+        "runners_updated": runners_updated,
+        "active_runners_total": active_runners_total,
+        "form_stats_coverage_pct": _pct(active_with_form_stats, active_runners_total),
+        "colour_coverage_pct": _pct(active_with_colour, active_runners_total),
+        "recent_history_coverage_pct": _pct(active_with_rh, active_runners_total),
+        "lookahead_violations": lookahead_violations,
+        "max_race_doc_bytes": max_race_doc_bytes,
+        "max_race_doc_kb": round(max_race_doc_bytes / 1024.0, 1),
+        "oversized_races_skipped": oversized_races_skipped,
+        "sample_race": sample_race,
+    }
+
+
+def main() -> None:
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    p = argparse.ArgumentParser(
+        description="Additive backfill for runner colour (Ladbrokes) + form_stats / ra_horsecode / enriched recent_history (RA Form.aspx)."
+    )
+    p.add_argument("--start", default="2026-12-23")
+    p.add_argument("--end", default="2026-12-29")
+    p.add_argument("--skip-ra", action="store_true", help="Skip Racing Australia Form.aspx fetches.")
+    p.add_argument("--skip-ladbrokes", action="store_true", help="Skip Ladbrokes colour fetches.")
+    p.add_argument("--delay", type=float, default=3.5, help="Polite per-host delay in seconds (>= 3.0).")
+    p.add_argument("--dry-run", action="store_true", help="Preview changes with zero Firestore writes (default).")
+    p.add_argument("--apply", action="store_true", help="Write additive patches to Firestore (merge=True).")
+    p.add_argument("--snapshot-json", default=None, help="Optional offline snapshot JSON for local dry-runs.")
+    args = p.parse_args()
+
+    apply_mode = bool(args.apply) and not bool(args.dry_run)
+    res = run_backfill_full_form(
+        start=args.start,
+        end=args.end,
+        apply_mode=apply_mode,
+        skip_ra=bool(args.skip_ra),
+        skip_ladbrokes=bool(args.skip_ladbrokes),
+        delay_seconds=float(args.delay),
+        snapshot_json=args.snapshot_json,
+    )
+    print(json.dumps(res, indent=2, default=str))
+
+
+if __name__ == "__main__":
+    main()
