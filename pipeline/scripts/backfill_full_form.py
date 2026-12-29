@@ -347,7 +347,7 @@ def run_backfill_full_form(
     if lookahead_violations > 0:
         raise RuntimeError(f"ABORT: {lookahead_violations} lookahead violations detected in recent_history!")
 
-    written = commit_patches(store, patches, apply_mode=apply_mode)
+    written = commit_patches(store, patches) if apply_mode else 0
 
     def _pct(n: int, denom: int) -> float:
         return round((100.0 * n / denom), 1) if denom > 0 else 0.0
