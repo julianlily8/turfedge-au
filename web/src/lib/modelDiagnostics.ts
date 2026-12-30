@@ -7,6 +7,16 @@ function round1(n: number): number {
   return (s * Math.round(Math.abs(n) * 10)) / 10 || 0;
 }
 
+/** Published 2026 Betfair Australia thoroughbred Market Base Rates: NSW/ACT 10%, other AU 8%, NZ/Intl 6%. */
+export function getBetfairCommissionRate(state?: string | null): number {
+  const st = (state || '').trim().toUpperCase();
+  if (st === 'NSW' || st === 'ACT') return 0.1;
+  if (!st || st === 'VIC' || st === 'QLD' || st === 'SA' || st === 'WA' || st === 'TAS' || st === 'NT') {
+    return 0.08;
+  }
+  return 0.06;
+}
+
 function round2(n: number): number {
   const s = n < 0 ? -1 : 1;
   return (s * Math.round(Math.abs(n) * 100)) / 100 || 0;
@@ -309,11 +319,15 @@ export function computeShadowHeadToHead(settlements: SettlementDoc[]): ShadowHea
       bspN += 1;
       bspStaked += w.stake;
       bspRet += w.won ? round2(w.stake * w.betfair_bsp) : 0;
+      const commRate =
+        typeof w.bsp_commission_rate === 'number' && Number.isFinite(w.bsp_commission_rate)
+          ? w.bsp_commission_rate
+          : getBetfairCommissionRate(s.state);
       const netProfitRow =
         typeof w.bsp_profit_net === 'number' && Number.isFinite(w.bsp_profit_net)
           ? w.bsp_profit_net
           : w.won
-          ? round2((w.betfair_bsp - 1) * w.stake * 0.95)
+          ? round2((w.betfair_bsp - 1) * w.stake * (1 - commRate))
           : round2(-w.stake);
       bspEstNetProfitSum = round2(bspEstNetProfitSum + netProfitRow);
     }

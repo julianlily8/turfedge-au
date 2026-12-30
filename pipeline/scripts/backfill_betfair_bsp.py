@@ -12,6 +12,7 @@ from zoneinfo import ZoneInfo
 
 from pipeline.scripts._common import commit_patches, doc_size_bytes, in_date_range, load_collections
 from pipeline.src.engine.pricing import UNIT_STAKE
+from pipeline.src.engine.settlement import compute_bsp_profit_net
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.sources.betfair_bsp import BETFAIR_BSP_BASE, BetfairBspSource, normalize_horse_name
 
@@ -109,23 +110,35 @@ def _build_bsp_lookup_for_date(
     return lookup, statuses
 
 
-def _patch_win_bet_bsp(bet: Optional[Dict[str, Any]], bsp_val: Optional[float]) -> Tuple[Optional[Dict[str, Any]], bool]:
+def _patch_win_bet_bsp(
+    bet: Optional[Dict[str, Any]],
+    bsp_val: Optional[float],
+    state: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], bool]:
     if not isinstance(bet, dict):
         return bet, False
     if bet.get("void") or bet.get("scratched") or bet.get("skipped"):
         return bet, False
     if bsp_val is None or bsp_val <= 1.0:
         return bet, False
-    if bet.get("betfair_bsp") == bsp_val and bet.get("bsp_profit") is not None:
+    stake = float(bet.get("stake") or UNIT_STAKE)
+    won = bool(bet.get("won"))
+    bsp_profit_net, comm_rate = compute_bsp_profit_net(bsp_val, won=won, state=state, stake=stake, is_void=False)
+    if (
+        bet.get("betfair_bsp") == bsp_val
+        and bet.get("bsp_profit") is not None
+        and bet.get("bsp_profit_net") == bsp_profit_net
+        and bet.get("bsp_commission_rate") == comm_rate
+    ):
         return bet, False
     updated = dict(bet)
-    stake = float(updated.get("stake") or UNIT_STAKE)
-    won = bool(updated.get("won"))
     bsp_ret = round(stake * bsp_val, 2) if won else 0.0
     bsp_profit = round(bsp_ret - stake, 2)
     updated["betfair_bsp"] = bsp_val
     updated["bsp_return"] = bsp_ret
     updated["bsp_profit"] = bsp_profit
+    updated["bsp_profit_net"] = bsp_profit_net
+    updated["bsp_commission_rate"] = comm_rate
     return updated, True
 
 
@@ -232,8 +245,10 @@ def run_backfill_betfair_bsp(
         if top_bsp:
             matched_top_picks += 1
 
-        new_wa, ch_wa = _patch_win_bet_bsp(wa, top_bsp)
-        new_ov, ch_ov = _patch_win_bet_bsp(s.get("win_overlay"), top_bsp)
+        race_for_s = race_by_id.get(sid) or {}
+        s_state = str(s.get("state") or race_for_s.get("state") or "").strip().upper() or None
+        new_wa, ch_wa = _patch_win_bet_bsp(wa, top_bsp, state=s_state)
+        new_ov, ch_ov = _patch_win_bet_bsp(s.get("win_overlay"), top_bsp, state=s_state)
         ch_sh = False
         new_sh = None
         if isinstance(s.get("shadow_v1_0"), dict):
@@ -242,8 +257,8 @@ def run_backfill_betfair_bsp(
             sh_norm = normalize_horse_name(sh_wa.get("runner_name") or "")
             sh_entry = bmap.get(sh_norm)
             sh_bsp = sh_entry.get("win_bsp") if sh_entry else None
-            upd_sh_wa, ch_sh_wa = _patch_win_bet_bsp(sh_wa, sh_bsp)
-            upd_sh_ov, ch_sh_ov = _patch_win_bet_bsp(sh.get("win_overlay"), sh_bsp)
+            upd_sh_wa, ch_sh_wa = _patch_win_bet_bsp(sh_wa, sh_bsp, state=s_state)
+            upd_sh_ov, ch_sh_ov = _patch_win_bet_bsp(sh.get("win_overlay"), sh_bsp, state=s_state)
             if ch_sh_wa or ch_sh_ov:
                 sh["win_all"] = upd_sh_wa
                 if upd_sh_ov is not None:

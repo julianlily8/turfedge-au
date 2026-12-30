@@ -152,17 +152,20 @@ def apply_additive_runner_patch(
 
 
 def run_backfill_full_form(
-    start: str = "2026-12-23",
-    end: str = "2026-12-29",
+    start: str = "2026-11-25",
+    end: str = "2026-12-30",
     apply_mode: bool = False,
     skip_ra: bool = False,
     skip_ladbrokes: bool = False,
+    ra_start: Optional[str] = None,
     delay_seconds: float = 3.5,
     snapshot_json: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     One-off additive backfill for `colour` (Ladbrokes) + `form_stats`, `ra_horsecode`, and
     enriched `recent_history` (Racing Australia `Form.aspx`, strictly 1 HTTP call/meeting).
+    Supports optional `ra_start` (e.g. Ladbrokes `colour` 2026-11-25..2026-12-22 + RA Form.aspx
+    2026-12-08..2026-12-30) and aborts remaining RA calls cleanly if anti-bot challenge triggers.
     """
     _, races, _, store = load_collections(snapshot_json=snapshot_json, apply_mode=apply_mode)
     target_races = [
@@ -201,6 +204,7 @@ def run_backfill_full_form(
     oversized_races_skipped: List[str] = []
     sample_race: Optional[Dict[str, Any]] = None
 
+    ra_challenge_halted = False
     for (d, state, mslug), m_races in sorted(by_meeting.items()):
         m_name = str(m_races[0].get("meeting_name") or mslug)
         aliases: List[str] = []
@@ -213,7 +217,8 @@ def run_backfill_full_form(
 
         ra_by_rn: Dict[Tuple[int, str], Dict[str, Any]] = {}
         ra_by_name: Dict[str, Dict[str, Any]] = {}
-        if not skip_ra:
+        do_ra_for_date = (not skip_ra) and (not ra_challenge_halted) and (not ra_start or d >= ra_start)
+        if do_ra_for_date:
             ra_res = ra_source.fetch_meeting_form(d, state, m_name, aliases=aliases)
             if ra_res.get("http_ok"):
                 ra_by_rn = ra_res.get("by_race_and_name") or {}
@@ -228,15 +233,19 @@ def run_backfill_full_form(
                     }
                 )
             else:
+                was_challenged = bool(ra_res.get("challenge_blocked"))
                 meetings_ra_skipped.append(
                     {
                         "date": d,
                         "state": state,
                         "meeting": m_name,
                         "key_tried": ra_res.get("key"),
-                        "challenge_blocked": bool(ra_res.get("challenge_blocked")),
+                        "challenge_blocked": was_challenged,
                     }
                 )
+                if was_challenged:
+                    logger.warning("RA anti-bot challenge hit on %s %s; halting further RA fetches cleanly.", d, m_name)
+                    ra_challenge_halted = True
 
         for r in sorted(m_races, key=lambda x: int(x.get("race_number") or 0)):
             rid = str(r.get("race_id") or r.get("_doc_id") or "")
@@ -383,8 +392,9 @@ def main() -> None:
     p = argparse.ArgumentParser(
         description="Additive backfill for runner colour (Ladbrokes) + form_stats / ra_horsecode / enriched recent_history (RA Form.aspx)."
     )
-    p.add_argument("--start", default="2026-12-23")
-    p.add_argument("--end", default="2026-12-29")
+    p.add_argument("--start", default="2026-11-25")
+    p.add_argument("--end", default="2026-12-30")
+    p.add_argument("--ra-start", default=None, help="Optional earliest date for RA Form.aspx fetches (e.g. 2026-12-08).")
     p.add_argument("--skip-ra", action="store_true", help="Skip Racing Australia Form.aspx fetches.")
     p.add_argument("--skip-ladbrokes", action="store_true", help="Skip Ladbrokes colour fetches.")
     p.add_argument("--delay", type=float, default=3.5, help="Polite per-host delay in seconds (>= 3.0).")
@@ -400,6 +410,7 @@ def main() -> None:
         apply_mode=apply_mode,
         skip_ra=bool(args.skip_ra),
         skip_ladbrokes=bool(args.skip_ladbrokes),
+        ra_start=args.ra_start,
         delay_seconds=float(args.delay),
         snapshot_json=args.snapshot_json,
     )

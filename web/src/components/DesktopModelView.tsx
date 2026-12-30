@@ -87,6 +87,12 @@ export function DesktopModelView({
     () => factorHealth.factors.filter((f) => f.coveragePct === 0 || f.isConstant).length,
     [factorHealth.factors]
   );
+  const feedTelemetry = useMemo(() => {
+    const total = factorHealth.factors.length;
+    if (total === 0) return { total: 0, active: 0, lowOrNeutral: 0 };
+    const active = factorHealth.factors.filter((f) => f.coveragePct >= 20 && !f.isConstant).length;
+    return { total, active, lowOrNeutral: total - active };
+  }, [factorHealth.factors]);
   const raceGoalPct = Math.min(100, Math.round((shadow.pairedCount / 200) * 100));
 
   const toggleFactorSort = (k: FactorSortKey) => {
@@ -491,7 +497,7 @@ export function DesktopModelView({
                 </span>
                 {shadow.bspComparison.estNetProfit !== null && shadow.bspComparison.estNetPotPct !== null && (
                   <span>
-                    · Est. Net (-5%){' '}
+                    · Est. Net (8%/10% AU comm){' '}
                     <strong
                       className={
                         shadow.bspComparison.estNetPotPct >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
@@ -504,7 +510,7 @@ export function DesktopModelView({
                 <InfoPopover
                   label="How Betfair BSP Gross vs Net is calculated"
                   iconClassName="h-3.5 w-3.5"
-                  content="Gross (pre-comm) settles winning bets at full official Betfair Starting Price before exchange commission. Est. Net (-5%) deducts a 5% illustrative commission on winning net profit; actual Betfair Australia market base rates vary by state, market, and account tier."
+                  content="Gross (pre-comm) settles winning bets at full official Betfair Starting Price before exchange commission. Est. Net (8%/10% AU comm) applies published 2026 Betfair Australia thoroughbred Market Base Rates by meeting state (10% NSW/ACT, 8% VIC/QLD/SA/WA/TAS/NT, 6% NZ/Intl) on winning net profit; actual account commission may vary by loyalty tier."
                 />
               </span>
             ) : (
@@ -720,18 +726,38 @@ export function DesktopModelView({
                     </>
                   )}
                 </span>
-                {brokenFeedCount > 0 ? (
+                {feedTelemetry.total === 0 ? (
                   <span
-                    data-testid="factor-feed-alert-badge"
-                    className="inline-flex items-center gap-1 rounded border border-[var(--brand-coral)]/50 bg-[var(--value-tint)] px-2 py-0.5 text-[10px] font-bold text-[var(--brand-coral-text)]"
+                    data-testid="factor-feed-status-badge"
+                    className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
                   >
-                    <AlertTriangle className="h-3 w-3" />
-                    {brokenFeedCount} feed {brokenFeedCount === 1 ? 'alert' : 'alerts'}
+                    Awaiting audit telemetry
                   </span>
                 ) : (
-                  <span className="rounded border border-[var(--pos-border)] bg-[var(--pos-bg)] px-2 py-0.5 text-[10px] font-semibold text-[var(--pos)]">
-                    All feeds active
-                  </span>
+                  <>
+                    <span
+                      data-testid="factor-feed-status-badge"
+                      className={`rounded border px-2 py-0.5 text-[10px] font-semibold tabular-nums ${
+                        feedTelemetry.lowOrNeutral === 0
+                          ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                          : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                      }`}
+                    >
+                      {feedTelemetry.active}/{feedTelemetry.total} active
+                      {feedTelemetry.lowOrNeutral > 0
+                        ? ` · ${feedTelemetry.lowOrNeutral} neutral/low-coverage`
+                        : ''}
+                    </span>
+                    {brokenFeedCount > 0 && (
+                      <span
+                        data-testid="factor-feed-alert-badge"
+                        className="inline-flex items-center gap-1 rounded border border-[var(--brand-coral)]/50 bg-[var(--value-tint)] px-2 py-0.5 text-[10px] font-bold text-[var(--brand-coral-text)]"
+                      >
+                        <AlertTriangle className="h-3 w-3" />
+                        {brokenFeedCount} feed {brokenFeedCount === 1 ? 'alert' : 'alerts'}
+                      </span>
+                    )}
+                  </>
                 )}
               </div>
 

@@ -378,5 +378,13 @@ describe('Formline plain-English helpers & deterministic silks', () => {
     expect(normalizePersonName('Cian Macredmond')).toBe('Cian MacRedmond');
     expect(normalizePersonName('MacArthur')).toBe('MacArthur');
     expect(normalizePersonName("M'Lady Rose")).toBe("M'Lady Rose");
+
+    // Batch 2 singular grammar fixes for legacy "1 recent starts" / "1 structured starts"
+    expect(
+      cleanFactorReason('Structured form (1 recent starts): solid effort.', true, 'class_track_distance')
+    ).toBe('Form (1 recent start): solid effort.');
+    expect(
+      cleanFactorReason('1 structured starts, 1 runs, 1 rides, 1 wins, 1 days ago.', true, 'recent_margin_benchmark')
+    ).toBe('1 recent start, 1 run, 1 ride, 1 win, 1 day ago.');
   });
 });

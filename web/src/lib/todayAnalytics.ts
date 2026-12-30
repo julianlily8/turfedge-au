@@ -3,6 +3,7 @@ import { computeRaceNoVigEdges } from './modelMetrics';
 import { getTopFourRunners } from './topFour';
 import { CORE_PROFITABLE_STATES } from './profitability';
 import {
+  classifyRunnerMarketMove,
   flattenParentheses,
   formatJumpTimeSydney,
   formatPlainBiasSummary,
@@ -353,8 +354,10 @@ export function buildMarketMovers(
       ) {
         continue;
       }
-      // Exact implied-prob relative shift: (p_live - p_open) / p_open = (open / live - 1) * 100
-      const movePct = Math.round(((r.opening_win / r.live_win) - 1) * 1000) / 10;
+      // Deduction-adjusted implied-prob shift so post-opening scratchings (e.g. Bendigo R3/R4)
+      // never fabricate phantom +400% firmers!
+      const moveInfo = classifyRunnerMarketMove(r, race.scored_runners);
+      const movePct = Math.round(moveInfo.movePct * 10) / 10;
       if (Math.abs(movePct) < minMovePct) continue;
 
       const isFirmer = movePct > 0;

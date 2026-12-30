@@ -198,12 +198,12 @@ export function SpeedMapAccordion({
                           />
                         ))}
                         <div
-                          style={{ width: `${Math.max(8, sm.pct)}%` }}
+                          style={{ width: `${Math.max(6, sm.pct)}%` }}
                           className="h-full rounded-full bg-[#0D3B4C]/35 dark:bg-[#58A9C2]/40"
                         />
                         <span
-                          style={{ left: `calc(${sm.pct}% - 6px)` }}
-                          className="absolute top-1/2 h-3 w-3 -translate-y-1/2 rounded-full border-2 border-white bg-[#E05A2B] shadow-sm"
+                          style={{ left: `${sm.pct}%` }}
+                          className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-[#E05A2B] shadow-sm"
                         />
                       </div>
                     ) : (

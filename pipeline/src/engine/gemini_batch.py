@@ -160,20 +160,18 @@ class GeminiBatchAnalyzer:
             "1. NEVER fabricate stewards reports, jumpout/trial results, vet/injury history, turf press quotes, or trainer/jockey quotes.\n"
             "2. If a runner has NO stewards_notes, NO vet_notes, NO form_comment/race_comment mention, NO trials, NO YouTube preview context, and NO turf press RSS context, "
             "you MUST leave those factors at score 5.0 with reason 'No data available'.\n"
-            "3. Match YOUTUBE_TRANSCRIPT and TURF_PRESS_RSS_INTEL at the MEETING VENUE + RACE + STABLE/TRACKWORK level (not only verbatim horse-name substrings): "
-            "for every runner discussed or implicated in venue/race previews, market movers, stable mail, or trackwork notes, assign a grounded non-neutral score (!= 5.0, e.g. 5.6-8.2 positive or 3.0-4.4 negative) "
-            "citing the exact outlet/channel and cue; reserve 5.0 strictly for runners not discussed or implicated.\n"
+            "3. STRICT HORSE-NAME GROUNDING FOR YOUTUBE_TRANSCRIPT AND TURF_PRESS_RSS_INTEL:\n"
+            "   - FORBID venue-only, race-level, or jockey/trainer-level smearing across unrelated runners.\n"
+            "   - ONLY assign a non-5.0 score on `youtube_transcripts` or `turf_press_intel` when the SPECIFIC HORSE'S EXACT NAME is explicitly discussed for THIS EXACT RACE at THIS VENUE.\n"
+            "   - NEVER attach feature-race commentary (e.g. Winterbottom Stakes Race 8) to horses running in a different race on the card (e.g. Race 9 or Race 10).\n"
+            "   - NEVER attach a jockey's or trainer's quote (e.g. Rachel King) to a horse they are NOT riding or training! Any attributed person MUST match either this runner's actual booked `jockey`/`trainer` OR an explicit analyst/panelist speaking directly about this named horse.\n"
+            "   - Reserve 5.0 ('No data available') for every runner not explicitly named and discussed for today's race.\n"
             "4. For non-NSW runners with neutral 5.0 gaps in recent_trials, gear_changes, or injury_history, if TURF_PRESS_RSS_INTEL or race_preview_note explicitly reports a grounded pre-race trial/jumpout, gear addition/removal, or vet/injury update, score that factor and cite the source. "
             "STRICT RSS TRIAL FRESHNESS GUARD: for `recent_trials`, ONLY cite a trial/jumpout that occurred within the last 60 days AND strictly AFTER the runner's most recent race start (NEVER cite stale >60-day or older-prep trials).\n"
-            "5. Also write an optional `race_preview` per race: a natural, plain-English 3-5 sentence Australian racing preview covering genuine expected tempo/pace, the leading contender angle, the main danger, and 1-2 other key chances. "
-            "Whenever naming a horse, ALWAYS prefix it with its actual integer `runner_number` from `runners` (concrete example: `#11 Duomo`, `#4 Hello Dolly Diva` — NEVER write literal placeholder text like `#tab`). "
-            "Use varied, natural Australian racing phrasing across races (do not repeat stock wording like 'is the top pick' verbatim in every race, never reuse the same descriptor/angle stem across two horses in the same race preview, and vary your opening sentence template on back-to-back races). "
-            "HONEST FORM CONSISTENCY RULE: NEVER describe a horse as 'consistent', 'reliable', or having 'strong recent form' unless its actual recent form genuinely merits it (>=50% top-3 placings or consecutive top-4 finishes); for patchy/mixed form (e.g. '60354' or 'x047x60354'), state it honestly ('mixed recent form', 'capable on his/her best', 'can figure at best'). "
-            "STRICT `race_preview` RULES: raw plain text ONLY (no markdown asterisks); ZERO modelling jargon (never write 'Rating X/100', 'Bayes', 'EV', 'no-vig', 'fair market', 'model lean', or 'rated $X'); "
-            "ZERO repetitive rail/pent/calm-wind header boilerplate (mention track or wind ONLY if extreme Heavy surface or strong wind); ZERO bracket dumps; ZERO trailing dangling prepositions.\n"
-            "6. ALTERNATE-RACE SCRATCHING GUARD: Every runner in this payload is ACTIVE in today's race. NEVER penalize an active runner (on stewards_comments, injury_history, trainer_jockey_commentary, or turf_press_intel) simply because form/news text mentions it was scratched from a different race or venue to run here instead.\n"
-            "7. Return valid JSON ONLY matching this exact schema:\n"
-            '{"races": [{"race_id": "string", "race_summary": "1-2 sentence synthesis", "race_preview": "3-5 sentence natural Australian racing preview using real integer saddlecloth numbers e.g. #11 Duomo", "runners": [{'
+            "5. ALTERNATE-RACE SCRATCHING GUARD: Every runner in this payload is ACTIVE in today's race. NEVER penalize an active runner (on stewards_comments, injury_history, trainer_jockey_commentary, or turf_press_intel) simply because form/news text mentions it was scratched from a different race or venue to run here instead.\n"
+            "   HONEST FORM CONSISTENCY RULE: Never describe a runner with patchy recent form as 'consistent' in summary_note.\n"
+            "6. Return valid JSON ONLY matching this exact schema (do NOT write `race_preview` here — race previews are generated in a separate pass strictly after final pricing locks the Top 4 order):\n"
+            '{"races": [{"race_id": "string", "race_summary": "1-2 sentence synthesis", "runners": [{'
             '"runner_number": 1, "summary_note": "1 concise sentence", '
             '"factor_overrides": {"pedigree_suitability": {"score": 6.5, "reason": "..."}, '
             '"stewards_comments": {"score": 5.0, "reason": "No data available"}, '
@@ -241,12 +239,6 @@ class GeminiBatchAnalyzer:
                     continue
                 race["ai_summary"] = (ai_r.get("race_summary") or "").strip()
                 race["ai_model"] = used_model
-                try:
-                    clean_preview = sanitize_race_preview(ai_r.get("race_preview"))
-                    if clean_preview:
-                        race["race_preview"] = clean_preview
-                except Exception:
-                    pass
                 self._apply_validated_overrides(race, ai_r, youtube_transcript, news_intel=news_intel)
                 updated_count += 1
             return missing
@@ -263,6 +255,148 @@ class GeminiBatchAnalyzer:
                 _apply_chunk(omitted_races[i : i + chunk_size])
 
         return {"used_gemini": updated_count > 0, "model": used_model if updated_count else None, "races_updated": updated_count}
+
+    @staticmethod
+    def validate_race_preview_against_top4(
+        preview_text: str,
+        top4_runners: List[Dict[str, Any]],
+    ) -> bool:
+        """
+        Strict post-pricing validator for `race_preview`:
+        1. Must mention EVERY locked Top 4 `#N` horse.
+        2. Must NOT mention any 5th+ or scratched `#M` horse.
+        3. Must present Top 4 in exact `1 -> 2 -> 3 -> 4` order of appearance.
+        4. Must NOT mention any Top 4 horse more than once.
+        5. Must NOT attach "one to beat" / "top pick" / "sets the standard" / "horse to beat"
+           to any non-#1 horse.
+        """
+        txt = re.sub(r"\s+", " ", (preview_text or "").strip())
+        if len(txt) < 40 or "#tab" in txt.lower() or "**" in txt:
+            return False
+        top4_nums = [int(r["runner_number"]) for r in top4_runners[:4] if int(r.get("runner_number") or 0) > 0]
+        if len(top4_nums) < 2:
+            return False
+        mentioned = [int(m.group(1)) for m in re.finditer(r"#(\d{1,2})\b", txt)]
+        if not mentioned:
+            return False
+        top4_set = set(top4_nums)
+        # No non-Top-4 / scratched `#M`
+        if any(n not in top4_set for n in mentioned):
+            return False
+        # No duplicate mentions and exact 1 -> 2 -> 3 -> 4 order
+        if len(mentioned) != len(top4_nums) or mentioned != top4_nums:
+            return False
+        # Never attach "one to beat / top pick / sets the standard / horse to beat" to a non-#1 horse
+        top1_num = top4_nums[0]
+        top_pick_cue = re.compile(
+            r"\b(?:one\s+to\s+beat|horse\s+to\s+beat|top\s+pick|sets\s+the\s+standard|clear\s+standout|hardest\s+to\s+beat)\b",
+            re.IGNORECASE,
+        )
+        for sent in re.split(r"(?<=[.!?])\s+", txt):
+            if top_pick_cue.search(sent):
+                sent_nums = [int(m.group(1)) for m in re.finditer(r"#(\d{1,2})\b", sent)]
+                if sent_nums and top1_num not in sent_nums:
+                    return False
+        return True
+
+    @staticmethod
+    def _build_post_pricing_preview_prompt(
+        meeting_name: str,
+        compact_payload: List[Dict[str, Any]],
+    ) -> str:
+        return (
+            f"You are an Australian thoroughbred racing form writer preparing Top 4 previews for {meeting_name}.\n"
+            "MANDATORY HARD RULES:\n"
+            "1. Each race provides `locked_top4_in_order` (Rank 1 -> Rank 2 -> Rank 3 -> Rank 4). You MUST discuss ALL 4 horses in EXACT 1 -> 2 -> 3 -> 4 order.\n"
+            "2. ALWAYS write each horse using its exact `token` (e.g. `#11 Duomo`). NEVER write `#tab`, NEVER repeat the same horse `#N` twice, and NEVER name ANY horse outside `locked_top4_in_order` (no 5th+ or scratched horses!).\n"
+            "3. ONLY Rank 1 may be framed as the leading chance / 'one to beat' / 'top pick' / 'sets the standard'. Frame Rank 2 as main danger, Rank 3 as next best, Rank 4 as value/roughie chance. Vary the wording — never repeat the same descriptor/angle stem across multiple runners.\n"
+            "4. Write 3-5 crisp, natural plain-English sentences per race (NO markdown asterisks `**`, NO modelling jargon like 'Rating X/100', 'Bayes', 'EV', 'no-vig', or 'rated $X').\n"
+            "5. HONEST FORM CONSISTENCY RULE: NEVER call a horse with patchy recent form 'consistent'.\n"
+            '6. Return valid JSON ONLY: {"previews": [{"race_id": "string", "race_preview": "..."}]}\n\n'
+            f"RACES: {json.dumps(compact_payload)}"
+        )
+
+    def generate_post_pricing_previews(
+        self,
+        meeting_name: str,
+        races: List[Dict[str, Any]],
+    ) -> Dict[str, Any]:
+        """
+        Generate natural Australian racing `race_preview` prose strictly AFTER `price_and_generate_bets()`
+        has locked each race's final Top 4 (`#1 -> #2 -> #3 -> #4`). Any preview failing
+        `validate_race_preview_against_top4` is discarded (`None`) so the deterministic renderer takes over.
+        """
+        if not self.is_configured or not races or self._daily_quota_exhausted:
+            return {"used_gemini": False, "previews_valid": 0, "previews_rejected": 0}
+        try:
+            from google import genai
+            from google.genai import types
+        except ImportError:
+            return {"used_gemini": False, "previews_valid": 0, "previews_rejected": 0}
+
+        client = genai.Client(api_key=self.api_key)
+        valid_cnt = 0
+        rejected_cnt = 0
+        chunk_size = 6
+
+        for i in range(0, len(races), chunk_size):
+            if self._daily_quota_exhausted:
+                break
+            chunk = races[i : i + chunk_size]
+            compact_payload = []
+            top4_by_rid: Dict[str, List[Dict[str, Any]]] = {}
+            for race in chunk:
+                rid = str(race.get("race_id") or "")
+                active = [r for r in (race.get("scored_runners") or []) if not r.get("is_scratched")]
+                top4 = active[:4]
+                if not rid or len(top4) < 2:
+                    continue
+                top4_by_rid[rid] = top4
+                compact_payload.append(
+                    {
+                        "race_id": rid,
+                        "race_number": race.get("race_number"),
+                        "name": race.get("name"),
+                        "distance": race.get("distance"),
+                        "track_condition": race.get("track_condition"),
+                        "locked_top4_in_order": [
+                            {
+                                "pick_rank": idx + 1,
+                                "token": f"#{r['runner_number']} {r['name']}",
+                                "barrier": r.get("barrier"),
+                                "speedmap": r.get("speedmap_label") or "",
+                                "last_twenty": r.get("last_twenty_starts") or "",
+                                "form_comment": (r.get("form_comment") or "")[:220],
+                                "ai_note": (r.get("ai_note") or "")[:180],
+                            }
+                            for idx, r in enumerate(top4)
+                        ],
+                    }
+                )
+            if not compact_payload:
+                continue
+
+            prompt = self._build_post_pricing_preview_prompt(meeting_name, compact_payload)
+            parsed = self._call_gemini_with_retry(client, types, prompt)
+            if not parsed or not isinstance(parsed, dict):
+                continue
+            by_rid = {
+                str(x.get("race_id") or ""): str(x.get("race_preview") or "").strip()
+                for x in (parsed.get("previews") or [])
+                if isinstance(x, dict) and x.get("race_id")
+            }
+            for race in chunk:
+                rid = str(race.get("race_id") or "")
+                cand = by_rid.get(rid, "")
+                if cand and self.validate_race_preview_against_top4(cand, top4_by_rid.get(rid, [])):
+                    race["race_preview"] = cand
+                    valid_cnt += 1
+                else:
+                    race["race_preview"] = None
+                    if cand:
+                        rejected_cnt += 1
+
+        return {"used_gemini": True, "previews_valid": valid_cnt, "previews_rejected": rejected_cnt}
 
     def extract_youtube_runner_sentiments(
         self,
@@ -342,8 +476,8 @@ class GeminiBatchAnalyzer:
                 f"RUNNERS RACING AT {meeting_name.upper()}: {runner_list_str}\n\n"
                 "INSTRUCTIONS (STRICT ANTI-HALLUCINATION & MATCHING-MEETING ATTRIBUTION):\n"
                 "1. Listen to the audio and watch any on-screen graphics/tips in this video.\n"
-                "2. STRICT MEETING ATTRIBUTION: ONLY include horses from the RUNNERS list above that are ACTUALLY discussed, tipped, praised, or knocked for their upcoming race at the MATCHING meeting/venue. "
-                "IGNORE any horse mentioned solely as a scratching/withdrawal, a past-start opponent, or racing at a different venue.\n"
+                "2. STRICT MEETING & RACE ATTRIBUTION: ONLY include horses from the RUNNERS list above whose EXACT HORSE NAME is explicitly discussed, tipped, praised, or knocked for their upcoming race at the MATCHING meeting/venue. "
+                "NEVER smear a jockey's comment (e.g. Rachel King) onto horses she is not riding, NEVER attach feature-race chatter to a different race on the card, and IGNORE any horse mentioned solely as a scratching/withdrawal, a past-start opponent, or racing at a different venue.\n"
                 "3. Assign each discussed horse a sentiment score from 1.5 to 9.5 (NOT 5.0):\n"
                 "   - 7.5-9.0: Best bet, strong push, standout trial/trackwork praise\n"
                 "   - 6.0-7.4: Positive mention, each-way/value hope, solid chance\n"
@@ -500,7 +634,7 @@ class GeminiBatchAnalyzer:
                 f"PODCAST: [{channel}] {title}\n"
                 f"RUNNERS RACING AT {meeting_name.upper()}: {runner_list_str}\n\n"
                 "INSTRUCTIONS (STRICT ANTI-HALLUCINATION & MATCHING-MEETING ATTRIBUTION):\n"
-                "1. ONLY include horses from the RUNNERS list above that are ACTUALLY discussed, tipped, praised, or knocked for their upcoming race at the MATCHING meeting/venue.\n"
+                "1. ONLY include horses from the RUNNERS list above whose EXACT HORSE NAME is explicitly discussed, tipped, praised, or knocked for their upcoming race at the MATCHING meeting/venue. NEVER smear a jockey's or trainer's comment onto unrelated horses, and NEVER attach commentary from a feature race onto a different race on the card.\n"
                 "2. IGNORE any horse mentioned solely as a scratching/withdrawal, a past-start opponent, or racing at a different venue.\n"
                 "3. Assign each discussed horse a sentiment score from 1.5 to 9.5 (NOT 5.0):\n"
                 "   - 7.5-9.0: Best bet, strong push, standout trial/trackwork praise\n"
@@ -679,6 +813,171 @@ class GeminiBatchAnalyzer:
         return None
 
     @staticmethod
+    def is_horse_explicitly_named(source_text: str, horse_name: str) -> bool:
+        """
+        Strict horse-name match in source text:
+        - Uses exact word-boundary regex so short names (e.g., 'Hy', 'Neo', 'Jet') NEVER match
+          substrings like 'hybrid', 'why', or 'rhythm'.
+        - Normalizes apostrophes/punctuation cleanly so e.g. `King's Drama` matches `Kings Drama`.
+        """
+        src = (source_text or "").strip()
+        raw_name = (horse_name or "").strip()
+        if not src or not raw_name:
+            return False
+        # Exact word-boundary match on raw name (case-insensitive)
+        raw_pat = re.compile(r"(?<![A-Za-z0-9])" + re.escape(raw_name) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+        if raw_pat.search(src):
+            return True
+        # Punctuation-normalized word-boundary match (strips apostrophes/hyphens -> spaces)
+        norm_name = re.sub(r"['’`]", "", raw_name)
+        norm_name = re.sub(r"[^A-Za-z0-9]+", " ", norm_name).strip()
+        if len(norm_name) < 3:
+            return False
+        norm_src = re.sub(r"['’`]", "", src)
+        norm_src = re.sub(r"[^A-Za-z0-9]+", " ", norm_src)
+        norm_pat = re.compile(r"(?<![A-Za-z0-9])" + re.escape(norm_name) + r"(?![A-Za-z0-9])", re.IGNORECASE)
+        return bool(norm_pat.search(norm_src))
+
+    @staticmethod
+    def check_conflicting_jockey_in_note(
+        note: str,
+        runner: Dict[str, Any],
+        race: Dict[str, Any],
+    ) -> Optional[str]:
+        """
+        Reject cross-runner jockey bleed (e.g. 'Rachel King is confident in her chances' attached to
+        #1 Hy ridden by Deon Le Roux when Rachel King is booked on another horse in Gosford R8).
+        Returns the conflicting jockey's name if detected, else None.
+        """
+        txt = (note or "").strip()
+        if not txt:
+            return None
+        own_jockey = re.sub(r"\s+", " ", str(runner.get("jockey") or "").strip()).lower()
+        own_trainer = re.sub(r"\s+", " ", str(runner.get("trainer") or "").strip()).lower()
+        txt_l = txt.lower()
+
+        other_jockeys: List[str] = []
+        for peer in (race.get("scored_runners") or race.get("runners") or []):
+            if not isinstance(peer, dict):
+                continue
+            pj = re.sub(r"\s+", " ", str(peer.get("jockey") or "").strip())
+            pj_l = pj.lower()
+            if not pj_l or pj_l in ("unknown", "tba", "tbc") or len(pj_l.split()) < 2:
+                continue
+            if pj_l == own_jockey or (own_trainer and pj_l in own_trainer):
+                continue
+            if pj not in other_jockeys:
+                other_jockeys.append(pj)
+
+        for pj in other_jockeys:
+            pat = re.compile(r"(?<![A-Za-z])" + re.escape(pj) + r"(?![A-Za-z])", re.IGNORECASE)
+            if pat.search(txt):
+                # Allow only if explicitly comparing against another rival ("ahead of ...", "beats ...")
+                # Reject whenever the rival jockey is framed as speaking/confident/riding/highlighting this horse
+                return pj
+        return None
+
+    @staticmethod
+    def check_wrong_race_feature_in_note(
+        note: str,
+        race: Dict[str, Any],
+    ) -> Optional[str]:
+        """
+        Reject wrong-race feature-race bleed (e.g., 'in the Winterbottom Stakes' on Ascot R9/R10
+        handicaps, or 'in Race 8' attached to a Race 4 runner).
+        """
+        txt = (note or "").strip()
+        if not txt:
+            return None
+        txt_l = txt.lower()
+        race_name_l = str(race.get("name") or "").lower()
+        race_num = int(race.get("race_number") or 0)
+
+        # 1) Explicit wrong race number ("in Race 8", "for Race 3", "R8 at ...")
+        if race_num > 0:
+            for m in re.finditer(r"\b(?:in|for|of)\s+(?:race\s+|r)(\d{1,2})\b", txt_l):
+                cited_rn = int(m.group(1))
+                if 1 <= cited_rn <= 12 and cited_rn != race_num:
+                    return f"Race {cited_rn} != Race {race_num}"
+
+        # 2) Named feature-race titles mentioned in note that do NOT belong to this race's official title
+        feature_titles = (
+            "winterbottom stakes",
+            "railway stakes",
+            "northerly stakes",
+            "kingston town classic",
+            "melbourne cup",
+            "cox plate",
+            "caulfield cup",
+            "caulfield guineas",
+            "the everest",
+            "golden slipper",
+            "stradbroke handicap",
+            "pakenham cup",
+            "ballarat cup",
+            "jericho cup",
+            "wodonga gold cup",
+            "the gong",
+            "the hunter",
+            "the ingham",
+            "villiers stakes",
+            "summer cup",
+            "gosford guineas",
+            "belle of the turf",
+            "blue diamond",
+            "newmarket handicap",
+            "australian cup",
+            "doncaster mile",
+            "queen elizabeth stakes",
+            "tj smith stakes",
+            "all-star mile",
+            "magic millions",
+            "zipping classic",
+            "cranbourne cup",
+            "sandown guineas",
+            "eclipse stakes",
+            "moonee valley cup",
+            "geelong cup",
+            "bendigo cup",
+            "newcastle cup",
+            "wyong cup",
+            "hawkesbury cup",
+            "doomben cup",
+            "queensland derby",
+            "queensland oaks",
+            "adelaide cup",
+            "perth cup",
+            "hobart cup",
+            "launceston cup",
+        )
+        for ft in feature_titles:
+            if ft in txt_l:
+                # Token match against race_name (e.g. "Winterbottom" in "Crown Perth-Winterbottom Stks")
+                key_word = ft.split()[0] if ft.split()[0] not in ("the", "queen") else ft.split()[1]
+                if key_word not in race_name_l and ft not in race_name_l:
+                    return ft
+        return None
+
+    @staticmethod
+    def is_generic_panelist_clone(note: str) -> bool:
+        """Detect fabricated generic boilerplate panelist clones with zero runner-specific substance."""
+        txt_l = re.sub(r"\s+", " ", (note or "").strip().lower())
+        if not txt_l:
+            return False
+        clone_patterns = (
+            r"\bthe panelist (?:noted|mentioned|highlighted|indicated|expressed concern about) the horse'?s (?:potential|trial performance|recent performances)\b",
+            r"\bpanelist (?:noted|mentioned) (?:potential|the horse is a strong chance|the horse has not shown enough|the horse lacks)\b",
+            r"\bthe horse has not shown enough to be a factor in this race\b",
+            r"\bthe horse lacks the (?:competitive edge|necessary form) (?:needed|to be a serious contender)\b",
+            r"\bthe horse has struggled in recent outings and is not a recommended play\b",
+            r"\bnoted (?:his|her|the horse'?s) potential and believes (?:it|he|she) is one to watch\b",
+            r"\b(?:racing\.com|betfair hub) panelist noted potential\.?$",
+            r"\b(?:racing\.com|betfair hub) panelist highlighted trial performance\.?$",
+            r"\b(?:racing\.com|betfair hub) panelist identified (?:him|her) as a great chance\.?$",
+        )
+        return any(re.search(p, txt_l) for p in clone_patterns)
+
+    @staticmethod
     def _is_grounded_in_media_context(
         source_text: str,
         runner: Dict[str, Any],
@@ -686,52 +985,40 @@ class GeminiBatchAnalyzer:
         ov_reason: str,
     ) -> bool:
         """
-        Verify a Gemini YouTube/Turf Press override is grounded at the runner, stable/jockey,
-        or meeting venue + race preview level (preventing ungrounded hallucinations while
-        enabling venue/race/stable/trackwork intel scoring != 5.0).
+        Strict runner-level grounding verifier for Gemini `#23 youtube_transcripts` and
+        `#24 turf_press_intel` overrides:
+        1) Requires EXPLICIT normalized horse-name match in `source_text` (NO venue-only or
+           jockey/trainer-surname-only passes!).
+        2) Rejects cross-runner conflicting jockey attribution (e.g., Rachel King on Deon Le Roux's ride).
+        3) Rejects wrong-race feature-race bleed (e.g., Winterbottom Stakes on Ascot R9/R10).
+        4) Rejects generic boilerplate panelist clones.
         """
-        src_l = (source_text or "").strip().lower()
-        reason_l = (ov_reason or "").strip().lower()
-        if not src_l or not reason_l:
+        src = (source_text or "").strip()
+        reason = (ov_reason or "").strip()
+        reason_l = reason.lower()
+        if not src or not reason_l:
             return False
         if reason_l in (NO_DATA_LABEL.lower(), "not mentioned", "unmentioned"):
             return False
 
-        # 1) Direct runner name match
-        r_name = str(runner.get("name") or "").strip().lower()
-        if r_name and r_name in src_l:
-            return True
+        # 1) Explicit horse-name match in source text (word-boundary safe for short names like 'Hy')
+        r_name = str(runner.get("name") or "").strip()
+        if not GeminiBatchAnalyzer.is_horse_explicitly_named(src, r_name):
+            return False
 
-        # 2) Trainer or jockey surname match (stable mail / riding preview)
-        for conn_key in ("trainer", "jockey"):
-            raw_c = str(runner.get(conn_key) or "").strip().lower()
-            parts = [p for p in raw_c.replace("&", " ").replace("/", " ").split() if len(p) >= 5]
-            if any(p in src_l for p in parts):
-                return True
+        # 2) Reject conflicting booked jockey attribution (e.g., Rachel King bleeding onto #1 Hy)
+        if GeminiBatchAnalyzer.check_conflicting_jockey_in_note(reason, runner, race):
+            return False
 
-        # 3) Venue + race-level preview match when Gemini's reason cites a grounded outlet/channel/preview cue
-        grounded_cues = (
-            "racing.com", "punters", "racenet", "just horse racing", "justhorseracing",
-            "smh", "the age", "breednet", "sky racing", "sentrack", "betfair", "rsn",
-            "tab", "racing nsw", "racing victoria", "preview", "tips", "best bet",
-            "market mover", "trackwork", "stable", "form guide", "odds", "trial", "jumpout",
-            "youtube", "rss", "turf press",
-        )
-        venue_l = str(race.get("meeting_name") or "").strip().lower()
-        rnum = int(runner.get("runner_number") or 0)
-        race_num = int(race.get("race_number") or 0)
-        race_tag_hit = (
-            (race_num > 0 and (f"r{race_num}" in src_l or f"race {race_num}" in src_l))
-            or (venue_l and venue_l in src_l)
-        )
-        reason_has_grounding = any(cue in reason_l for cue in grounded_cues) or (
-            venue_l and venue_l in reason_l
-        ) or (
-            race_num > 0 and (f"r{race_num}" in reason_l or f"race {race_num}" in reason_l)
-        ) or (
-            rnum > 0 and (f"#{rnum}" in reason_l or f"({rnum})" in reason_l)
-        )
-        return bool(race_tag_hit and reason_has_grounding)
+        # 3) Reject wrong feature-race / wrong race-number bleed
+        if GeminiBatchAnalyzer.check_wrong_race_feature_in_note(reason, race):
+            return False
+
+        # 4) Reject generic boilerplate panelist clones
+        if GeminiBatchAnalyzer.is_generic_panelist_clone(reason):
+            return False
+
+        return True
 
     @staticmethod
     def _is_rss_trial_fresh_and_post_run(

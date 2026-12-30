@@ -24,6 +24,47 @@ from pipeline.src.engine.scorer_23pt import (
 from pipeline.src.sources.betfair_bsp import normalize_horse_name
 from pipeline.src.sources.weather import has_valid_weather_wind
 
+# Published 2026 Betfair Australia thoroughbred Market Base Rates (MBR):
+# - NSW & ACT: 10% (0.90 net winning profit multiplier)
+# - VIC, QLD, SA, WA, TAS, NT: 8% (0.92 net winning profit multiplier)
+# - NZ / International: 6% (0.94 net winning profit multiplier)
+BETFAIR_MBR_NSW_ACT = 0.10
+BETFAIR_MBR_AU_OTHER = 0.08
+BETFAIR_MBR_INTL = 0.06
+_AU_STATES_8PCT = {"VIC", "QLD", "SA", "WA", "TAS", "NT"}
+_AU_STATES_10PCT = {"NSW", "ACT"}
+
+
+def get_betfair_commission_rate(state: Optional[str]) -> float:
+    """Return the published 2026 Betfair Australia thoroughbred MBR for a race state."""
+    st = (state or "").strip().upper()
+    if st in _AU_STATES_10PCT:
+        return BETFAIR_MBR_NSW_ACT
+    if st in _AU_STATES_8PCT or not st:
+        return BETFAIR_MBR_AU_OTHER
+    return BETFAIR_MBR_INTL
+
+
+def compute_bsp_profit_net(
+    win_bsp: Optional[float],
+    won: bool,
+    state: Optional[str],
+    stake: float = UNIT_STAKE,
+    is_void: bool = False,
+) -> Tuple[Optional[float], float]:
+    """
+    Compute Betfair BSP net profit after 2026 state-based Market Base Rate commission.
+    Returns `(bsp_profit_net, commission_rate)`. Losing bets remain `-stake`.
+    """
+    comm_rate = get_betfair_commission_rate(state)
+    if win_bsp is None or float(win_bsp) <= 1.0:
+        return None, comm_rate
+    if is_void:
+        return 0.0, comm_rate
+    if won:
+        return round((float(win_bsp) - 1.0) * float(stake) * (1.0 - comm_rate), 2), comm_rate
+    return round(-float(stake), 2), comm_rate
+
 
 def _finish_position_map(results: List[Dict[str, Any]]) -> Dict[int, int]:
     return {int(r["runner_number"]): int(r["position"]) for r in results if int(r.get("position") or 0) > 0}
@@ -685,6 +726,7 @@ def settle_race(
             else:
                 top_fluc_val = round(float(top_fluc_val), 2)
 
+            race_state = str(race.get("state") or "").strip().upper()
             if is_void:
                 won = False
                 stake = 0.0
@@ -692,7 +734,9 @@ def settle_race(
                 profit = 0.0
                 bsp_ret = 0.0 if win_bsp else None
                 bsp_profit = 0.0 if win_bsp else None
-                bsp_profit_net = 0.0 if win_bsp else None
+                bsp_profit_net, bsp_comm_rate = compute_bsp_profit_net(
+                    win_bsp, won=False, state=race_state, stake=UNIT_STAKE, is_void=True
+                )
                 tf_ret = 0.0 if top_fluc_val else None
                 tf_profit = 0.0 if top_fluc_val else None
             else:
@@ -702,10 +746,8 @@ def settle_race(
                 profit = round(ret - UNIT_STAKE, 2)
                 bsp_ret = round(UNIT_STAKE * win_bsp, 2) if (won and win_bsp) else (0.0 if win_bsp else None)
                 bsp_profit = round(bsp_ret - UNIT_STAKE, 2) if bsp_ret is not None else None
-                bsp_profit_net = (
-                    round((win_bsp - 1.0) * UNIT_STAKE * 0.95, 2)
-                    if (won and win_bsp)
-                    else (round(-UNIT_STAKE, 2) if win_bsp else None)
+                bsp_profit_net, bsp_comm_rate = compute_bsp_profit_net(
+                    win_bsp, won=won, state=race_state, stake=UNIT_STAKE, is_void=False
                 )
                 tf_ret = round(UNIT_STAKE * top_fluc_val, 2) if (won and top_fluc_val and top_fluc_val > 1.0) else (0.0 if top_fluc_val else None)
                 tf_profit = round(tf_ret - UNIT_STAKE, 2) if tf_ret is not None else None
@@ -733,6 +775,7 @@ def settle_race(
                 "bsp_return": bsp_ret,
                 "bsp_profit": bsp_profit,
                 "bsp_profit_net": bsp_profit_net,
+                "bsp_commission_rate": bsp_comm_rate,
                 "is_value_overlay": bool(win_sel.get("is_value_overlay")),
                 "rated_price": win_sel.get("rated_price"),
                 "live_price": win_sel.get("live_price"),
@@ -877,6 +920,7 @@ def settle_race(
         "top_runner_factor_scores": factor_scores,
         "top_runner_factor_populated": factor_populated,
         "bsp_reconciled": bool(win_bet and win_bet.get("betfair_bsp") is not None),
+        "bsp_commission_rate": get_betfair_commission_rate(race.get("state")),
     }
 
     # Shadow v1.0 parallel tracking for every v1.1 / v1.2 race ($0 extra API cost using immutable pre-jump locked audit)

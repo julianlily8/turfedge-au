@@ -130,11 +130,22 @@ describe('modelDiagnostics', () => {
     expect(h2h.flipped.races[0].winnerSide).toBe('v1.2');
     expect(h2h.dualCurve).toHaveLength(2);
 
-    // Populated real Betfair BSP computes Gross (pre-comm) AND Est. Net (-5%) honestly
+    // Populated real Betfair BSP computes Gross (pre-comm) AND Est. Net (2026 AU MBR 8% default / 10% NSW)
     expect(h2h.bspComparison.sampleCount).toBe(1);
     expect(h2h.bspComparison.netProfit).toBe(16); // Gross: $10 * 2.6 - $10 = +$16.00
-    expect(h2h.bspComparison.estNetProfit).toBe(15.2); // Est. Net (-5%): ($2.6 - 1) * $10 * 0.95 = +$15.20
-    expect(h2h.bspComparison.estNetPotPct).toBe(152);
+    expect(h2h.bspComparison.estNetProfit).toBe(14.72); // Est. Net (8% AU MBR): ($2.6 - 1) * $10 * 0.92 = +$14.72
+    expect(h2h.bspComparison.estNetPotPct).toBe(147.2);
+
+    // NSW/ACT uses 10% MBR; explicit stored bsp_profit_net takes precedence
+    const nswH2h = computeShadowHeadToHead([
+      makeSettlement({
+        settlement_id: 'sh-nsw',
+        state: 'NSW',
+        win_all: makeWin({ runner_number: 1, won: true, betfair_bsp: 2.6, bsp_profit: 16 }),
+        shadow_v1_0: { model_version: 'v1.0', win_all: makeWin({ runner_number: 1, won: true }) },
+      }),
+    ]);
+    expect(nswH2h.bspComparison.estNetProfit).toBe(14.4); // 16 * 0.90 = 14.40
 
     // Dynamic plain-English Verdict Banner reflects real counts
     const verdict = buildModelVerdictSentence(h2h);

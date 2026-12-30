@@ -94,9 +94,8 @@ export interface PreviewTextSegment {
 }
 
 /**
- * Splits a race preview paragraph into plain & bold segments so each of the Top 4
- * `#tab Horse Name` selections is bolded AT MOST ONCE via safe JSX <strong> (never bolding
- * repeated mentions or opening pace references).
+ * Splits a race preview paragraph into plain & bold segments so EVERY valid mention of the
+ * Top 4 `#tab Horse Name` selections is bolded via safe JSX <strong> (never bolding non-Top-4 horses).
  */
 export function splitPreviewBoldSegments(
   text: string,
@@ -115,16 +114,76 @@ export function splitPreviewBoldSegments(
   const pattern = new RegExp(`(${tokens.map(escapeRegExp).join('|')})`, 'gi');
   const parts = text.split(pattern).filter((p) => p.length > 0);
   const tokenSet = new Set(tokens.map((t) => t.toLowerCase()));
-  const seen = new Set<string>();
 
   return parts.map((p) => {
     const key = p.toLowerCase();
-    if (tokenSet.has(key) && !seen.has(key)) {
-      seen.add(key);
+    if (tokenSet.has(key)) {
       return { text: p, bold: true };
     }
     return { text: p, bold: false };
   });
+}
+
+const TOP_PICK_CUE_RE =
+  /\b(?:one\s+to\s+beat|horse\s+to\s+beat|top\s+pick|sets\s+the\s+standard|clear\s+standout|hardest\s+to\s+beat)\b/i;
+
+/**
+ * Strict validator for stored `race.race_preview` against the live/locked Top 4:
+ * Rejects if ANY Top 4 horse is missing, out of 1->2->3->4 order, a non-Top-4/scratched
+ * horse `#N` is mentioned, or "one to beat"/"top pick" attaches to a non-#1 horse.
+ */
+export function isStoredPreviewValidForTopFour(
+  preview: string,
+  topFour: Pick<ScoredRunner, 'runner_number' | 'name'>[]
+): boolean {
+  const txt = (preview || '').replace(/\s+/g, ' ').trim();
+  if (txt.length < 40 || /#tab\b/i.test(txt) || txt.includes('**')) return false;
+  const expectedNums = topFour
+    .slice(0, 4)
+    .map((r) => Number(r.runner_number))
+    .filter((n) => Number.isFinite(n) && n > 0);
+  if (expectedNums.length < 2) return false;
+
+  const expectedSet = new Set(expectedNums);
+  const mentionedNums: number[] = [];
+  const re = /#(\d{1,2})\b/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(txt)) !== null) {
+    mentionedNums.push(Number(m[1]));
+  }
+  if (mentionedNums.length === 0) return false;
+
+  // 1. Reject any non-Top-4 or scratched horse `#N`
+  if (mentionedNums.some((n) => !expectedSet.has(n))) return false;
+
+  // 2. First appearance of every Top 4 horse must be complete AND strictly in 1->2->3->4 order
+  const firstSeen: number[] = [];
+  for (const n of mentionedNums) {
+    if (!firstSeen.includes(n)) firstSeen.push(n);
+  }
+  if (firstSeen.length !== expectedNums.length) return false;
+  for (let i = 0; i < expectedNums.length; i++) {
+    if (firstSeen[i] !== expectedNums[i]) return false;
+  }
+
+  // 3. Reject "one to beat / top pick / sets the standard" attached to a non-#1 horse
+  const top1Num = expectedNums[0];
+  const sentences = txt.split(/(?<=[.!?])\s+/);
+  for (const sent of sentences) {
+    if (TOP_PICK_CUE_RE.test(sent)) {
+      const sNums: number[] = [];
+      const smRe = /#(\d{1,2})\b/g;
+      let sm: RegExpExecArray | null;
+      while ((sm = smRe.exec(sent)) !== null) {
+        sNums.push(Number(sm[1]));
+      }
+      if (sNums.length > 0 && !sNums.includes(top1Num)) {
+        return false;
+      }
+    }
+  }
+
+  return true;
 }
 
 function hashString(input: string): number {
@@ -276,14 +335,15 @@ function buildFormClassSentence(audit: AuditFactor[]): string | null {
   const ctd = audit.find((f) => f.key === 'class_track_distance');
   if (!ctd || !(ctd.populated ?? ctd.has_data)) return null;
   const m = (ctd.reason || '').match(
-    /(\d+)W[-/](\d+)P\s+from\s+(?:last\s+)?(\d+)\s+(?:tracked|recent|career)\s+starts?/i
+    /(\d+)W[-/](\d+)P\s+from\s+(?:last\s+)?(\d+)\s+(?:tracked|recent|career|structured)\s+starts?/i
   );
   if (!m) return null;
   const wins = Number(m[1]);
   const places = Number(m[2]);
   const starts = Number(m[3]);
   if (starts <= 0) return null;
-  const scopeWord = /\bcareer\s+starts?/i.test(ctd.reason || '') ? 'career starts' : 'recent starts';
+  const scopeBase = /\bcareer\s+starts?/i.test(ctd.reason || '') ? 'career' : 'recent';
+  const scopeWord = `${scopeBase} ${starts === 1 ? 'start' : 'starts'}`;
   const winRate = wins / starts;
   const placeRate = (wins + places) / starts;
   const record =
@@ -509,6 +569,87 @@ function buildMarketAndMediaSentences(runner: ScoredRunner, audit: AuditFactor[]
   return out;
 }
 
+function isPatchyFormRunner(runner: ScoredRunner, audit: AuditFactor[]): boolean {
+  const ctd = audit.find((f) => f.key === 'class_track_distance');
+  const m = (ctd?.reason || '').match(
+    /(\d+)W[-/](\d+)P\s+from\s+(?:last\s+)?(\d+)\s+(?:tracked|recent|career|structured)\s+starts?/i
+  );
+  if (m) {
+    const starts = Number(m[3]);
+    const placeRate = starts > 0 ? (Number(m[1]) + Number(m[2])) / starts : 0;
+    if (starts >= 4 && placeRate < 0.5) return true;
+  }
+  const digits = String(runner.last_twenty_starts || '').replace(/[^0-9]/g, '');
+  if (digits.length >= 4) {
+    const lastFive = digits.slice(-5).split('');
+    const placings = lastFive.filter((d) => d === '1' || d === '2' || d === '3').length;
+    if (placings / lastFive.length < 0.4) return true;
+  }
+  return false;
+}
+
+function sanitizeRunnerBlurbConsistency(
+  text: string,
+  runner: ScoredRunner,
+  audit: AuditFactor[]
+): string {
+  let out = text;
+  // 1. Guard patchy-form runners against misleading "consistent" wording
+  if (isPatchyFormRunner(runner, audit)) {
+    out = out
+      .replace(/\bperforming consistently\b/gi, 'building fitness')
+      .replace(/\bconsistent recent (?:form|profile)\b/gi, 'mixed recent form')
+      .replace(/\bconsistent (?:type|performer|gal|gelding|mare|filly|colt|runner)\b/gi, 'capable performer')
+      .replace(/\bvery consistent\b/gi, 'capable on best form');
+  }
+  // 2. Guard genuine debutants against "last-start / seasoned / last time out" phrasing
+  const isDeb =
+    Boolean(runner.is_debutant) ||
+    runner.career_starts === 0 ||
+    String(runner.last_twenty_starts || '').replace(/[^0-9]/g, '').length === 0;
+  if (isDeb && !runner.career_starts) {
+    out = out
+      .replace(/\bseasoned campaigner\b/gi, 'first-starter')
+      .replace(/\blast[- ]start\b/gi, 'recent trial')
+      .replace(/\blast time out\b/gi, 'in recent trials');
+  }
+  // 3. Guard fluc-vs-blurb contradictions (remove full contradictory sentence cleanly, never leaving "Name is Backed...")
+  const flucDir = (runner.market_fluc?.direction || '').toLowerCase();
+  if (flucDir === 'drifter') {
+    out = out.replace(/(?:^|(?<=[.!?]\s+))[^.!?]*\bBacked firmly in early betting[^.!?]*[.!?]\s*/gi, '');
+  } else if (flucDir === 'firmer') {
+    out = out.replace(/(?:^|(?<=[.!?]\s+))[^.!?]*\bEased in early betting[^.!?]*[.!?]\s*/gi, '');
+  }
+  // 4. Fix 1 starts / 1 runs / 1 rides / 1 wins / 1 days grammar + Unknown/TBA leaks
+  out = out
+    .replace(/\b1\s+recent\s+starts\b/gi, '1 recent start')
+    .replace(/\b1\s+structured\s+starts?\b/gi, '1 recent start')
+    .replace(/\bstructured\s+starts\b/gi, 'recent starts')
+    .replace(/\b1\s+runs\b/gi, '1 run')
+    .replace(/\b1\s+rides\b/gi, '1 ride')
+    .replace(/\b1\s+wins\b/gi, '1 win')
+    .replace(/\b1\s+days\b/gi, '1 day')
+    .replace(/\bfor Unknown\.?/gi, '.')
+    .replace(/\bRidden by (?:Unknown|TBA|TBC)\b[^.]*\.?\s*/gi, '')
+    .replace(/\s+/g, ' ')
+    .replace(/\s+\./g, '.')
+    .trim();
+  return ensureSubjectOpener(out, runner.name);
+}
+
+const BARE_SUBJECT_VERB_RE =
+  /^(?:Is|Was|Are|Were|Has|Have|Had|Will|Would|Can|Could|May|Might|Should|Must|Comes|Come|Came|Brings|Bring|Brought|Looks|Look|Looked|Drops|Drop|Dropped|Rises|Rise|Gets|Get|Got|Makes|Make|Made|Steps|Step|Stepped|Returns|Return|Returned|Resumes|Resume|Resumed|Finds|Find|Meets|Meet|Faces|Face|Goes|Go|Stays|Stay|Races|Race|Chases|Chase|Tackles|Tackle|Profiles|Appears|Continues|Needs|Need|Showed|Shows|Finished|Finishes|Won|Wins|Placed|Places|Ran|Runs|Hit|Hits|Settled|Settles|Trialled|Trials|Backs|Backed|Maps|Looms|Holds|Shaped|Shapes|Improved|Improves|Boasts|Takes|Enjoys|Draws|Sits|Loves|Relishes|Presents|Rates|Sets|Strips|Appeals|Ridden|Prepared|Eased)\b/;
+
+function ensureSubjectOpener(text: string, runnerName?: string): string {
+  const t = text.trim();
+  const nm = (runnerName || '').trim();
+  if (!t || !nm || !BARE_SUBJECT_VERB_RE.test(t)) return t;
+  if (/^(?:Ridden|Prepared|Backed|Eased)\b/.test(t)) {
+    return `${nm} is ${t.charAt(0).toLowerCase()}${t.slice(1)}`;
+  }
+  return `${nm} ${t.charAt(0).toLowerCase()}${t.slice(1)}`;
+}
+
 /**
  * Builds a smooth, Sportsbet-style 2–4 sentence racing blurb (~220–420 chars) strictly from
  * existing stored runner & race fields — zero debug scores `(X.X/10)`, zero Bayes SR formulas,
@@ -516,7 +657,7 @@ function buildMarketAndMediaSentences(runner: ScoredRunner, audit: AuditFactor[]
  */
 export function buildRunnerSelectionBlurb(
   runner: ScoredRunner,
-  opts: { trackCondition?: string } = {}
+  opts: { trackCondition?: string; excludeAiNote?: boolean } = {}
 ): string {
   const audit: AuditFactor[] =
     runner.locked_audit_23pt && runner.locked_audit_23pt.length > 0
@@ -524,7 +665,7 @@ export function buildRunnerSelectionBlurb(
       : runner.audit_23pt || [];
 
   const cleanForm = cleanEditorialBlurb(runner.form_comment, runner.name);
-  const cleanAi = cleanEditorialBlurb(runner.ai_note, runner.name);
+  const cleanAi = opts.excludeAiNote ? null : cleanEditorialBlurb(runner.ai_note, runner.name);
 
   // Pick the richer cleaned editorial base if available
   const baseEditorial =
@@ -539,18 +680,12 @@ export function buildRunnerSelectionBlurb(
   const marketMediaSentences = buildMarketAndMediaSentences(runner, audit);
 
   // If we have a clean editorial base: restore runner subject when stripping the header left a bare predicate/verb
-  // ("Is the one to beat..." -> "Gold Chantilly is the one to beat...", "Comes through..." -> "Sound Byte comes through..."),
   // and enrich short blurbs (< 180 chars)
   if (baseEditorial) {
-    const BARE_SUBJECT_VERB_RE =
-      /^(?:Is|Was|Are|Were|Has|Have|Had|Will|Would|Can|Could|May|Might|Should|Must|Comes|Come|Came|Brings|Bring|Brought|Looks|Look|Looked|Drops|Drop|Dropped|Rises|Rise|Gets|Get|Got|Makes|Make|Made|Steps|Step|Stepped|Returns|Return|Returned|Resumes|Resume|Resumed|Finds|Find|Meets|Meet|Faces|Face|Goes|Go|Stays|Stay|Races|Race|Chases|Chase|Tackles|Tackle|Profiles|Appears|Continues|Needs|Need|Showed|Shows|Finished|Finishes|Won|Wins|Placed|Places|Ran|Runs|Hit|Hits|Settled|Settles|Trialled|Trials|Backs|Backed|Maps|Looms|Holds|Shaped|Shapes|Improved|Improves|Boasts|Takes|Enjoys|Draws|Sits|Loves|Relishes|Presents|Rates|Shapes)\b/;
-    const restoredEditorial =
-      runner.name && BARE_SUBJECT_VERB_RE.test(baseEditorial)
-        ? `${runner.name} ${baseEditorial.charAt(0).toLowerCase()}${baseEditorial.slice(1)}`
-        : baseEditorial;
+    const restoredEditorial = ensureSubjectOpener(baseEditorial, runner.name);
 
     if (restoredEditorial.length >= 180) {
-      return restoredEditorial;
+      return sanitizeRunnerBlurbConsistency(restoredEditorial, runner, audit);
     }
 
     const baseLower = restoredEditorial.toLowerCase();
@@ -580,7 +715,8 @@ export function buildRunnerSelectionBlurb(
       }
     }
 
-    return extras.length > 0 ? `${restoredEditorial} ${extras.join(' ')}` : restoredEditorial;
+    const joined = extras.length > 0 ? `${restoredEditorial} ${extras.join(' ')}` : restoredEditorial;
+    return sanitizeRunnerBlurbConsistency(joined, runner, audit);
   }
 
   // No editorial blurb (or stub like "BOURNE LEGACY (5)") -> build full 2–4 sentence racing prose
@@ -601,11 +737,16 @@ export function buildRunnerSelectionBlurb(
   }
 
   if (sentences.length > 0) {
-    return sentences.join(' ');
+    sentences[0] = ensureSubjectOpener(sentences[0], runner.name);
+    return sanitizeRunnerBlurbConsistency(sentences.join(' '), runner, audit);
   }
 
   const speedLabel = runner.speedmap_label ? `${runner.speedmap_label.toLowerCase()} profile` : 'balanced profile';
-  return `Rates ${getDisplayCompositeScore(runner)}/100 on a ${speedLabel} from barrier ${runner.barrier}.`;
+  const fallback = ensureSubjectOpener(
+    `Rates ${getDisplayCompositeScore(runner)}/100 on a ${speedLabel} from barrier ${runner.barrier}.`,
+    runner.name
+  );
+  return sanitizeRunnerBlurbConsistency(fallback, runner, audit);
 }
 
 /**
@@ -952,7 +1093,7 @@ function isGenericDangerFiller(text: string): boolean {
 }
 
 const VERB_LEAD_RE =
-  /^(?:(?:is|has|was|does|did|wo|ca|could|should|would)n['’]t|(?:was|has|had|is|are|can|will|should|could|may|might|looks|comes|goes|gets|earns|gives|takes|makes|holds|keeps|shows|brings|continues|remains|loves|likes|handles|enjoys|appreciates|suits|boasts|carries|returns|steps|strips|faces|meets|drops|rises|peaks|improves|rates|rolls|maps|kicks|resumes|arrives|draws|sits|settles|races|runs|ran|won|placed|finished|flashed|surged|fought|worked|trialled|backed|eased))\b/i;
+  /^(?:(?:is|has|was|does|did|wo|ca|could|should|would)n['’]t|(?:was|has|had|is|are|can|will|should|could|may|might|looks|comes|goes|gets|earns|gives|takes|makes|holds|keeps|shows|brings|continues|remains|loves|likes|handles|enjoys|appreciates|suits|boasts|carries|returns|steps|strips|faces|meets|drops|rises|peaks|improves|rates|rolls|maps|kicks|resumes|arrives|draws|sits|settles|races|runs|ran|won|placed|finished|flashed|surged|fought|worked|trialled|eased))\b/i;
 
 const SELF_CONTAINED_TOP_PICK_PREDICATE_RE =
   /^(?:gets\s+(?:the\s+nod|top\s+billing)|earns\s+(?:the\s+nod|top\s+billing)|takes\s+top\s+billing|looks\s+(?:the\s+)?one\s+to\s+beat|is\s+(?:the\s+)?one\s+to\s+beat|rates\s+(?:the\s+)?one\s+to\s+beat|stands\s+out|sets\s+the\s+standard|hard\s+to\s+beat)\b/i;
@@ -966,7 +1107,14 @@ function formatRunnerClause(
   runner: ScoredRunner,
   angle: string
 ): string {
-  const cleanAngle = stripLeadingConnectorPunct(angle).replace(/^easy in early betting\b/i, 'Eased in early betting');
+  // Never attach "one to beat / top pick / sets the standard" to #2/#3/#4!
+  const cleanAngle = stripLeadingConnectorPunct(angle)
+    .replace(/^easy in early betting\b/i, 'Eased in early betting')
+    .replace(/\b(?:looks|is|rates|appears)\s+(?:clearly\s+)?(?:the\s+)?(?:one|horse)\s+to\s+beat\b/gi, 'brings strong credentials')
+    .replace(/\b(?:the\s+)?(?:one|horse)\s+to\s+beat\b/gi, 'a leading contender')
+    .replace(/\b(?:is\s+)?(?:the\s+)?(?:clear\s+)?top\s+pick\b/gi, 'a key chance')
+    .replace(/\bsets\s+the\s+standard\b/gi, 'holds solid form')
+    .replace(/\bclear\s+standout\b/gi, 'capable contender');
   const lower = cleanAngle ? `${cleanAngle.charAt(0).toLowerCase()}${cleanAngle.slice(1)}` : '';
   if (!lower) return `${leadPhrase} #${runner.runner_number} ${runner.name}.`;
   // Avoid redundant "Main danger is #7 X, who is the obvious danger after..."
@@ -1103,7 +1251,9 @@ export function buildUnifiedRacePreview(
   const stored = (race.race_preview || '').replace(/\s+/g, ' ').trim();
   if (stored.length >= 40) {
     const cleaned = cleanEditorialBlurb(stored);
-    if (cleaned) return cleaned;
+    if (cleaned && isStoredPreviewValidForTopFour(cleaned, topFour)) {
+      return cleaned;
+    }
   }
 
   const cond = formatTrackCondition(race.track_condition || meeting.track_condition);

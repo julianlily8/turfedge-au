@@ -1,0 +1,93 @@
+name: Automated Firestore Backup (Google Drive)
+
+on:
+  schedule:
+    # Daily 3-day rolling incremental backup at 15:00 UTC (2:00 AM AEDT / 1:00 AM AEST)
+    - cron: '0 15 * * *'
+    # Weekly full backup (all 5 collections) + 1st-Sunday monthly snapshot + restore dry-run verification
+    # Runs Sunday 15:30 UTC (2:30 AM AEDT Monday / 1:30 AM AEST Monday)
+    - cron: '30 15 * * 0'
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: 'Backup mode: incremental (3d window) or full (all 5 collections)'
+        required: true
+        default: 'incremental'
+        type: choice
+        options:
+          - incremental
+          - full
+      dry_run:
+        description: 'Dry run (build & verify archive locally; skip Google Drive upload)'
+        required: true
+        default: true
+        type: boolean
+      also_monthly:
+        description: 'Also upload a copy into monthly/ folder'
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: turfedge-gdrive-backup
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: pipeline/requirements.txt
+
+      - name: Install Python dependencies
+        run: pip install -r pipeline/requirements.txt
+
+      - name: Run Firestore -> Google Drive Backup
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          FIREBASE_PROJECT_ID: ${{ secrets.FIREBASE_PROJECT_ID }}
+          GDRIVE_CLIENT_ID: ${{ secrets.GDRIVE_CLIENT_ID }}
+          GDRIVE_CLIENT_SECRET: ${{ secrets.GDRIVE_CLIENT_SECRET }}
+          GDRIVE_REFRESH_TOKEN: ${{ secrets.GDRIVE_REFRESH_TOKEN }}
+          GDRIVE_ROOT_FOLDER_ID: ${{ secrets.GDRIVE_ROOT_FOLDER_ID }}
+          EVENT_NAME: ${{ github.event_name }}
+          SCHEDULE_CRON: ${{ github.event.schedule }}
+          INPUT_MODE: ${{ github.event.inputs.mode }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          INPUT_ALSO_MONTHLY: ${{ github.event.inputs.also_monthly }}
+        run: |
+          set -euo pipefail
+          MODE="incremental"
+          EXTRA_FLAGS="--require-all-collections"
+
+          if [ "$EVENT_NAME" = "schedule" ]; then
+            if [ "$SCHEDULE_CRON" = "30 15 * * 0" ]; then
+              MODE="full"
+              EXTRA_FLAGS="$EXTRA_FLAGS --also-monthly-if-first-sunday --verify-restore-dry-run"
+            else
+              MODE="incremental"
+            fi
+          else
+            MODE="${INPUT_MODE:-incremental}"
+            if [ "$INPUT_DRY_RUN" = "true" ]; then
+              EXTRA_FLAGS="$EXTRA_FLAGS --dry-run"
+            fi
+            if [ "$INPUT_ALSO_MONTHLY" = "true" ]; then
+              EXTRA_FLAGS="$EXTRA_FLAGS --also-monthly"
+            fi
+            if [ "$MODE" = "full" ]; then
+              EXTRA_FLAGS="$EXTRA_FLAGS --verify-restore-dry-run"
+            fi
+          fi
+
+          python -m pipeline.scripts.backup_firestore_gdrive \
+            --mode "$MODE" \
+            $EXTRA_FLAGS

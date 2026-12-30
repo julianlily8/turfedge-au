@@ -599,12 +599,21 @@ def run_morning_ingest(
             )
             logger.info("Morning/Evening Gemini baseline batch for %s: %s", meeting["display_name"], ai_meta)
 
+        # Price all fetched events BEFORE generating post-pricing Top 4 race previews
+        priced_by_id: Dict[str, Dict[str, Any]] = {}
+        for ev in fetched_events:
+            priced_by_id[ev["race_id"]] = price_and_generate_bets(ev)
+
+        if fetched_events:
+            prev_meta = gemini.generate_post_pricing_previews(meeting["display_name"], fetched_events)
+            logger.info("Post-pricing Top 4 previews for %s: %s", meeting["display_name"], prev_meta)
+
         meeting_races = []
         for ev in fetched_events:
             race_id = ev["race_id"]
             existing = existing_map.get(race_id)
             r_summary = summary_map.get(race_id, {})
-            pricing = price_and_generate_bets(ev)
+            pricing = priced_by_id[race_id]
 
             race_doc = {
                 "race_id": race_id,
@@ -655,9 +664,12 @@ def run_morning_ingest(
                 "ingested_at": (existing or {}).get("ingested_at") or now_iso,
                 "updated_at": now_iso,
             }
-            preview_val = ev.get("race_preview") or (existing.get("race_preview") if existing else None)
-            if preview_val:
-                race_doc["race_preview"] = preview_val
+            active_top4 = [r for r in (ev.get("scored_runners") or []) if not r.get("is_scratched")][:4]
+            preview_val = ev.get("race_preview")
+            if not preview_val and existing and existing.get("race_preview"):
+                if gemini.validate_race_preview_against_top4(str(existing["race_preview"]), active_top4):
+                    preview_val = existing["race_preview"]
+            race_doc["race_preview"] = preview_val or None
             store.set_doc("races", race_id, race_doc, merge=True)
             meeting_races.append(race_doc)
 

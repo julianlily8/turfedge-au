@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ChevronDown, ChevronRight, ChevronUp } from 'lucide-react';
+import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
 import type { RunnerNoVigEdge } from '../lib/modelMetrics';
 import {
@@ -40,6 +40,9 @@ interface DesktopRaceViewProps {
   topFourRunners: ScoredRunner[];
   noVigEdges: Map<number, RunnerNoVigEdge>;
   onSelectRunner: (runner: ScoredRunner) => void;
+  expandedRunnerNums: Set<number>;
+  onToggleRunnerForm: (runnerNumber: number) => void;
+  onToggleExpandAll: () => void;
 }
 
 const SORT_OPTIONS: { key: RunnerSortMode; label: string }[] = [
@@ -62,9 +65,11 @@ export function DesktopRaceView({
   topFourRunners,
   noVigEdges,
   onSelectRunner,
+  expandedRunnerNums,
+  onToggleRunnerForm,
+  onToggleExpandAll,
 }: DesktopRaceViewProps) {
   const [sortMode, setSortMode] = useState<RunnerSortMode>('rating');
-  const [expandForm, setExpandForm] = useState<boolean>(false);
   const [fastForm, setFastForm] = useState<boolean>(false);
   const [showFullField, setShowFullField] = useState<boolean>(false);
 
@@ -81,6 +86,10 @@ export function DesktopRaceView({
     () => partitionAndSortRunners(race.scored_runners || [], sortMode, noVigEdges),
     [race.scored_runners, sortMode, noVigEdges]
   );
+
+  const allExpanded =
+    activeRunners.length > 0 &&
+    activeRunners.every((r) => expandedRunnerNums.has(r.runner_number));
 
   const scratchedSummary = useMemo(() => buildScratchedRunnersSummary(race), [race]);
   const scratchedRunners = scratchedSummary.runners;
@@ -269,15 +278,16 @@ export function DesktopRaceView({
             <div className="flex flex-wrap items-center gap-1.5">
               <button
                 type="button"
-                aria-pressed={expandForm}
-                onClick={() => setExpandForm((v) => !v)}
+                data-testid="expand-all-form-btn"
+                aria-pressed={allExpanded}
+                onClick={onToggleExpandAll}
                 className={`rounded-md border px-2.5 py-1 text-xs font-semibold transition ${
-                  expandForm
+                  allExpanded
                     ? 'border-[var(--brand-petrol-btn)] bg-[var(--brand-petrol-btn)] text-white'
                     : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
                 }`}
               >
-                Expand Form
+                {allExpanded ? 'Collapse All' : 'Expand All'}
               </button>
               <button
                 type="button"
@@ -365,6 +375,7 @@ export function DesktopRaceView({
               const isUnderMinFloor =
                 (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
                 Boolean(isTopPick && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
+              const isExpanded = expandedRunnerNums.has(runner.runner_number);
 
               return (
                 <div
@@ -376,11 +387,13 @@ export function DesktopRaceView({
                   <div
                     role="button"
                     tabIndex={0}
-                    onClick={() => onSelectRunner(runner)}
+                    aria-expanded={isExpanded}
+                    data-testid={`runner-row-${runner.runner_number}`}
+                    onClick={() => onToggleRunnerForm(runner.runner_number)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
-                        onSelectRunner(runner);
+                        onToggleRunnerForm(runner.runner_number);
                       }
                     }}
                     className={`group flex cursor-pointer items-center justify-between gap-3 py-2.5 pr-4 transition hover:bg-[var(--surface-subtle)] focus:bg-[var(--surface-subtle)] focus:outline-none ${
@@ -620,16 +633,24 @@ export function DesktopRaceView({
                       </div>
 
                       <div className="flex w-[64px] flex-col items-center xl:w-[68px]">
-                        <div
-                          className="font-display flex h-9 w-full items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-base font-bold text-[var(--rated-text)]"
+                        <button
+                          type="button"
+                          data-testid={`runner-rated-btn-${runner.runner_number}`}
+                          aria-label={`Open 25-factor Model Breakdown for ${runner.name} (Rated $${runner.rated_price.toFixed(2)})`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onSelectRunner(runner);
+                          }}
+                          onKeyDown={(e) => e.stopPropagation()}
+                          className="font-display flex h-9 w-full cursor-pointer items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-base font-bold text-[var(--rated-text)] transition hover:bg-[#0D3B4C] hover:text-white focus:outline-none focus:ring-2 focus:ring-[var(--rated-border)]"
                           title={
                             noVigEdge
-                              ? `Compares our rated price ($${runner.rated_price.toFixed(2)}) against the margin-removed market price ($${noVigEdge.fairOdds.toFixed(2)}), not raw bookie odds.`
-                              : 'Formline Rated Price'
+                              ? `Open Model Breakdown · Rated $${runner.rated_price.toFixed(2)} vs margin-removed fair $${noVigEdge.fairOdds.toFixed(2)}`
+                              : 'Open 25-factor Model Breakdown'
                           }
                         >
                           ${runner.rated_price.toFixed(2)}
-                        </div>
+                        </button>
                         {noVigEdge?.isModelLean && !isUnderMinFloor && (
                           <span
                             title={`Compares our rated price to the margin-removed market price (fair $${noVigEdge.fairOdds.toFixed(2)}), not raw bookie odds.`}
@@ -641,12 +662,16 @@ export function DesktopRaceView({
                         )}
                       </div>
 
-                      <ChevronRight className="mt-2.5 h-4 w-4 text-[var(--ink-muted)]/45 transition group-hover:text-[var(--rated-text)]" />
+                      {isExpanded ? (
+                        <ChevronUp className="mt-2.5 h-4 w-4 text-[var(--rated-text)] transition" />
+                      ) : (
+                        <ChevronDown className="mt-2.5 h-4 w-4 text-[var(--ink-muted)]/55 transition group-hover:text-[var(--rated-text)]" />
+                      )}
                     </div>
                   </div>
 
-                  {/* Full Sportsbet-Style Form Card (Expand Form) */}
-                  {expandForm && (
+                  {/* Full Sportsbet-Style Form Card (per-runner expand or Expand All) */}
+                  {isExpanded && (
                     <FullFormCard
                       runner={runner}
                       race={race}

@@ -271,7 +271,14 @@ def parse_ra_form_stats(header_html: str) -> Dict[str, str]:
 
 
 _RACE_PRIZE_RE = re.compile(r"(?<!\()\$\s*(\d{1,3}(?:,\d{3})+|\d{4,})\b")
-_CLAIM_KG_RE = re.compile(r"\(\s*a\s*(\d+(?:\.\d+)?)(?:\s*/\s*\d+(?:\.\d+)?\s*kg)?\s*\)", re.I)
+_CLAIM_KG_RE = re.compile(
+    r"\(\s*(?:a\s*(\d+(?:\.\d+)?)(?:\s*/\s*\d+(?:\.\d+)?\s*kg)?|-(\d+(?:\.\d+)?)\s*kg)\s*\)",
+    re.I,
+)
+_CARRIED_WEIGHT_DIFF_RE = re.compile(
+    r"\b(\d{2}(?:\.\d)?)\s*kg\s*\(\s*cd\s*(\d{2}(?:\.\d)?)\s*kg\s*\)",
+    re.I,
+)
 _RACE_TIME_RE = re.compile(r"\b(\d:\d{2}\.\d{2})\b")
 _LAST_600M_RE = re.compile(r"(?:\(\s*600m\s+|\b600m\s*:?\s*)(\d{2}\.\d{2})\b", re.I)
 _POS_800M_RE = re.compile(r"\b(\d{1,2})(?:st|nd|rd|th)?\s*@\s*800m\b|\b800m\s*:?\s*(\d{1,2})(?:st|nd|rd|th)?\b", re.I)
@@ -285,10 +292,18 @@ _PLACED_RUNNER_2ND_RE = re.compile(
     re.I,
 )
 _JOCKEY_BEFORE_WT_RE = re.compile(
-    r"(?:(?:\(\s*\$[\d,]+\s*\))|(?:\$[\d,]+)|(?:Good\s*[1-4]|Soft\s*[5-7]|Heavy\s*(?:10|[89])|Firm\s*[12]|Synth(?:etic)?)|(?:MDN(?:-?SW)?|BM\s*\d+|CL[1-6]|OPEN|HCP|WFA|SWP|0\s*-\s*\d+|G[123]|LR|BT|JumpOut))\s+"
-    r"((?:[A-Z][A-Za-z'\-]*\.?\s+){1,3}[A-Z][A-Za-z'\-]+)"
-    r"(?:\s*\(\s*a\s*\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?\s*kg)?\s*\))?\s+"
-    r"(\d{2}(?:\.\d)?)\s*kg\b"
+    r"(?:(?:\(\s*\$[\d,]+\s*\))|(?:\$[\d,]+)|(?:Good\s*[1-4]|Soft\s*[5-7]|Heavy\s*(?:10|[89])|Firm\s*[12]|Synth(?:etic)?)|(?:MDN(?:-?SW)?|BM\s*\d+|CL[1-6]|OPEN|HCP|WFA|SWP|0\s*-\s*\d+|G[123]|LR|BT|JumpOut|TRL|[234]Y(?:O)?\+?|F&M|C&G|RST\s*\d+|PROV|MID))\s+"
+    r"((?:(?:Ms|Mr|Mrs|Miss)\.?\s+)?(?:[A-Z][A-Za-z'\-]*\.?\s+){1,3}[A-Z][A-Za-z'\-]+)"
+    r"(?:\s*\(\s*(?:Jnr|Snr|Jr|Sr)\.?\s*\))?"
+    r"(?:\s*\(\s*(?:a(?:\s*\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?\s*kg)?)?|-\d+(?:\.\d+)?\s*kg)\s*\))?\s+"
+    r"(\d{1,2}(?:\.\d)?)\s*kg\b"
+)
+_JOCKEY_FALLBACK_TAIL_RE = re.compile(
+    r"(?:(?:\(\s*\$[\d,]+\s*\))|(?:\$[\d,]+))\s+"
+    r"((?:(?:Ms|Mr|Mrs|Miss)\.?\s+)?(?:[A-Z][A-Za-z'\-]*\.?\s+){1,4}[A-Z][A-Za-z'\-]+)"
+    r"(?:\s*\(\s*(?:Jnr|Snr|Jr|Sr)\.?\s*\))?"
+    r"(?:\s*\(\s*(?:a(?:\s*\d+(?:\.\d+)?(?:\s*/\s*\d+(?:\.\d+)?\s*kg)?)?|-\d+(?:\.\d+)?\s*kg)\s*\))?\s+"
+    r"(\d{1,2}(?:\.\d)?)\s*kg\b"
 )
 _JOCKEY_BAD_TOKENS = {
     "good", "soft", "heavy", "firm", "synth", "synthetic", "fast", "dead", "slow",
@@ -324,19 +339,30 @@ def _extract_ra_row_details(rem_txt: str, is_trial: bool) -> Dict[str, Any]:
                 if pm_val > 0:
                     out["prize_money"] = pm_val
 
-        # 2. Apprentice claim kg (e.g. "(a3/51.5kg)" or "(a1.5)")
+        # 2. Apprentice claim kg: supports "(a3/51.5kg)", "(a1.5)", "(-2kg)", AND RA's "59.5kg (cd 56.5kg)"!
+        cl_val: Optional[float] = None
         cl_m = _CLAIM_KG_RE.search(rem_txt)
         if cl_m:
-            cl_val = round(float(cl_m.group(1)), 1)
-            if 0.0 < cl_val <= 4.0:
-                out["claim_kg"] = cl_val
+            raw_cl = cl_m.group(1) or cl_m.group(2)
+            if raw_cl:
+                cl_val = round(float(raw_cl), 1)
+        if cl_val is None:
+            cd_m = _CARRIED_WEIGHT_DIFF_RE.search(rem_txt)
+            if cd_m:
+                allotted = float(cd_m.group(1))
+                carried = float(cd_m.group(2))
+                diff = round(allotted - carried, 1)
+                if 0.0 < diff <= 4.0:
+                    cl_val = diff
+        if cl_val is not None and 0.0 < cl_val <= 4.0:
+            out["claim_kg"] = cl_val
 
-        # 3. Jockey name (appears directly before horse's weight_kg, optional apprentice tag)
+        # 3. Jockey name (appears directly before horse's weight_kg, optional bare "(a)" or "(aN)" apprentice tag)
         # Strip everything from "Barrier"/"1st"/"2nd" onward so we never match a placed horse name as jockey
         prefix_cut = re.split(r"\b(?:Barrier|Bar\.?|1st|2nd)\b", rem_txt, maxsplit=1, flags=re.I)[0]
-        jk_m = _JOCKEY_BEFORE_WT_RE.search(prefix_cut)
+        jk_m = _JOCKEY_BEFORE_WT_RE.search(prefix_cut) or _JOCKEY_FALLBACK_TAIL_RE.search(prefix_cut)
         if jk_m:
-            cand_jk = jk_m.group(1).strip()
+            cand_jk = re.sub(r"^(?:Ms|Mr|Mrs|Miss)\.?\s+", "", jk_m.group(1).strip(), flags=re.I)
             toks = [t.lower() for t in cand_jk.split()]
             if toks and not any(t in _JOCKEY_BAD_TOKENS for t in toks):
                 norm_jk = normalize_person_name(cand_jk)

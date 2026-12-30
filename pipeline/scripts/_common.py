@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import gzip
 import json
 import os
 import urllib.parse
@@ -42,8 +43,12 @@ def fetch_collection_rest(collection: str) -> List[Dict[str, Any]]:
         if token:
             qs["pageToken"] = token
         url = f"{FIRESTORE_REST_BASE}/{collection}?{urllib.parse.urlencode(qs)}"
-        with urllib.request.urlopen(url, timeout=30) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
+        req = urllib.request.Request(url, headers={"Accept-Encoding": "gzip"})
+        with urllib.request.urlopen(req, timeout=60) as resp:
+            raw = resp.read()
+            if (resp.headers.get("Content-Encoding") or "").lower() == "gzip":
+                raw = gzip.decompress(raw)
+            data = json.loads(raw.decode("utf-8"))
         for d in data.get("documents", []):
             doc_id = d["name"].split("/")[-1]
             obj = {k: _decode_rest_val(v) for k, v in d.get("fields", {}).items()}
@@ -128,7 +133,7 @@ def commit_patches(store: Any, patches: List[Tuple[str, str, Dict[str, Any]]]) -
     committed = 0
     for col, doc_id, payload in patches:
         est = len(json.dumps(payload, separators=(",", ":"), default=str).encode("utf-8")) + 256
-        if ops_in_batch > 0 and (ops_in_batch >= 45 or bytes_in_batch + est > 2_500_000):
+        if ops_in_batch > 0 and (ops_in_batch >= 40 or bytes_in_batch + est > 2_500_000):
             batch.commit()
             batch = db.batch()
             ops_in_batch = 0

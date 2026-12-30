@@ -563,7 +563,7 @@ export function DesktopTodayView({
                         )}
                       </div>
                       <p className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
-                        Horses our ratings price shorter than current odds ($1.50+)
+                        Rated shorter than margin-removed market fair price ($1.50+)
                       </p>
                     </div>
 
@@ -604,7 +604,7 @@ export function DesktopTodayView({
                   <div className="mt-3 flex-1 space-y-1.5" data-testid="best-leans-list">
                     {visibleStandout.length === 0 ? (
                       <div className="rounded-md border border-dashed border-[var(--hairline)] py-8 text-center text-xs text-[var(--ink-muted)]">
-                        No upcoming runners are priced shorter than current odds under these filters.
+                        No upcoming runners are rated shorter than margin-removed fair odds under these filters.
                       </div>
                     ) : (
                       visibleStandout.map((item) => (

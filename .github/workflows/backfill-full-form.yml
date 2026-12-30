@@ -6,11 +6,15 @@ on:
       start_date:
         description: "Start date (YYYY-MM-DD)"
         required: true
-        default: "2026-12-23"
+        default: "2026-11-25"
       end_date:
         description: "End date (YYYY-MM-DD)"
         required: true
-        default: "2026-12-29"
+        default: "2026-12-30"
+      ra_start_date:
+        description: "Earliest date for RA Form.aspx fetches (YYYY-MM-DD; e.g. 2026-12-08)"
+        required: false
+        default: "2026-12-08"
       mode:
         description: "Execution mode (dry_run prints summary with 0 Firestore writes; apply writes additive patches)"
         required: true
@@ -50,8 +54,9 @@ jobs:
         env:
           FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
         run: |
-          START="${{ github.event.inputs.start_date || '2026-12-23' }}"
-          END="${{ github.event.inputs.end_date || '2026-12-29' }}"
+          START="${{ github.event.inputs.start_date || '2026-11-25' }}"
+          END="${{ github.event.inputs.end_date || '2026-12-30' }}"
+          RA_START="${{ github.event.inputs.ra_start_date || '' }}"
           MODE="${{ github.event.inputs.mode || 'dry_run' }}"
           INCLUDE_OLDER_LB="${{ github.event.inputs.include_older_ladbrokes_colour || 'false' }}"
 
@@ -60,6 +65,9 @@ jobs:
             EXTRA_FLAGS="$EXTRA_FLAGS --apply"
           else
             EXTRA_FLAGS="$EXTRA_FLAGS --dry-run"
+          fi
+          if [ -n "$RA_START" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --ra-start $RA_START"
           fi
 
           # For older pre-v1.2 ranges (< 2026-12-23), skip Ladbrokes colour fetches unless explicitly enabled

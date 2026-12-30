@@ -59,6 +59,9 @@ export function FullFormCard({
   const jckyHorseVal = formatStatBucket(runner.past_performance_stats?.jockey);
   const jckyTrnrVal = formatStatBucket(runner.jockey_stats?.trainer);
 
+  const thirdUpVal = formatFormStatValue(fs?.third_up);
+  const fourthUpVal = formatFormStatValue(fs?.fourth_up);
+
   const statTiles: Array<{
     key: string;
     label: string;
@@ -81,8 +84,12 @@ export function FullFormCard({
     { key: 'jcky_trnr', label: 'Jcky/Trnr', value: jckyTrnrVal },
     { key: 'first_up', label: '1st Up', value: formatFormStatValue(fs?.first_up), highlight: activePrepNum === 1 },
     { key: 'second_up', label: '2nd Up', value: formatFormStatValue(fs?.second_up), highlight: activePrepNum === 2 },
-    { key: 'third_up', label: '3rd Up', value: formatFormStatValue(fs?.third_up), highlight: activePrepNum === 3 },
-    { key: 'fourth_up', label: '4th Up', value: formatFormStatValue(fs?.fourth_up), highlight: activePrepNum === 4 },
+    ...(thirdUpVal !== '—'
+      ? [{ key: 'third_up', label: '3rd Up', value: thirdUpVal, highlight: activePrepNum === 3 }]
+      : []),
+    ...(fourthUpVal !== '—'
+      ? [{ key: 'fourth_up', label: '4th Up', value: fourthUpVal, highlight: activePrepNum === 4 }]
+      : []),
     { key: 'firm', label: 'Firm', value: formatFormStatValue(fs?.firm), highlight: activeCondKey === 'firm' },
     { key: 'good', label: 'Good', value: formatFormStatValue(fs?.good), highlight: activeCondKey === 'good' },
     { key: 'soft', label: 'Soft', value: formatFormStatValue(fs?.soft), highlight: activeCondKey === 'soft' },
@@ -114,6 +121,24 @@ export function FullFormCard({
         compact ? 'px-3 py-3' : 'px-4 py-3.5'
       }`}
     >
+      {/* Header action bar with quick jump to 25-factor Model Breakdown */}
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+          Full Form · #{runner.runner_number} {runner.name}
+        </span>
+        <button
+          type="button"
+          data-testid="full-form-model-breakdown-btn"
+          onClick={(e) => {
+            e.stopPropagation();
+            onOpenBreakdown(runner);
+          }}
+          className="inline-flex min-h-[32px] items-center rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--rated-text)] transition hover:bg-[#0D3B4C] hover:text-white"
+        >
+          Model Breakdown →
+        </button>
+      </div>
+
       {/* 1. Bio & Connections Header (3x2 Desktop / 2-col Mobile) */}
       <div className="grid grid-cols-2 gap-x-4 gap-y-2 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-2.5 md:grid-cols-3">
         <div className="min-w-0">
@@ -178,14 +203,17 @@ export function FullFormCard({
           </span>
         </div>
         <div className="grid grid-cols-4 gap-1.5 md:grid-cols-6">
-          {statTiles.map((t) => (
+          {statTiles.map((t) => {
+            const isHighlighted = Boolean(t.highlight && t.value !== '—');
+            return (
             <div
               key={t.key}
               data-testid={`stat-tile-${t.key}`}
+              data-highlighted={isHighlighted ? 'true' : 'false'}
               className={`min-w-0 rounded border px-2 py-1.5 tabular-nums ${t.mdSpan || ''} ${
                 t.formlineSlot
                   ? 'border-[var(--rated-border)] bg-[var(--rated-bg)]'
-                  : t.highlight
+                  : isHighlighted
                   ? 'border-[var(--rated-border)]/70 bg-[var(--surface)] ring-1 ring-inset ring-[var(--rated-border)]/25'
                   : 'border-[var(--hairline)] bg-[var(--surface)]'
               }`}
@@ -194,7 +222,7 @@ export function FullFormCard({
                 className={`truncate text-[9.5px] font-semibold uppercase tracking-wide ${
                   t.formlineSlot
                     ? 'text-[var(--rated-text)]'
-                    : t.highlight
+                    : isHighlighted
                     ? 'text-[var(--brand-coral-text)]'
                     : 'text-[var(--ink-muted)]'
                 }`}
@@ -223,7 +251,8 @@ export function FullFormCard({
                 )}
               </div>
             </div>
-          ))}
+          );
+          })}
         </div>
       </div>
 
@@ -252,12 +281,12 @@ export function FullFormCard({
                 />
               ))}
               <div
-                style={{ width: `${Math.max(8, sm.pct)}%` }}
+                style={{ width: `${sm.pct}%` }}
                 className="h-full rounded-full bg-gradient-to-r from-[#0D3B4C]/35 to-[#E05A2B]/70"
               />
               <span
-                style={{ left: `calc(${sm.pct}% - 7px)` }}
-                className="absolute top-1/2 h-3.5 w-3.5 -translate-y-1/2 rounded-full border-2 border-white bg-[#E05A2B] shadow-sm"
+                style={{ left: `${sm.pct}%` }}
+                className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-[#E05A2B] shadow-sm"
               />
             </div>
             <div className="mt-1 flex justify-between text-[9.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">

@@ -481,7 +481,7 @@ export function MobileTodayView({
                   {totalStandout > 10 && !showAllStandout ? `10 of ${totalStandout}` : totalStandout})
                 </h2>
                 <p className="text-[11px] text-[var(--ink-muted)]">
-                  Horses our ratings price shorter than current odds ($1.50+)
+                  Rated shorter than margin-removed market fair price ($1.50+)
                 </p>
                 {allMeetingsAreMain && (
                   <p className="mt-0.5 text-[10.5px] italic text-[var(--ink-muted)]">
@@ -521,7 +521,7 @@ export function MobileTodayView({
               <div className="space-y-2" data-testid="best-leans-list">
                 {visibleStandout.length === 0 ? (
                   <div className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] py-8 text-center text-xs text-[var(--ink-muted)]">
-                    No upcoming runners are priced shorter than current odds under these filters.
+                    No upcoming runners are rated shorter than margin-removed fair odds under these filters.
                   </div>
                 ) : (
                   visibleStandout.map((item) => (

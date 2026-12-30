@@ -60,6 +60,9 @@ interface MobileRaceViewProps {
   error?: string | null;
   onRetry?: () => void;
   onSelectRunner: (runner: ScoredRunner) => void;
+  expandedRunnerNums: Set<number>;
+  onToggleRunnerForm: (runnerNumber: number) => void;
+  onToggleExpandAll: () => void;
   onOpenRatingsHelp?: () => void;
 }
 
@@ -98,11 +101,13 @@ export function MobileRaceView({
   error = null,
   onRetry,
   onSelectRunner,
+  expandedRunnerNums,
+  onToggleRunnerForm,
+  onToggleExpandAll,
   onOpenRatingsHelp,
 }: MobileRaceViewProps) {
   const [showTop4, setShowTop4] = useState<boolean>(true);
   const [fastForm, setFastForm] = useState<boolean>(false);
-  const [expandForm, setExpandForm] = useState<boolean>(false);
   const [overviewOpen, setOverviewOpen] = useState<boolean>(false);
   const [sortMode, setSortMode] = useState<RunnerSortMode>('rating');
   const [resultedTab, setResultedTab] = useState<ResultedMobileTab>('results');
@@ -127,6 +132,9 @@ export function MobileRaceView({
     () => partitionAndSortRunners(activeRace?.scored_runners || [], sortMode, noVigEdges),
     [activeRace?.scored_runners, sortMode, noVigEdges]
   );
+  const allExpanded =
+    activeRunners.length > 0 &&
+    activeRunners.every((r) => expandedRunnerNums.has(r.runner_number));
   const scratchedSummary = useMemo(() => buildScratchedRunnersSummary(activeRace), [activeRace]);
   const scratchedRunners = scratchedSummary.runners;
 
@@ -295,7 +303,7 @@ export function MobileRaceView({
                 key={opt.key}
                 type="button"
                 onClick={() => setSortMode(opt.key)}
-                className={`min-h-[32px] rounded px-2 py-1 transition ${
+                className={`min-h-[40px] rounded px-2.5 py-1 transition ${
                   sortMode === opt.key
                     ? 'bg-[var(--brand-petrol-btn)] text-white'
                     : 'text-[var(--ink-muted)]'
@@ -338,6 +346,7 @@ export function MobileRaceView({
           const isUnderMinFloor =
             (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
             Boolean(isTopPick && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
+          const isExpanded = expandedRunnerNums.has(runner.runner_number);
 
           return (
             <div
@@ -351,11 +360,13 @@ export function MobileRaceView({
               <div
                 role="button"
                 tabIndex={0}
-                onClick={() => onSelectRunner(runner)}
+                aria-expanded={isExpanded}
+                data-testid={`runner-row-${runner.runner_number}`}
+                onClick={() => onToggleRunnerForm(runner.runner_number)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' || e.key === ' ') {
                     e.preventDefault();
-                    onSelectRunner(runner);
+                    onToggleRunnerForm(runner.runner_number);
                   }
                 }}
                 className="flex cursor-pointer items-start justify-between gap-2 px-3 py-2.5 active:bg-[var(--surface-subtle)]"
@@ -372,11 +383,18 @@ export function MobileRaceView({
                   </div>
                   <div className="min-w-0">
                     <div className="flex flex-wrap items-center gap-1">
-                      <span className="text-[13.5px] font-bold leading-snug text-[var(--ink)]">
-                        {runner.runner_number}. {runner.name}{' '}
-                        <span className="font-normal text-[var(--ink-muted)] tabular-nums">
-                          ({runner.barrier})
+                      <span className="inline-flex items-center gap-1 text-[13.5px] font-bold leading-snug text-[var(--ink)]">
+                        <span>
+                          {runner.runner_number}. {runner.name}{' '}
+                          <span className="font-normal text-[var(--ink-muted)] tabular-nums">
+                            ({runner.barrier})
+                          </span>
                         </span>
+                        {isExpanded ? (
+                          <ChevronUp className="h-3.5 w-3.5 shrink-0 text-[var(--rated-text)]" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]/60" />
+                        )}
                       </span>
                       {finishPos && finishPos <= 4 && (
                         <span
@@ -449,20 +467,28 @@ export function MobileRaceView({
                     )}
                   </div>
 
-                  <div className="flex w-[54px] flex-col items-center">
+                  <div className="flex w-[56px] flex-col items-center">
                     <span className="mb-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
                       Rated
                     </span>
-                    <div
+                    <button
+                      type="button"
+                      data-testid={`runner-rated-btn-${runner.runner_number}`}
+                      aria-label={`Open 25-factor Model Breakdown for ${runner.name} (Rated $${runner.rated_price.toFixed(2)})`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onSelectRunner(runner);
+                      }}
+                      onKeyDown={(e) => e.stopPropagation()}
                       title={
                         noVigEdge
-                          ? `Compares our rated price ($${runner.rated_price.toFixed(2)}) against the margin-removed market price ($${noVigEdge.fairOdds.toFixed(2)}), not raw bookie odds.`
-                          : 'Formline Rated Price'
+                          ? `Open Model Breakdown · Rated $${runner.rated_price.toFixed(2)} vs margin-removed fair $${noVigEdge.fairOdds.toFixed(2)}`
+                          : 'Open 25-factor Model Breakdown'
                       }
-                      className="font-display flex h-[38px] w-full items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-[14px] font-bold text-[var(--rated-text)]"
+                      className="font-display flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-[14px] font-bold text-[var(--rated-text)] active:bg-[#0D3B4C] active:text-white"
                     >
                       ${runner.rated_price.toFixed(2)}
-                    </div>
+                    </button>
                     {noVigEdge?.isModelLean && !isUnderMinFloor && (
                       <span
                         title={`Compares our rated price to the margin-removed market price (fair $${noVigEdge.fairOdds.toFixed(2)}), not raw bookie odds.`}
@@ -561,8 +587,8 @@ export function MobileRaceView({
                 </div>
               )}
 
-              {/* Full Sportsbet-Style Form Card (Expand Form) */}
-              {expandForm && (
+              {/* Full Sportsbet-Style Form Card (per-runner expand or Expand All) */}
+              {isExpanded && (
                 <FullFormCard
                   runner={runner}
                   race={activeRace}
@@ -1008,15 +1034,21 @@ export function MobileRaceView({
                   <div className="overflow-x-auto">
                     <div className="flex min-w-max items-center gap-1.5 pb-0.5">
                       {[
-                        { label: 'Fast Form', active: fastForm, toggle: () => setFastForm((v) => !v) },
-                        { label: 'Expand Form', active: expandForm, toggle: () => setExpandForm((v) => !v) },
+                        { label: 'Fast Form', active: fastForm, toggle: () => setFastForm((v) => !v), testId: undefined },
+                        {
+                          label: allExpanded ? 'Collapse All' : 'Expand All',
+                          active: allExpanded,
+                          toggle: onToggleExpandAll,
+                          testId: 'expand-all-form-btn',
+                        },
                       ].map((chip) => (
                         <button
-                          key={chip.label}
+                          key={chip.testId || chip.label}
                           type="button"
+                          data-testid={chip.testId}
                           aria-pressed={chip.active}
                           onClick={chip.toggle}
-                          className={`min-h-[38px] rounded-full border px-3 text-xs font-semibold transition ${
+                          className={`min-h-[40px] rounded-full border px-3 text-xs font-semibold transition ${
                             chip.active
                               ? 'border-[var(--brand-petrol-btn)] bg-[var(--brand-petrol-btn)] text-white'
                               : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
@@ -1073,16 +1105,22 @@ export function MobileRaceView({
               <div className="no-scrollbar overflow-x-auto">
                 <div className="flex min-w-max items-center gap-1 pb-0.5 min-[390px]:gap-1.5">
                   {[
-                    { label: 'Top 4', active: showTop4, toggle: () => setShowTop4((v) => !v) },
-                    { label: 'Fast Form', active: fastForm, toggle: () => setFastForm((v) => !v) },
-                    { label: 'Expand Form', active: expandForm, toggle: () => setExpandForm((v) => !v) },
+                    { label: 'Top 4', active: showTop4, toggle: () => setShowTop4((v) => !v), testId: undefined },
+                    { label: 'Fast Form', active: fastForm, toggle: () => setFastForm((v) => !v), testId: undefined },
+                    {
+                      label: allExpanded ? 'Collapse All' : 'Expand All',
+                      active: allExpanded,
+                      toggle: onToggleExpandAll,
+                      testId: 'expand-all-form-btn',
+                    },
                   ].map((chip) => (
                     <button
-                      key={chip.label}
+                      key={chip.testId || chip.label}
                       type="button"
+                      data-testid={chip.testId}
                       aria-pressed={chip.active}
                       onClick={chip.toggle}
-                      className={`min-h-[38px] rounded-full border px-2 text-[11px] font-semibold transition min-[390px]:px-3 min-[390px]:text-xs ${
+                      className={`min-h-[40px] rounded-full border px-2.5 text-[11px] font-semibold transition min-[390px]:px-3 min-[390px]:text-xs ${
                         chip.active
                           ? 'border-[var(--brand-petrol-btn)] bg-[var(--brand-petrol-btn)] text-white'
                           : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'

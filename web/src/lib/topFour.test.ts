@@ -6,6 +6,7 @@ import {
   cleanEditorialBlurb,
   formatTopFourSelections,
   getTopFourRunners,
+  isStoredPreviewValidForTopFour,
   normalizeUpstreamAllCaps,
   splitPreviewBoldSegments,
 } from './topFour';
@@ -714,10 +715,21 @@ describe('buildRaceContextNote', () => {
     expect(r2Preview).not.toContain('here by just over a length');
     expect(r2Preview).not.toMatch(/\bwho easy\b/i);
 
-    // 2. "Easy in early betting" -> "Eased in early betting" + "who eased in early betting"
+    // 2. "Easy in early betting" -> "Eased in early betting" + "who eased in early betting" (consistent drifter odds)
     const easyRunner = makeRunner({
       runner_number: 2,
       name: 'Slipper Star',
+      opening_win: 4.5,
+      live_win: 5.5,
+      market_fluc: {
+        opening_win: 4.5,
+        live_win: 5.5,
+        opening_implied_prob: 22.2,
+        live_implied_prob: 18.2,
+        implied_prob_delta_pct: -4.0,
+        fluc_pct: -18.2,
+        direction: 'Drifter',
+      },
       form_comment: 'SLIPPER STAR (2) easy in early betting but holds key claims.',
     });
     const easyStandalone = buildRunnerSelectionBlurb(easyRunner);
@@ -798,5 +810,74 @@ describe('buildRaceContextNote', () => {
     expect(buildRunnerSelectionBlurb(rhuvaal)).toMatch(/^Rhuvaal will be hoping/i);
     const starvernaBlurb = buildRunnerSelectionBlurb(starverna);
     expect(starvernaBlurb).not.toMatch(/finish fourth to\.?$/i);
+  });
+
+  it('validates stored race_preview strictly against locked Top 4 order, bolds ALL repeat mentions, and strips fluc contradictions cleanly', () => {
+    const top4 = [
+      makeRunner({ runner_number: 3, name: 'Hay Street', rated_price: 2.5, live_win: 2.8 }),
+      makeRunner({ runner_number: 7, name: 'Silver Crest', rated_price: 4.2, live_win: 4.5 }),
+      makeRunner({ runner_number: 1, name: 'Coastal Jet', rated_price: 6.0, live_win: 6.5 }),
+      makeRunner({ runner_number: 9, name: 'Iron Vale', rated_price: 8.5, live_win: 9.0 }),
+    ];
+
+    // Valid exact 1 -> 2 -> 3 -> 4 preview passes
+    expect(
+      isStoredPreviewValidForTopFour(
+        '#3 Hay Street is the one to beat from gate 2. Main danger #7 Silver Crest. Next best #1 Coastal Jet and #9 Iron Vale can run on.',
+        top4
+      )
+    ).toBe(true);
+
+    // Out-of-order (#7 before #3) fails
+    expect(
+      isStoredPreviewValidForTopFour(
+        '#7 Silver Crest leads early, #3 Hay Street chases, #1 Coastal Jet and #9 Iron Vale round out the four.',
+        top4
+      )
+    ).toBe(false);
+
+    // Non-Top-4 horse (#14) fails
+    expect(
+      isStoredPreviewValidForTopFour(
+        '#3 Hay Street leads #7 Silver Crest, #1 Coastal Jet, #9 Iron Vale and #14 Outsider.',
+        top4
+      )
+    ).toBe(false);
+
+    // Non-#1 called "one to beat" fails
+    expect(
+      isStoredPreviewValidForTopFour(
+        '#3 Hay Street maps well. #7 Silver Crest is the one to beat. #1 Coastal Jet and #9 Iron Vale next.',
+        top4
+      )
+    ).toBe(false);
+
+    // Every valid Top 4 mention is bolded (never leaves second mention plain!)
+    const multiText = 'Expect #3 Hay Street to lead; #3 Hay Street looks hard to catch ahead of #7 Silver Crest.';
+    const segs = splitPreviewBoldSegments(multiText, top4);
+    const hayBoldCount = segs.filter((s) => s.bold && s.text === '#3 Hay Street').length;
+    expect(hayBoldCount).toBe(2);
+
+    // Contradictory firmer horse strips false "eased in early betting" cleanly with lowercase subject join
+    const firmerConflict = makeRunner({
+      runner_number: 2,
+      name: 'Slipper Star',
+      opening_win: 4.5,
+      live_win: 3.6,
+      market_fluc: {
+        opening_win: 4.5,
+        live_win: 3.6,
+        opening_implied_prob: 22.2,
+        live_implied_prob: 27.8,
+        implied_prob_delta_pct: 5.6,
+        fluc_pct: 25.0,
+        direction: 'Firmer',
+      },
+      form_comment: 'SLIPPER STAR (2) eased in early betting but holds key claims.',
+    });
+    const fixedBlurb = buildRunnerSelectionBlurb(firmerConflict);
+    expect(fixedBlurb).not.toMatch(/eased in early betting/i);
+    expect(fixedBlurb).not.toContain('is Backed');
+    expect(fixedBlurb).toMatch(/^Slipper Star is backed firmly/i);
   });
 });

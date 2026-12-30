@@ -24,9 +24,10 @@ interface RunnerAuditDrawerProps {
   runner: ScoredRunner | null;
   race?: RaceDoc | null;
   onClose: () => void;
+  onExpandFullForm?: (runnerNumber: number) => void;
 }
 
-export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerProps) {
+export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: RunnerAuditDrawerProps) {
   useEffect(() => {
     if (!runner) return;
     const prevOverflow = document.body.style.overflow;
@@ -93,13 +94,27 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
   const noVigEdge = race?.scored_runners?.length
     ? computeRaceNoVigEdges(race.scored_runners).get(runner.runner_number) ?? null
     : null;
-  const fullFormBlurb = buildRunnerSelectionBlurb(runner, {
-    trackCondition: race?.track_condition,
-  });
   const aiNoteTrimmed = (runner.ai_note || '').trim();
-  const showFullBlurbSeparately =
-    Boolean(fullFormBlurb) &&
-    (!aiNoteTrimmed || fullFormBlurb.toLowerCase().trim() !== aiNoteTrimmed.toLowerCase());
+  const fullFormBlurbRaw = buildRunnerSelectionBlurb(runner, {
+    trackCondition: race?.track_condition,
+    excludeAiNote: Boolean(aiNoteTrimmed),
+  });
+  // Deduplicate headline vs body: if fullFormBlurb still opens with ai_note (exact or case-insensitive prefix),
+  // strip the repeated leading sentence so RunnerAuditDrawer never stacks identical text back-to-back!
+  const normalizeCmp = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
+  const aiNorm = normalizeCmp(aiNoteTrimmed);
+  let bodyBlurb = (fullFormBlurbRaw || '').trim();
+  if (aiNoteTrimmed && bodyBlurb) {
+    const bodyNorm = normalizeCmp(bodyBlurb);
+    if (bodyNorm === aiNorm) {
+      bodyBlurb = '';
+    } else if (aiNorm.length >= 16 && bodyNorm.startsWith(aiNorm)) {
+      // Strip the exact leading sentence that matches ai_note
+      const firstSentEnd = bodyBlurb.search(/[.!?](?:\s+|$)/);
+      bodyBlurb = firstSentEnd >= 0 ? bodyBlurb.slice(firstSentEnd + 1).trim() : '';
+    }
+  }
+  const showFullBlurbSeparately = Boolean(bodyBlurb);
   const raceDateIso = race?.date || '';
 
   return (
@@ -142,14 +157,26 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
               </p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close form breakdown"
-            className="rounded-md p-1 text-white/75 hover:bg-white/10 hover:text-white"
-          >
-            <X className="h-4 w-4" />
-          </button>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {onExpandFullForm && (
+              <button
+                type="button"
+                data-testid="drawer-expand-full-form-btn"
+                onClick={() => onExpandFullForm(runner.runner_number)}
+                className="rounded-md border border-white/25 bg-white/10 px-2 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20"
+              >
+                Expand Full Form
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close form breakdown"
+              className="rounded-md p-1 text-white/75 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
         </div>
 
         {/* Open -> Current -> SP Movement Strip + Rated Summary */}
@@ -284,7 +311,7 @@ export function RunnerAuditDrawer({ runner, race, onClose }: RunnerAuditDrawerPr
               {aiNoteTrimmed && <p className="font-medium text-[var(--ink)]">{aiNoteTrimmed}</p>}
               {showFullBlurbSeparately && (
                 <p className={aiNoteTrimmed ? 'text-[11.5px] text-[var(--ink-muted)]' : 'text-[var(--ink)]'}>
-                  {fullFormBlurb}
+                  {bodyBlurb}
                 </p>
               )}
             </div>

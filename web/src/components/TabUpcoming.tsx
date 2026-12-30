@@ -91,6 +91,7 @@ export function TabUpcoming({
   const [selectedMeetingSlug, setSelectedMeetingSlug] = useState<string>('');
   const [selectedRaceId, setSelectedRaceId] = useState<string>('');
   const [drawerRunner, setDrawerRunner] = useState<ScoredRunner | null>(null);
+  const [expandedRunnerNums, setExpandedRunnerNums] = useState<Set<number>>(() => new Set());
   const consumedDeepLinkNonceRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -98,6 +99,7 @@ export function TabUpcoming({
     setSelectedMeetingSlug('');
     setSelectedRaceId('');
     setDrawerRunner(null);
+    setExpandedRunnerNums(new Set());
   }, [selectedDate]);
 
   // Apply deep links coming from Today (Next to Jump / Best Leans / Market Movers) or Model (Flipped Races)
@@ -201,6 +203,39 @@ export function TabUpcoming({
     [meetingRaces, selectedRaceId]
   );
 
+  // Reset per-runner expanded form state cleanly when switching races
+  useEffect(() => {
+    setExpandedRunnerNums(new Set());
+  }, [activeRace?.race_id]);
+
+  const handleToggleRunnerForm = (runnerNumber: number) => {
+    setExpandedRunnerNums((prev) => {
+      const next = new Set(prev);
+      if (next.has(runnerNumber)) next.delete(runnerNumber);
+      else next.add(runnerNumber);
+      return next;
+    });
+  };
+
+  const handleToggleExpandAll = () => {
+    const activeNums = (activeRace?.scored_runners || [])
+      .filter((r) => !r.is_scratched)
+      .map((r) => r.runner_number);
+    setExpandedRunnerNums((prev) => {
+      const allOpen = activeNums.length > 0 && activeNums.every((n) => prev.has(n));
+      return allOpen ? new Set() : new Set(activeNums);
+    });
+  };
+
+  const handleExpandFullFormFromDrawer = (runnerNumber: number) => {
+    setExpandedRunnerNums((prev) => {
+      const next = new Set(prev);
+      next.add(runnerNumber);
+      return next;
+    });
+    setDrawerRunner(null);
+  };
+
   const noVigEdges = useMemo(
     () => computeRaceNoVigEdges(activeRace?.scored_runners || []),
     [activeRace]
@@ -250,6 +285,9 @@ export function TabUpcoming({
           error={error}
           onRetry={onRetry}
           onSelectRunner={setDrawerRunner}
+          expandedRunnerNums={expandedRunnerNums}
+          onToggleRunnerForm={handleToggleRunnerForm}
+          onToggleExpandAll={handleToggleExpandAll}
           onOpenRatingsHelp={onOpenRatingsHelp}
         />
       </div>
@@ -510,6 +548,9 @@ export function TabUpcoming({
               topFourRunners={topFourRunners}
               noVigEdges={noVigEdges}
               onSelectRunner={setDrawerRunner}
+              expandedRunnerNums={expandedRunnerNums}
+              onToggleRunnerForm={handleToggleRunnerForm}
+              onToggleExpandAll={handleToggleExpandAll}
             />
           </div>
         )}
@@ -520,6 +561,7 @@ export function TabUpcoming({
         runner={drawerRunner}
         race={activeRace}
         onClose={() => setDrawerRunner(null)}
+        onExpandFullForm={handleExpandFullFormFromDrawer}
       />
     </div>
   );

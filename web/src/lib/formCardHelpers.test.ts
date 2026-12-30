@@ -13,6 +13,7 @@ import {
 import { FullFormCard } from '../components/FullFormCard';
 import { SpeedMapAccordion } from '../components/SpeedMapAccordion';
 import { DesktopRaceView } from '../components/DesktopRaceView';
+import { RunnerAuditDrawer } from '../components/RunnerAuditDrawer';
 import { buildExpandedDetailRows } from '../components/RecentStartsList';
 import { computeRaceNoVigEdges } from './modelMetrics';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from './types';
@@ -92,7 +93,11 @@ describe('formCardHelpers', () => {
     const back = cleanSpeedmapData('Backmarker', 2);
     expect(back.hasData).toBe(true);
     expect(back.label).toBe('Backmarker');
-    expect(back.pct).toBeCloseTo(11.11, 1);
+    // Inset [6%, 94%] scale over 1..9: 6 + ((2 - 1) / 8) * 88 = 17.0%
+    expect(back.pct).toBeCloseTo(17.0, 1);
+    expect(cleanSpeedmapData('Backmarker', 1).pct).toBeCloseTo(6.0, 1);
+    expect(cleanSpeedmapData('Leader', 8).pct).toBeCloseTo(83.0, 1);
+    expect(cleanSpeedmapData('Leader', 9).pct).toBeCloseTo(94.0, 1);
 
     // Fewer than 3 mapped active runners -> Pace: —
     const mostlyDebutants = [
@@ -303,6 +308,9 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
         topFourRunners: active,
         noVigEdges: computeRaceNoVigEdges(active),
         onSelectRunner: () => {},
+        expandedRunnerNums: new Set<number>([1]),
+        onToggleRunnerForm: () => {},
+        onToggleExpandAll: () => {},
       })
     );
     expect(html).toContain('data-testid="scratched-deductions-col-4"');
@@ -310,6 +318,15 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
     expect(html).toContain('data-testid="deductions-applied-label"');
     expect(html).toContain('w-full text-right');
     expect(html).toContain('data-testid="speed-map-accordion"');
+    // Decoupled UX: Expand All button, per-runner expandable row, clickable RATED button, and single-runner FullFormCard
+    expect(html).toContain('Expand All');
+    expect(html).toContain('data-testid="runner-row-1"');
+    expect(html).toContain('data-testid="runner-rated-btn-1"');
+    expect(html).toContain('data-testid="full-form-model-breakdown-btn"');
+    // Empty 3rd Up / 4th Up tiles omitted and empty '—' tiles never highlighted
+    expect(html).not.toContain('data-testid="stat-tile-third_up"');
+    expect(html).not.toContain('data-testid="stat-tile-fourth_up"');
+    expect(html).toContain('data-testid="stat-tile-track" data-highlighted="false"');
   });
 
   it('builds Sportsbet-style expanded Recent Starts rows, omits null fields, and falls back from Last 600m to In-Running', () => {
@@ -358,5 +375,37 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
     expect(sparse.row2.map((c) => c.label)).toEqual(['In-Running']);
     expect(sparse.row2[0].value).toBe('800m: 7th · 400m: 5th');
     expect(sparse.footerNote).toBeNull();
+  });
+
+  it('deduplicates RunnerAuditDrawer headline ai_note vs body blurb and renders Expand Full Form trigger', () => {
+    const noteText = 'Maps right behind a soft tempo from barrier 2 after a sharp trial win.';
+    const runner = makeRunner({
+      runner_number: 4,
+      name: 'Clean Summary',
+      ai_note: noteText,
+      form_comment: noteText,
+    });
+    const race = {
+      race_id: 'dedup-r1',
+      date: '2026-12-30',
+      meeting_name: 'Bendigo',
+      race_number: 2,
+      distance: 1400,
+      track_condition: 'Good4',
+      scored_runners: [runner],
+    } as unknown as RaceDoc;
+
+    const html = renderToStaticMarkup(
+      createElement(RunnerAuditDrawer, {
+        runner,
+        race,
+        onClose: () => {},
+        onExpandFullForm: () => {},
+      })
+    );
+    const matches = html.split(noteText).length - 1;
+    expect(matches).toBe(1);
+    expect(html).toContain('data-testid="drawer-expand-full-form-btn"');
+    expect(html).toContain('Expand Full Form');
   });
 });

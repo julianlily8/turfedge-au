@@ -404,6 +404,7 @@ export interface SettledWinBet {
   bsp_return?: number | null;
   bsp_profit?: number | null;
   bsp_profit_net?: number | null;
+  bsp_commission_rate?: number | null;
   is_value_overlay: boolean;
   rated_price?: number;
   live_price?: number;
@@ -505,6 +506,7 @@ export interface SettlementDoc {
   date: string;
   meeting_slug: string;
   meeting_name: string;
+  state?: string;
   tier: 'Metro' | 'Provincial' | 'Country Feature' | 'Country';
   race_number?: number;
   race_name?: string;

@@ -371,8 +371,16 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
 
         now_iso = datetime.now(timezone.utc).isoformat()
         mins_lookup = {r["race_id"]: r.get("_mins_to_jump") for r in pending_races}
+        # Price all refreshed races FIRST so post-pricing Top 4 previews match locked 1->2->3->4 order!
+        priced_by_id: Dict[str, Dict[str, Any]] = {}
         for live_ev in refreshed_races:
-            pricing = price_and_generate_bets(live_ev)
+            priced_by_id[live_ev["race_id"]] = price_and_generate_bets(live_ev)
+
+        prev_meta = gemini.generate_post_pricing_previews(meeting_name, refreshed_races)
+        logger.info("Post-pricing Top 4 previews for %s: %s", meeting_name, prev_meta)
+
+        for live_ev in refreshed_races:
+            pricing = priced_by_id[live_ev["race_id"]]
             # Snapshot immutable pre-jump factor audit & composite_score on every runner so shadow_v1_0
             # always compares apples-to-apples against the exact pre-jump locked state, and drop the
             # redundant duplicate `audit_23pt` copy to cut locked race document size by ~40% forward.
@@ -411,8 +419,12 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 "pre_jump_analyzed_at": now_iso,
                 "updated_at": now_iso,
             }
-            if live_ev.get("race_preview"):
-                update_doc["race_preview"] = live_ev["race_preview"]
+            active_top4 = [r for r in (live_ev.get("scored_runners") or []) if not r.get("is_scratched")][:4]
+            cand_prev = live_ev.get("race_preview")
+            if cand_prev and gemini.validate_race_preview_against_top4(str(cand_prev), active_top4):
+                update_doc["race_preview"] = cand_prev
+            else:
+                update_doc["race_preview"] = None
             store.set_doc("races", live_ev["race_id"], update_doc, merge=True)
 
             # Update in-memory list for Quaddie refresh

@@ -1228,9 +1228,10 @@ def test_nationwide_extraction_lookahead_guard_venue_rss_and_pre_race_intel_arch
     loaded_rss, loaded_yt = load_archived_pre_race_intel(store, "2026-11-29", "warrnambool", cutoff_utc=cutoff)
     assert len(loaded_rss) == 1 and len(loaded_yt) == 1 and loaded_yt[0]["video_id"] == "ytPre1"
 
-    # Gemini venue/race/stable-level scoring (!= 5.0) while unmentioned runner with ungrounded text stays 5.0
-    news_ctx = f"[Racenet]: {loaded_rss[0]['title']} — {loaded_rss[0]['description']}"
-    yt_ctx = f"[YouTube Racing.com | {loaded_yt[0]['title']}]: {loaded_yt[0]['description']}"
+    # Strict horse-name grounding: Runner 1 explicitly named in RSS & YouTube passes (!= 5.0),
+    # while venue/stable-only smearing (Runner 2) and fabricated text (Runner 6) stay strictly neutral 5.0!
+    news_ctx = f"[Racenet]: {loaded_rss[0]['title']} — Runner 1 stands out in {loaded_rss[0]['description']}"
+    yt_ctx = f"[YouTube Racing.com | {loaded_yt[0]['title']}]: Runner 1 impressed in {loaded_yt[0]['description']}"
     clean_race["scored_runners"] = score_race_25pt(clean_race, track_meta, weather, youtube_transcript=yt_ctx, news_intel=news_ctx)
     analyzer = GeminiBatchAnalyzer(api_key="")
     ai_race = {
@@ -1239,8 +1240,15 @@ def test_nationwide_extraction_lookahead_guard_venue_rss_and_pre_race_intel_arch
             {
                 "runner_number": 1,
                 "factor_overrides": {
-                    "turf_press_intel": {"score": 7.6, "reason": "Racenet Warrnambool R1 preview highlights Chris Waller stable & trackwork."},
-                    "youtube_transcripts": {"score": 7.2, "reason": "Racing.com Warrnambool preview notes strong Waller camp trackwork in R1."},
+                    "turf_press_intel": {"score": 7.6, "reason": "Racenet Warrnambool R1 preview highlights Runner 1 trackwork."},
+                    "youtube_transcripts": {"score": 7.2, "reason": "Racing.com Warrnambool preview notes strong trackwork for Runner 1 in R1."},
+                },
+            },
+            {
+                "runner_number": 2,
+                "factor_overrides": {
+                    "turf_press_intel": {"score": 7.4, "reason": "Racenet Warrnambool R1 preview highlights Chris Waller stable."},
+                    "youtube_transcripts": {"score": 7.4, "reason": "Racing.com Warrnambool preview notes Waller camp trackwork."},
                 },
             },
             {
@@ -1256,6 +1264,8 @@ def test_nationwide_extraction_lookahead_guard_venue_rss_and_pre_race_intel_arch
     aud_after = {r["runner_number"]: {a["key"]: a for a in r["audit_23pt"]} for r in clean_race["scored_runners"]}
     assert aud_after[1]["turf_press_intel"]["score"] > 6.5
     assert aud_after[1]["youtube_transcripts"]["score"] > 6.0
+    assert aud_after[2]["turf_press_intel"]["score"] == NEUTRAL_SCORE
+    assert aud_after[2]["youtube_transcripts"]["score"] == NEUTRAL_SCORE
     assert aud_after[6]["turf_press_intel"]["score"] == NEUTRAL_SCORE
     assert aud_after[6]["youtube_transcripts"]["score"] == NEUTRAL_SCORE
 
@@ -1389,13 +1399,14 @@ def test_first_starter_trial_recency_jockey_tier_fallback_multistart_stewards_an
     assert aud[1]["days_since_run"]["score"] == 7.0
     assert "14 days since last pre-race trial" in aud[1]["days_since_run"]["reason"]
 
-    # 2) Jockey venue-tier Empirical Bayes fallback (#15) for 0 and <5 course starts
-    assert aud[2]["jockey_course_record"]["populated"] is True
-    assert aud[2]["jockey_course_record"]["score"] > 6.5
-    assert "Provincial-tier" in aud[2]["jockey_course_record"]["reason"]
+    # 2) Honest #15 jockey_course_record: NEVER inject L50/tier fallback when 0 course starts;
+    #    genuine course starts (e.g. Runner 3 has 2 real course starts) shrink cleanly via Bayes k=25!
+    assert aud[2]["jockey_course_record"]["populated"] is False
+    assert aud[2]["jockey_course_record"]["has_data"] is False
+    assert aud[2]["jockey_course_record"]["score"] == NEUTRAL_SCORE
+    assert aud[2]["jockey_course_record"]["reason"] == "Course-specific jockey sample unavailable."
     assert aud[3]["jockey_course_record"]["populated"] is True
-    assert aud[3]["jockey_course_record"]["score"] > 6.0
-    assert "2 course start(s) < 5" in aud[3]["jockey_course_record"]["reason"]
+    assert "from 2 course rides" in aud[3]["jockey_course_record"]["reason"]
 
     # 3) Multi-start stewards capture from start #8 (#21)
     assert aud[4]["stewards_comments"]["populated"] is True
@@ -4328,7 +4339,8 @@ def test_sanitize_race_preview_and_gemini_optional_field(monkeypatch):
     assert sanitize_race_preview("Too short.") is None
     assert sanitize_race_preview(None) is None
 
-    # Mock Gemini batch analyzer to verify non-fatal race_preview wiring
+    # Mock Gemini batch analyzer: pre-pricing batch must NOT write race_preview;
+    # post-pricing generate_post_pricing_previews writes validated 1->2->3->4 previews only.
     analyzer = GeminiBatchAnalyzer(api_key="dummy-key", min_spacing_seconds=10.0)
     monkeypatch.setattr(
         analyzer,
@@ -4339,31 +4351,64 @@ def test_sanitize_race_preview_and_gemini_optional_field(monkeypatch):
                 {
                     "race_id": "ef-r1",
                     "race_summary": "Competitive 1400m sprint.",
-                    "race_preview": (
-                        "Honest speed looks assured with #2 Moonan Quartz rolling forward from gate one. "
-                        "#11 Duomo gets the gun trail off pace and peaks third-up after two luckless placings. "
-                        "Main danger is #12 Hello Dolly Diva, who launches late if the tempo holds, while #4 Astern Effort stays in exotic contention."
-                    ),
+                    "race_preview": "Pre-pricing preview must be ignored here.",
                     "runners": [],
+                },
+            ],
+            "previews": [
+                {
+                    "race_id": "ef-r1",
+                    "race_preview": (
+                        "Honest speed looks assured with #11 Duomo getting the gun trail off pace as the one to beat. "
+                        "Main danger is #12 Hello Dolly Diva, who launches late if the tempo holds. "
+                        "Next best #2 Moonan Quartz from gate one, while #4 Astern Effort stays in exotic contention."
+                    ),
                 },
                 {
                     "race_id": "ef-r4",
-                    "race_summary": "Fast 1000m dash.",
-                    "race_preview": "#9 Esha has Rating 68/100 and +6% no-vig model lean.",  # jargon -> must omit!
-                    "runners": [],
+                    "race_preview": "#9 Esha has Rating 68/100 and +6% no-vig model lean.",  # jargon -> must reject!
                 },
             ],
         },
     )
 
     races = [
-        {"race_id": "ef-r1", "race_number": 1, "name": "R1", "distance": 1400, "track_condition": "Good4", "rail_position": "True", "scored_runners": []},
-        {"race_id": "ef-r4", "race_number": 4, "name": "R4", "distance": 1000, "track_condition": "Good4", "rail_position": "True", "scored_runners": []},
+        {
+            "race_id": "ef-r1",
+            "race_number": 1,
+            "name": "R1",
+            "distance": 1400,
+            "track_condition": "Good4",
+            "rail_position": "True",
+            "scored_runners": [
+                {"runner_number": 11, "name": "Duomo", "barrier": 4, "jockey": "J. Orman", "trainer": "T. Gollan", "weight_carried": 57.0, "composite_score": 68.0},
+                {"runner_number": 12, "name": "Hello Dolly Diva", "barrier": 2, "jockey": "R. Maloney", "trainer": "C. Waller", "weight_carried": 56.5, "composite_score": 64.0},
+                {"runner_number": 2, "name": "Moonan Quartz", "barrier": 1, "jockey": "B. Thompson", "trainer": "S. Kendrick", "weight_carried": 58.0, "composite_score": 60.0},
+                {"runner_number": 4, "name": "Astern Effort", "barrier": 7, "jockey": "A. Jones", "trainer": "K. Schweida", "weight_carried": 55.5, "composite_score": 57.0},
+            ],
+        },
+        {
+            "race_id": "ef-r4",
+            "race_number": 4,
+            "name": "R4",
+            "distance": 1000,
+            "track_condition": "Good4",
+            "rail_position": "True",
+            "scored_runners": [
+                {"runner_number": 9, "name": "Esha", "barrier": 3, "jockey": "R. Maloney", "trainer": "T. Gollan", "weight_carried": 56.0, "composite_score": 66.0},
+                {"runner_number": 1, "name": "Zoubaby", "barrier": 5, "jockey": "J. Orman", "trainer": "C. Waller", "weight_carried": 58.0, "composite_score": 62.0},
+            ],
+        },
     ]
     res = analyzer.analyze_meeting_batch("Eagle Farm", {}, {}, races)
     assert res["used_gemini"] is True
+    assert "race_preview" not in races[0]
+
+    prev_res = analyzer.generate_post_pricing_previews("Eagle Farm", races)
+    assert prev_res["previews_valid"] == 1
+    assert prev_res["previews_rejected"] == 1
     assert races[0].get("race_preview", "").startswith("Honest speed looks assured")
-    assert "race_preview" not in races[1]
+    assert races[1].get("race_preview") is None
 
 
 def test_boxing_day_audit_and_prompt_3b_fixes():
@@ -4606,11 +4651,9 @@ def test_race_preview_rejects_literal_tab_placeholder():
     sanitized = sanitize_race_preview(good)
     assert sanitized is not None and "#11 Duomo" in sanitized and "#4 Hello Dolly Diva" in sanitized
 
-    prompt = GeminiBatchAnalyzer(api_key="test-key")._build_meeting_prompt(
+    prompt = GeminiBatchAnalyzer._build_post_pricing_preview_prompt(
         meeting_name="Eagle Farm",
-        weather={"effect": "Calm"},
-        meeting_bias={"label": "Neutral"},
-        races=[],
+        compact_payload=[],
     )
     assert "#11 Duomo" in prompt
     assert "#tab Horse Name" not in prompt
@@ -5059,7 +5102,8 @@ def test_batch_b_pipeline_upgrades_person_names_snippet_trim_rss_trial_guard_set
     assert settled["track_condition"] == "Heavy8"
     assert settled["final_track_condition"] == "Soft7"
     assert settled["win_all"]["bsp_profit"] == 22.5
-    assert settled["win_all"]["bsp_profit_net"] == 21.38  # (3.25 - 1) * 10 * 0.95
+    assert settled["win_all"]["bsp_commission_rate"] == 0.08  # WA 2026 Betfair AU MBR = 8%
+    assert settled["win_all"]["bsp_profit_net"] == 20.7  # (3.25 - 1) * 10 * 0.92
     assert settled["top_runner_factor_populated"]["market_fluc"] is True
 
     # 7. Late scratching probability renormalization zeros scratched mass and sums active runners to 1.0
@@ -5214,6 +5258,543 @@ def test_part_b_full_form_and_additive_backfill():
     assert patched["price_flucs"] == orig["price_flucs"]
     # Sanitizer directly rejects future dates
     assert sanitize_enriched_recent_history([{"type": "race", "date": "2026-12-30", "track": "FLEM"}], "2026-12-29") == []
+
+
+def test_batch1_2026_betfair_mbr_commission_rates():
+    """Verify published 2026 Betfair Australia thoroughbred MBRs (NSW/ACT=10%, other AU=8%, NZ/Intl=6%)."""
+    from pipeline.src.engine.settlement import compute_bsp_profit_net, get_betfair_commission_rate
+
+    assert get_betfair_commission_rate("NSW") == 0.10
+    assert get_betfair_commission_rate("ACT") == 0.10
+    for st in ("VIC", "QLD", "SA", "WA", "TAS", "NT"):
+        assert get_betfair_commission_rate(st) == 0.08
+    assert get_betfair_commission_rate("NZ") == 0.06
+
+    # Winning bet at $4.00 ($10 stake -> $30 gross profit)
+    net_nsw, r_nsw = compute_bsp_profit_net(4.0, won=True, state="NSW", stake=10.0)
+    assert r_nsw == 0.10 and net_nsw == 27.0  # 30 * 0.90
+    net_act, r_act = compute_bsp_profit_net(4.0, won=True, state="ACT", stake=10.0)
+    assert r_act == 0.10 and net_act == 27.0
+    net_vic, r_vic = compute_bsp_profit_net(4.0, won=True, state="VIC", stake=10.0)
+    assert r_vic == 0.08 and net_vic == 27.6  # 30 * 0.92
+    net_nz, r_nz = compute_bsp_profit_net(4.0, won=True, state="NZ", stake=10.0)
+    assert r_nz == 0.06 and net_nz == 28.2  # 30 * 0.94
+
+    # Losing bet remains -stake regardless of state
+    loss_nsw, _ = compute_bsp_profit_net(4.0, won=False, state="NSW", stake=10.0)
+    assert loss_nsw == -10.0
+    void_nsw, _ = compute_bsp_profit_net(4.0, won=False, state="NSW", stake=10.0, is_void=True)
+    assert void_nsw == 0.0
+
+
+def test_batch1_jockey_course_record_and_trainer_form_honesty():
+    """Verify #15 never injects trainer combo or L50 fallback and #16 honestly labels jockey-trainer combo."""
+    track_meta = {"name": "Gosford", "home_straight_m": 262, "turning": "Clockwise", "tier": "Provincial", "aliases": ["Gosford"]}
+    weather = {"source": "Open-Meteo", "headwind_kmh": 0.0, "wind_speed_kmh": 8.0, "rain_expected_mm": 0.0, "effect": "Calm"}
+    race = _sample_race(field_size=6)
+    race["meeting_name"] = "Gosford"
+    race["tier"] = "Provincial"
+
+    # Runner 1: Rachel King with L50 + home-course trainer combo, NO course bucket -> #15 MUST be neutral 5.0!
+    race["runners"][0]["jockey"] = "Rachel King"
+    race["runners"][0]["trainer"] = "Local Trainer"
+    race["runners"][0]["trainer_location"] = "Gosford"
+    race["runners"][0]["jockey_stats"] = {
+        "last_50_starts": {"number_of_starts": 50, "number_of_wins": 2, "number_of_seconds": 6, "number_of_thirds": 8},
+        "trainer": {"number_of_starts": 40, "number_of_wins": 8, "number_of_seconds": 5, "number_of_thirds": 4},
+    }
+
+    scored = score_race_23pt(race, track_meta, weather)
+    r1 = next(r for r in scored if r["runner_number"] == 1)
+    aud = {a["key"]: a for a in r1["audit_23pt"]}
+
+    # #15 MUST NOT fabricate "<5 course starts" or "Home-course stable combo"
+    assert aud["jockey_course_record"]["score"] == NEUTRAL_SCORE
+    assert aud["jockey_course_record"]["has_data"] is False
+    assert aud["jockey_course_record"]["populated"] is False
+    assert aud["jockey_course_record"]["reason"] == "Course-specific jockey sample unavailable."
+    assert "<5" not in aud["jockey_course_record"]["reason"]
+    assert "Home-course" not in aud["jockey_course_record"]["reason"]
+
+    # #16 honestly states jockey-trainer combo
+    assert "Jockey-trainer combo" in aud["trainer_form"]["reason"]
+    assert "8 wins, 9 placings from 40 rides" in aud["trainer_form"]["reason"]
+
+
+def test_batch1_media_grounding_anti_contamination_guards():
+    """Verify #23/#24 guards block Gosford R8 Rachel King bleed, Ascot R9 Winterbottom mismatch, short-name bleed, and clones."""
+    gosford_r8 = {
+        "race_id": "gosford-r8",
+        "meeting_name": "Gosford",
+        "race_number": 8,
+        "name": "Billi The Salon Hcp (Bm64)",
+        "scored_runners": [
+            {"runner_number": 1, "name": "Hy", "jockey": "Deon Le Roux", "trainer": "Jim & Greg Lee"},
+            {"runner_number": 12, "name": "Too Delicious", "jockey": "Rachel King", "trainer": "Gai Waterhouse"},
+        ],
+    }
+    hy = gosford_r8["scored_runners"][0]
+    too_del = gosford_r8["scored_runners"][1]
+
+    # 1) Conflicting jockey: Rachel King rides #12 Too Delicious, NOT #1 Hy -> MUST REJECT!
+    assert GeminiBatchAnalyzer.check_conflicting_jockey_in_note(
+        "Rachel King is confident in her chances.", hy, gosford_r8
+    ) == "Rachel King"
+    assert GeminiBatchAnalyzer._is_grounded_in_media_context(
+        "Gosford Race 8 preview: Hy and Too Delicious both line up with Rachel King confident.",
+        hy,
+        gosford_r8,
+        "Rachel King is confident in her chances.",
+    ) is False
+
+    # Genuine mention of Too Delicious ridden by Rachel King PASSES
+    assert GeminiBatchAnalyzer._is_grounded_in_media_context(
+        "Gosford Race 8 preview: Rachel King says Too Delicious is flying after her trial.",
+        too_del,
+        gosford_r8,
+        "Rachel King says Too Delicious is flying after her trial.",
+    ) is True
+
+    # 2) Short horse name 'Hy' must NOT match 'hybrid' or 'rhythm' or venue-only text!
+    assert GeminiBatchAnalyzer.is_horse_explicitly_named("A hybrid rhythm play at Gosford Race 8.", "Hy") is False
+    assert GeminiBatchAnalyzer.is_horse_explicitly_named("In Race 8 at Gosford, Hy maps to lead.", "Hy") is True
+
+    # 3) Wrong feature-race bleed: Winterbottom Stakes on Ascot R9 handicap -> MUST REJECT!
+    ascot_r9 = {
+        "race_id": "ascot-r9",
+        "meeting_name": "Ascot",
+        "race_number": 9,
+        "name": "Tabtouch Handicap (Bm66+)",
+        "scored_runners": [{"runner_number": 15, "name": "Afireofgidgeecoals", "jockey": "Holly Nottle", "trainer": "T1"}],
+    }
+    assert GeminiBatchAnalyzer.check_wrong_race_feature_in_note(
+        "Highlighted as a potential danger in the Winterbottom Stakes if he bounces back.",
+        ascot_r9,
+    ) == "winterbottom stakes"
+    assert GeminiBatchAnalyzer._is_grounded_in_media_context(
+        "Afireofgidgeecoals is in the Winterbottom Stakes discussion.",
+        ascot_r9["scored_runners"][0],
+        ascot_r9,
+        "Highlighted as a potential danger in the Winterbottom Stakes.",
+    ) is False
+
+    # 4) Generic panelist clone templates -> MUST REJECT!
+    assert GeminiBatchAnalyzer.is_generic_panelist_clone(
+        "YouTube (Racing.com): The panelist noted the horse's potential and believes it is one to watch."
+    ) is True
+    assert GeminiBatchAnalyzer.is_generic_panelist_clone(
+        "YouTube (Racing.com): The panelist indicated the horse lacks the competitive edge needed for this race."
+    ) is True
+
+
+def test_batch1_ra_recent_history_jockey_and_claim_parser():
+    """Verify broadened RA Form.aspx parser captures bare `(a)` apprentices, `(cd XXkg)` claims, `(Jnr)`, and 3Y/2Y/F&M classes."""
+    from pipeline.src.sources.racing_australia import _extract_ra_row_details
+
+    samples = [
+        (
+            "GEEL 31Jul26 1700m Soft7 MDN-SW $32,000 ($640) Ms Holly Durnan (a) 59.5kg (cd 56.5kg) Barrier 11 1st Frank Whisper 57kg 1:45.10 (600m 35.40) $12",
+            "Holly Durnan",
+            3.0,
+        ),
+        (
+            "FLEM 18Jul26 1700m Soft6 3Y HCP $150,000 ($3,000) Jackson Radley (a) 54kg (cd 52kg) Barrier 8 Rtg 61 1st Kaleo 54kg 1:44.02 $18",
+            "Jackson Radley",
+            2.0,
+        ),
+        (
+            "GEEL 03Dec26 1321m Good3 BM62 $35,000 Jabez Johnstone (a) 59.5kg (cd 58kg) Barrier 12 1st Le Beau Gosse 59.5kg $9",
+            "Jabez Johnstone",
+            1.5,
+        ),
+        (
+            "WERR 14May26 1100m Good4 3Y MDN-SW $42,500 ($10,050) Luke Cartwright (a) 58kg Barrier 4 1st Rival 58kg $4.50",
+            "Luke Cartwright",
+            None,
+        ),
+        (
+            "Y VL 18Dec26 1500m Good4 F&M MDN-SW $32,000 ($640) Ryan Houston (a) 58kg Barrier 2 1st Winner 58kg $6",
+            "Ryan Houston",
+            None,
+        ),
+        (
+            "ECHA 03Nov26 1600m Soft6 BM56 HWGT $22,000 ($12,100) Darryl Horner (Jnr) 69.5kg Barrier 5 2nd Earthly Crown 70.5kg 1:41.45 $3.20",
+            "Darryl Horner",
+            None,
+        ),
+        (
+            "RAND 10Oct26 1200m Good4 BM78 $160,000 Zac Lloyd (a1.5/54.5kg) 56kg Barrier 3 1st Horse 57kg $5.50",
+            "Zac Lloyd",
+            1.5,
+        ),
+    ]
+    for rem_txt, exp_jockey, exp_claim in samples:
+        det = _extract_ra_row_details(rem_txt, is_trial=False)
+        assert det.get("jockey") == exp_jockey, f"Expected {exp_jockey}, got {det.get('jockey')} for {rem_txt}"
+        assert det.get("claim_kg") == exp_claim, f"Expected claim {exp_claim}, got {det.get('claim_kg')} for {rem_txt}"
+
+
+def test_batch1_reevaluate_all_models_dry_run_invariants(tmp_path):
+    """Verify reevaluate_all_models cleans #15/#16/#23, strips duplicate audit_23pt, fixes prob drift, and re-settles BOTH v1.2 & v1.0 with 2026 MBRs."""
+    import json
+    from pipeline.scripts.reevaluate_all_models import run_reevaluate_all_models
+
+    base_audit = [
+        {"key": "jockey_course_record", "score": 7.5, "weight": 2.5, "has_data": True, "populated": True, "reason": "Home-course Gosford stable combo: 5W/20 (25% raw → 17.8% Bayes SR, k=25)."},
+        {"key": "trainer_form", "score": 6.5, "weight": 4.5, "has_data": True, "populated": True, "reason": "Stable Jim & Greg Lee: 3W/17 (18% raw → 14.3% Bayes SR with jockey)."},
+        {"key": "youtube_transcripts", "score": 8.2, "weight": 2.5, "has_data": True, "populated": True, "reason": "Rachel King is confident in her chances."},
+        {"key": "market_fluc", "score": 6.8, "weight": 8.0, "has_data": True, "populated": True, "reason": "Firmer (+10%): $3.00 -> $2.70."},
+    ]
+    base_audit_r2 = [
+        {"key": "jockey_course_record", "score": 5.36, "weight": 2.5, "has_data": True, "populated": True, "reason": "Rachel King (<5 course starts at Gosford → Provincial-tier L50 fallback: 2W-14P from 50 rides)."},
+        {"key": "trainer_form", "score": 6.0, "weight": 4.5, "has_data": True, "populated": True, "reason": "Stable: Gai Waterhouse (standard provincial/metro baseline)."},
+        {"key": "youtube_transcripts", "score": 7.5, "weight": 2.5, "has_data": True, "populated": True, "reason": "Rachel King says Too Delicious is flying after her trial."},
+        {"key": "market_fluc", "score": 5.0, "weight": 8.0, "has_data": True, "populated": True, "reason": "Steady."},
+    ]
+    snap = {
+        "meetings": [{"_doc_id": "2026-12-29_gosford", "date": "2026-12-29", "meeting_slug": "gosford", "state": "NSW", "status": "settled"}],
+        "races": [
+            {
+                "_doc_id": "gosford-r8",
+                "race_id": "gosford-r8",
+                "date": "2026-12-29",
+                "meeting_slug": "gosford",
+                "meeting_name": "Gosford",
+                "state": "NSW",
+                "tier": "Provincial",
+                "race_number": 8,
+                "name": "Billi The Salon Hcp (Bm64)",
+                "status": "settled",
+                "settled": True,
+                "pre_jump_locked": True,
+                "model_version": "v1.2",
+                "original_model_version": "v1.2",
+                "scratched_numbers": [3],
+                "results": [{"runner_number": 1, "position": 1}, {"runner_number": 12, "position": 2}],
+                "dividends": {"best_tote_win": {"1": 2.0}},
+                "final_sp_by_runner": {"1": 1.95, "12": 4.2},
+                "betfair_bsp_by_runner": {"1": 2.1, "12": 4.5},
+                "scored_runners": [
+                    {
+                        "runner_number": 1,
+                        "name": "Hy",
+                        "barrier": 6,
+                        "jockey": "Deon Le Roux",
+                        "trainer": "Jim & Greg Lee",
+                        "jockey_stats": {"trainer": {"number_of_starts": 17, "number_of_wins": 3, "number_of_seconds": 2, "number_of_thirds": 1}},
+                        "opening_win": 2.8,
+                        "live_win": 2.25,
+                        "market_fluc": {"direction": "Firmer", "fluc_pct": 13.0},
+                        "composite_score": 65.0,
+                        "probabilities": {"win": 0.45},
+                        "audit_23pt": base_audit,
+                        "locked_audit_23pt": base_audit,
+                    },
+                    {
+                        "runner_number": 12,
+                        "name": "Too Delicious",
+                        "barrier": 3,
+                        "jockey": "Rachel King",
+                        "trainer": "Gai Waterhouse",
+                        "jockey_stats": {},
+                        "opening_win": 4.5,
+                        "live_win": 4.2,
+                        "market_fluc": {"direction": "Steady", "fluc_pct": 0.0},
+                        "composite_score": 58.0,
+                        "probabilities": {"win": 0.25},
+                        "audit_23pt": base_audit_r2,
+                        "locked_audit_23pt": base_audit_r2,
+                    },
+                    {
+                        "runner_number": 3,
+                        "name": "Late Scratch",
+                        "barrier": 1,
+                        "jockey": "J3",
+                        "trainer": "T3",
+                        "is_scratched": True,
+                        "opening_win": 3.5,
+                        "live_win": 3.5,
+                        "market_fluc": {"direction": "Steady", "fluc_pct": 0.0},
+                        "composite_score": 60.0,
+                        "probabilities": {"win": 0.30},
+                        "audit_23pt": [
+                            {"key": "jockey_course_record", "score": 5.36, "weight": 2.5, "has_data": True, "populated": True, "reason": "J3 (<5 course starts at Gosford → Provincial-tier L50 fallback)."},
+                            {"key": "youtube_transcripts", "score": 5.0, "weight": 2.5, "has_data": False, "populated": False, "reason": "No data available"},
+                        ],
+                        "locked_audit_23pt": [
+                            {"key": "jockey_course_record", "score": 5.36, "weight": 2.5, "has_data": True, "populated": True, "reason": "J3 (<5 course starts at Gosford → Provincial-tier L50 fallback)."},
+                            {"key": "youtube_transcripts", "score": 5.0, "weight": 2.5, "has_data": False, "populated": False, "reason": "No data available"},
+                        ],
+                    },
+                ],
+                "win_selection": {"runner_number": 1, "name": "Hy", "live_price": 2.25, "rated_price": 2.65, "unit_stake": 10.0},
+            }
+        ],
+        "settlements": [
+            {
+                "_doc_id": "gosford-r8",
+                "settlement_id": "gosford-r8",
+                "kind": "race",
+                "date": "2026-12-29",
+                "meeting_slug": "gosford",
+                "meeting_name": "Gosford",
+                "race_number": 8,
+                "model_version": "v1.2",
+                "original_model_version": "v1.2",
+                "win_all": {"runner_number": 1, "runner_name": "Hy", "stake": 10.0, "won": True, "return": 20.0, "profit": 10.0, "betfair_bsp": 2.1, "bsp_profit": 11.0},
+                "shadow_v1_0": {
+                    "model_version": "v1.0",
+                    "win_all": {"runner_number": 1, "runner_name": "Hy", "stake": 10.0, "won": True, "return": 20.0, "profit": 10.0, "betfair_bsp": 2.1, "bsp_profit": 11.0},
+                },
+            }
+        ],
+    }
+    snap_path = tmp_path / "snap.json"
+    snap_path.write_text(json.dumps(snap), encoding="utf-8")
+
+    res = run_reevaluate_all_models(start="2026-12-29", end="2026-12-29", apply_mode=False, snapshot_json=str(snap_path))
+    assert res["mode"] == "DRY_RUN"
+    assert res["patches_written"] == 0
+    cs = res["cleaning_stats"]
+    assert cs["yt_scrubbed"] == 1  # Hy's Rachel King bleed scrubbed; Too Delicious preserved!
+    assert cs["jcr_neutralized"] == 3  # All 3 broken #15 entries neutralized
+    assert cs["trainer_form_relabeled"] >= 1
+    assert cs["duplicate_audit_23pt_stripped"] == 3
+    assert cs["prob_drift_races_before"] == 1 and cs["prob_drift_races_after"] == 0
+    assert cs["scratched_nonzero_prob_before"] == 1 and cs["scratched_nonzero_prob_after"] == 0
+    assert cs["settlement_state_populated"] == 1
+    assert cs["settlement_bsp_net_populated"] == 1
+    assert res["zero_payout_winners_after"] == 0
+    # Verify NSW 10% MBR applied on $2.10 BSP win: ($2.10 - 1.0) * $10 * 0.90 = $9.90 net!
+    assert res["metrics_before_after"]["v12_live_after"]["bsp_net_pl"] == 9.9
+    assert res["metrics_before_after"]["v10_live_after"]["bsp_net_pl"] == 9.9
+
+    # Post-lock late scratching of #1 fav MUST stay VOID/SCR (NEVER retroactively promote #2 to staked Top Pick!)
+    snap_late = json.loads(json.dumps(snap))
+    snap_late["races"][0]["scratched_numbers"] = [1]
+    snap_late["races"][0]["scored_runners"][0]["is_scratched"] = True
+    snap_late["races"][0]["scored_runners"][2]["is_scratched"] = False
+    snap_late["settlements"][0]["win_all"] = {
+        "runner_number": 1, "runner_name": "Hy", "stake": 0.0, "won": False, "void": True, "scratched": True, "return": 0.0, "profit": 0.0
+    }
+    snap_late["settlements"][0]["shadow_v1_0"]["win_all"] = dict(snap_late["settlements"][0]["win_all"])
+    snap_late_path = tmp_path / "snap_late.json"
+    snap_late_path.write_text(json.dumps(snap_late), encoding="utf-8")
+    res_late = run_reevaluate_all_models(start="2026-12-29", end="2026-12-29", apply_mode=False, snapshot_json=str(snap_late_path))
+    assert res_late["metrics_before_after"]["v12_live_after"]["bets"] == 0  # Stays VOID/SCR!
+    assert res_late["metrics_before_after"]["v10_live_after"]["bets"] == 0  # Stays VOID/SCR!
+    assert res_late["cleaning_stats"]["prob_drift_races_after"] == 0  # Display probs still renorm to 1.0!
+    assert res_late["cleaning_stats"]["scratched_nonzero_prob_after"] == 0
+
+
+def test_batch2_post_pricing_preview_validator_and_singular_grammar():
+    from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
+    from pipeline.src.engine.scorer_23pt import score_race_23pt
+
+    top4 = [
+        {"runner_number": 3, "name": "Hay Street"},
+        {"runner_number": 7, "name": "Silver Crest"},
+        {"runner_number": 1, "name": "Coastal Jet"},
+        {"runner_number": 9, "name": "Iron Vale"},
+    ]
+
+    # Exact 1->2->3->4 order, #1-only "one to beat", zero duplicates, zero non-Top-4 -> VALID
+    valid_txt = (
+        "#3 Hay Street is the one to beat after a smart trial. "
+        "Main danger is #7 Silver Crest off an inside draw. "
+        "Next best #1 Coastal Jet, while #9 Iron Vale can run into the exotics."
+    )
+    assert GeminiBatchAnalyzer.validate_race_preview_against_top4(valid_txt, top4) is True
+
+    # Out of order (#7 before #3) -> REJECT
+    assert (
+        GeminiBatchAnalyzer.validate_race_preview_against_top4(
+            "#7 Silver Crest leads early ahead of #3 Hay Street, #1 Coastal Jet, and #9 Iron Vale.",
+            top4,
+        )
+        is False
+    )
+    # Non-Top-4 horse (#12) -> REJECT
+    assert (
+        GeminiBatchAnalyzer.validate_race_preview_against_top4(
+            "#3 Hay Street beats #7 Silver Crest, #1 Coastal Jet, #9 Iron Vale and #12 Roughie.",
+            top4,
+        )
+        is False
+    )
+    # Duplicate Top 4 mention (#3 twice) -> REJECT
+    assert (
+        GeminiBatchAnalyzer.validate_race_preview_against_top4(
+            "#3 Hay Street leads; #3 Hay Street holds off #7 Silver Crest, #1 Coastal Jet and #9 Iron Vale.",
+            top4,
+        )
+        is False
+    )
+    # Non-#1 framed as "one to beat" -> REJECT
+    assert (
+        GeminiBatchAnalyzer.validate_race_preview_against_top4(
+            "#3 Hay Street maps well. #7 Silver Crest is the one to beat. #1 Coastal Jet and #9 Iron Vale next.",
+            top4,
+        )
+        is False
+    )
+
+    # Singular grammar in scorer_23pt (1 recent start, never "1 recent starts" / "1 structured starts")
+    race = {
+        "race_id": "test-sing-r1",
+        "date": "2026-12-30",
+        "distance": 1200,
+        "track_condition": "Good4",
+        "runners": [
+            {
+                "runner_number": 1,
+                "name": "One Starter",
+                "barrier": 3,
+                "jockey": "J. McDonald",
+                "trainer": "C. Waller",
+                "weight_allocated": 57.0,
+                "weight_carried": 57.0,
+                "opening_win": 3.5,
+                "live_win": 3.5,
+                "last_twenty_starts": "2",
+                "past_performances": [
+                    {
+                        "date": "2026-12-16",
+                        "track": "RAND",
+                        "distance_m": 1200,
+                        "track_condition": "Good4",
+                        "finish_pos": 2,
+                        "field_size": 10,
+                        "margin_l": 0.5,
+                        "is_trial": False,
+                    }
+                ],
+            }
+        ],
+    }
+    scored = score_race_23pt(race, track_meta={}, weather={}, meeting_bias={})
+    assert len(scored[0]["audit_23pt"]) == 25
+    for item in scored[0]["audit_23pt"]:
+        reason = item.get("reason") or ""
+        assert "1 recent starts" not in reason
+        assert "1 structured starts" not in reason
+        assert "1 career starts" not in reason
+        assert "Structured form (" not in reason
+
+
+def test_batch4_gdrive_backup_bundle_retention_and_restore_dry_run(tmp_path):
+    from datetime import datetime, timezone
+    import pytest
+    from pipeline.scripts.backup_firestore_gdrive import (
+        build_local_backup_bundle,
+        compute_incremental_dates,
+        is_first_sunday_sydney,
+        plan_retention_deletions,
+    )
+    from pipeline.scripts.restore_firestore_backup import plan_restore_from_backup
+
+    # 1. Sydney incremental window & 1st-Sunday detection
+    fixed_now = datetime(2026, 12, 30, 5, 0, 0, tzinfo=timezone.utc)  # 4:00 PM AEDT 2026-12-30
+    assert compute_incremental_dates(fixed_now, window_days=3) == ["2026-12-28", "2026-12-29", "2026-12-30"]
+    # 2026-12-06 is Sunday Dec 6 (1st Sunday); 2026-12-13 is 2nd Sunday
+    assert is_first_sunday_sydney(datetime(2026, 12, 6, 3, 0, 0, tzinfo=timezone.utc)) is True
+    assert is_first_sunday_sydney(datetime(2026, 12, 13, 3, 0, 0, tzinfo=timezone.utc)) is False
+
+    sample_cols = {
+        "meetings": [
+            {"_doc_id": "2026-12-20_randwick", "date": "2026-12-20", "name": "Randwick"},
+            {"_doc_id": "2026-12-30_bendigo", "date": "2026-12-30", "name": "Bendigo"},
+        ],
+        "races": [
+            {"_doc_id": "2026-12-20_randwick_r1", "date": "2026-12-20", "race_number": 1},
+            {"_doc_id": "2026-12-29_gosford_r8", "date": "2026-12-29", "race_number": 8},
+            {"_doc_id": "2026-12-30_bendigo_r1", "date": "2026-12-30", "race_number": 1},
+        ],
+        "settlements": [
+            {"_doc_id": "2026-12-20_randwick_r1", "date": "2026-12-20", "kind": "race"},
+            {"_doc_id": "2026-12-29_gosford_r8", "date": "2026-12-29", "kind": "race"},
+        ],
+        "pre_race_intel": [
+            {"_doc_id": "2026-12-29_gosford", "date": "2026-12-29", "items": []},
+        ],
+        "youtube_config": [
+            {"_doc_id": "channels", "enabled": True},
+        ],
+    }
+
+    # 2. Deterministic gzip -9 output across two identical incremental runs (3d window drops 2026-12-20)
+    b1 = build_local_backup_bundle(
+        tmp_path / "run1",
+        mode="incremental",
+        tier="daily",
+        window_days=3,
+        now_utc=fixed_now,
+        collections_override=sample_cols,
+    )
+    b2 = build_local_backup_bundle(
+        tmp_path / "run2",
+        mode="incremental",
+        tier="daily",
+        window_days=3,
+        now_utc=fixed_now,
+        collections_override=sample_cols,
+    )
+    assert b1["manifest"]["archive_sha256"] == b2["manifest"]["archive_sha256"]
+    assert b1["manifest"]["doc_counts"] == {
+        "meetings": 1,
+        "races": 2,
+        "settlements": 1,
+        "pre_race_intel": 1,
+        "youtube_config": 1,
+    }
+
+    # 3. Full mode captures all docs + restore_firestore_backup.py --dry-run verifies SHA-256 & filters cleanly
+    bfull = build_local_backup_bundle(
+        tmp_path / "full",
+        mode="full",
+        tier="weekly",
+        now_utc=fixed_now,
+        collections_override=sample_cols,
+    )
+    assert bfull["manifest"]["total_docs"] == 9
+    plan_all = plan_restore_from_backup(str(bfull["archive_path"]))
+    assert plan_all["mode"] == "dry_run"
+    assert plan_all["sha256_verified"] is True
+    assert plan_all["selected_docs"] == 9
+    assert plan_all["batches_committed"] == 0
+
+    plan_filtered = plan_restore_from_backup(
+        str(bfull["archive_path"]),
+        collections=["races", "settlements"],
+        exact_date="2026-12-29",
+    )
+    assert plan_filtered["selected_docs"] == 2
+    assert plan_filtered["selected_counts"] == {"races": 1, "settlements": 1}
+
+    # Tampered SHA-256 must fail fast
+    bfull["sha_path"].write_text("0" * 64 + "  tampered.json.gz\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="SHA-256 verification FAILED"):
+        plan_restore_from_backup(str(bfull["archive_path"]))
+
+    # 4. Retention pruning keeps newest N sets and deletes older sets (all 3 files per set)
+    fake_files = []
+    for day in range(1, 18):  # 17 daily sets -> keep 14, delete oldest 3 (9 files)
+        stem = f"formline_firestore_daily_202612{day:02d}_020000"
+        for ext in (".json.gz", ".json.gz.sha256", ".manifest.json"):
+            fake_files.append({"id": f"id_{stem}{ext}", "name": f"{stem}{ext}"})
+    ret = plan_retention_deletions(fake_files, keep_count=14)
+    assert ret["total_sets"] == 17
+    assert len(ret["kept_stems"]) == 14
+    assert len(ret["deleted_stems"]) == 3
+    assert len(ret["delete_files"]) == 9
+    assert ret["deleted_stems"] == [
+        "formline_firestore_daily_20261203_020000",
+        "formline_firestore_daily_20261202_020000",
+        "formline_firestore_daily_20261201_020000",
+    ]
+
+
+
 
 
 

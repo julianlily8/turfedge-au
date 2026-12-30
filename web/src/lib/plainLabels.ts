@@ -446,8 +446,12 @@ export function cleanFactorReason(
     );
   }
 
-  // 3. Adjusted sectionals: strip raw form-string + "/10" leak ("Recent starts '1' rated 9.5/10.")
-  if (factorKey === 'adjusted_sectionals' || /^Recent starts\s+'[^']*'\s+rated\s+[\d.]+\/10/i.test(s)) {
+  // 3. Adjusted sectionals: strip raw form-string / "Structured form" + "/10" leak
+  if (
+    factorKey === 'adjusted_sectionals' ||
+    /^Recent starts\s+'[^']*'\s+rated\s+[\d.]+\/10/i.test(s) ||
+    /^(?:Structured\s+)?[Ff]orm\s*\(\d+\s+recent\s+starts?\)\s+rated\s+[\d.]+\/10/i.test(s)
+  ) {
     const secMatch = s.match(/^Recent starts\s+'([^']*)'\s+rated\s+([\d.]+)\/10/i);
     if (secMatch) {
       const formDigits = secMatch[1].replace(/[^0-9]/g, '');
@@ -459,15 +463,26 @@ export function cleanFactorReason(
       if (scVal >= 4.5) return `In line with field sectional average.`;
       return `Below-average sectional profile from ${runWord}.`;
     }
+    const structMatch = s.match(/^(?:Structured\s+)?[Ff]orm\s*\((\d+)\s+recent\s+starts?\)\s+rated\s+([\d.]+)\/10(.*)$/i);
+    if (structMatch) {
+      const nSt = Number(structMatch[1]);
+      const scVal = typeof score === 'number' && Number.isFinite(score) ? score : Number(structMatch[2]);
+      const startWord = nSt === 1 ? '1 recent start' : `${nSt} recent starts`;
+      if (scVal >= 8.0) return `Standout sectional rating from ${startWord}.`;
+      if (scVal >= 6.5) return `Strong sectional rating from ${startWord}.`;
+      if (scVal >= 5.3) return `Solid sectional rating from ${startWord}.`;
+      if (scVal >= 4.5) return `In line with field average across ${startWord}.`;
+      return `Below-average sectional rating from ${startWord}.`;
+    }
   }
 
-  // 4. Class, Track & Distance: "1W-0P from last 1 tracked/recent/career starts (Win 100%)."
+  // 4. Class, Track & Distance: "1W-0P from last 1 tracked/recent/career/structured starts (Win 100%)."
   if (
     factorKey === 'class_track_distance' ||
-    /\d+W[-/]\d+P\s+from\s+(?:last\s+)?\d+\s+(?:tracked|recent|career)\s+starts?/i.test(s)
+    /\d+W[-/]\d+P\s+from\s+(?:last\s+)?\d+\s+(?:tracked|recent|career|structured)\s+starts?/i.test(s)
   ) {
     const ctdMatch = s.match(
-      /(\d+)W[-/](\d+)P\s+from\s+(?:last\s+)?(\d+)\s+(tracked|recent|career)\s+starts?(?:\s*\(Win\s+([\d.]+)%\))?/i
+      /(\d+)W[-/](\d+)P\s+from\s+(?:last\s+)?(\d+)\s+(tracked|recent|career|structured)\s+starts?(?:\s*\(Win\s+([\d.]+)%\))?/i
     );
     if (ctdMatch) {
       const w = Number(ctdMatch[1]);
@@ -614,7 +629,17 @@ export function cleanFactorReason(
   }
 
   // 10. Strip "(neutral 5.0)" / "(neutral)" boilerplate, expand RA track codes in prose, fix articles/casing
-  s = s.replace(/\s*\(\s*neutral(?:\s+5(?:\.0)?)?\s*\)/gi, '');
+  s = s
+    .replace(/\s*\(\s*neutral(?:\s+5(?:\.0)?)?\s*\)/gi, '')
+    .replace(/\bStructured form\s*\(/gi, 'Form (')
+    .replace(/\bstructured\s+starts\b/gi, 'recent starts')
+    .replace(/\b1\s+structured\s+starts?\b/gi, '1 recent start')
+    .replace(/\b1\s+recent\s+starts\b/gi, '1 recent start')
+    .replace(/\b1\s+runs\b/gi, '1 run')
+    .replace(/\b1\s+rides\b/gi, '1 ride')
+    .replace(/\b1\s+wins\b/gi, '1 win')
+    .replace(/\b1\s+days\b/gi, '1 day')
+    .replace(/\b(?:Unknown|TBA)\b/g, 'TBC');
   s = expandTrackCodesInProse(s);
   s = normalizeAllCapsSireNames(s);
   s = normalizePersonName(s);

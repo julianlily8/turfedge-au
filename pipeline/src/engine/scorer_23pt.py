@@ -913,7 +913,8 @@ def _score_structured_sectionals(runs: List[Dict[str, Any]]) -> Tuple[float, str
         flags.append(f"tight margins in {close_runs} of last {len(recent)} runs")
 
     suffix = f" ({'; '.join(flags)})." if flags else "."
-    return score, f"Structured form ({len(recent)} recent starts) rated {score:.1f}/10{suffix}"
+    start_lbl = "start" if len(recent) == 1 else "starts"
+    return score, f"Form ({len(recent)} recent {start_lbl}) rated {score:.1f}/10{suffix}"
 
 
 def _score_structured_ctd(runs: List[Dict[str, Any]]) -> Tuple[float, str]:
@@ -982,7 +983,8 @@ def _score_structured_ctd(runs: List[Dict[str, Any]]) -> Tuple[float, str]:
     if tail_off_penalty > 0:
         notes.append("margin/small-field penalty")
     extra = f" [{', '.join(notes)}]" if notes else ""
-    return score, f"{raw_wins}W-{raw_places - raw_wins}P from {starts} structured starts{extra}."
+    start_lbl = "start" if starts == 1 else "starts"
+    return score, f"{raw_wins}W-{raw_places - raw_wins}P from {starts} recent {start_lbl}{extra}."
 
 
 def _recent_form_score(last_twenty: str) -> Tuple[float, str]:
@@ -1620,21 +1622,28 @@ def score_race_23pt(
             j_reason += " (standard riding profile)."
         audit["jockey_form"] = {"score": clamp(j_score), "has_data": not is_unknown_jockey, "reason": j_reason}
 
-        # 10. Trainer Recent Form (Bayesian shrinkage: 12% prior, k=25 pseudo-starts)
+        # 10. Trainer / Jockey-Trainer Partnership Form (Bayesian shrinkage: 12% prior, k=25 pseudo-starts)
+        # Note: Ladbrokes `jockey_stats.trainer` measures booked jockey–trainer combo starts (not trainer overall L50).
         tr_combo = j_stats.get("trainer") if isinstance(j_stats, dict) else None
         t_score = 5.2
         if isinstance(tr_combo, dict) and int(tr_combo.get("number_of_starts") or 0) >= 5:
             tst = int(tr_combo["number_of_starts"])
             tw = int(tr_combo.get("number_of_wins") or 0)
+            tp_minor = int(tr_combo.get("number_of_seconds") or 0) + int(tr_combo.get("number_of_thirds") or 0)
             raw_tsr = tw / tst
             bayes_tsr = bayesian_strike_rate(tw, tst)
             t_score = clamp(4.5 + bayes_tsr * 16.0 + (1.0 if any(et in trainer_l for et in ELITE_TRAINERS) else 0.0))
-            t_reason = f"Stable {r.get('trainer')}: {tw}W/{tst} ({raw_tsr*100:.0f}% raw → {bayes_tsr*100:.1f}% Bayes SR with jockey)."
+            w_lbl = "win" if tw == 1 else "wins"
+            p_lbl = "placing" if tp_minor == 1 else "placings"
+            t_reason = (
+                f"Jockey-trainer combo ({r.get('trainer')}): {tw} {w_lbl}, {tp_minor} {p_lbl} from {tst} rides "
+                f"({raw_tsr*100:.0f}% raw → {bayes_tsr*100:.1f}% Bayes SR)."
+            )
         elif any(et in trainer_l for et in ELITE_TRAINERS):
             t_score = 7.6
-            t_reason = f"Leading stable ({r.get('trainer')})."
+            t_reason = f"Leading stable ({r.get('trainer')}; jockey-trainer sample < 5 rides)."
         else:
-            t_reason = f"Stable: {r.get('trainer')} (standard provincial/metro baseline)."
+            t_reason = f"Stable: {r.get('trainer')} (jockey-trainer sample < 5 rides; baseline)."
         audit["trainer_form"] = {"score": clamp(t_score), "has_data": bool(r.get("trainer")), "reason": t_reason}
 
         # 11. Weight & Apprentice Claims
@@ -1670,12 +1679,10 @@ def score_race_23pt(
                 "reason": "0 prior rides for booked jockey on this runner (neutral 5.0).",
             }
 
-        # 15. Jockey Course & Track Record (course record when >=5 starts, else Metro/Provincial/Country venue-tier Bayes fallback)
+        # 15. Jockey Course & Track Record (strictly genuine course-specific starts; NEVER inject trainer combo or L50 fallback)
         venue_name = (race.get("meeting_name") or track_meta.get("name") or "").strip()
         venue_lower = venue_name.lower()
         venue_aliases = [venue_lower] + [str(a).strip().lower() for a in (track_meta.get("aliases") or []) if str(a).strip()]
-        tier_lbl = race.get("tier") or track_meta.get("tier") or "Provincial"
-        tier_prior_sr, tier_prior_pr = _venue_tier_priors(tier_lbl)
         is_elite_jockey = any(ej in jockey_l for ej in ELITE_JOCKEYS)
         course_stat = (
             r.get("jockey_course_stats")
@@ -1689,9 +1696,6 @@ def score_race_23pt(
             if isinstance(jp, dict)
             and any(va and va in str(jp.get("track") or jp.get("meeting") or jp.get("venue") or "").lower() for va in venue_aliases)
         ]
-        trainer_loc = (r.get("trainer_location") or "").strip().lower()
-        is_local_track_stable = bool(trainer_loc and any(va and (va in trainer_loc or trainer_loc in va) for va in venue_aliases))
-        tier_fallback = _extract_jockey_tier_stats(r, j_stats if isinstance(j_stats, dict) else {}, jockey_perfs, tier_lbl)
 
         cs = 0
         cw = 0
@@ -1710,76 +1714,23 @@ def score_race_23pt(
             cp = sum(1 for jp in venue_rides if int(jp.get("position") or 99) <= 3)
             course_src = "recent"
 
-        if cs >= 5:
+        if cs > 0:
             raw_csr = cw / cs
             bayes_csr = bayesian_strike_rate(cw, cs, prior_sr=BAYESIAN_SR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
             bayes_cpr = bayesian_strike_rate(cp, cs, prior_sr=BAYESIAN_PR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
-            jcr_score = clamp(3.2 + bayes_csr * 18.0 + bayes_cpr * 3.0 + (0.4 if is_elite_jockey else 0.0))
+            jcr_score = clamp(3.2 + bayes_csr * 18.0 + bayes_cpr * 3.0 + (0.4 if (cs >= 5 and is_elite_jockey) else 0.0))
+            ride_lbl = "ride" if cs == 1 else "rides"
             jcr_reason = (
-                f"{r.get('jockey')} at {venue_name}: {cw}W-{max(0, cp - cw)}P from {cs} {course_src} ride(s) "
+                f"{r.get('jockey')} at {venue_name}: {cw}W-{max(0, cp - cw)}P from {cs} {course_src} {ride_lbl} "
                 f"({raw_csr*100:.0f}% raw → {bayes_csr*100:.1f}% Bayes SR, k=25)."
             )
             audit["jockey_course_record"] = {"score": jcr_score, "has_data": True, "populated": True, "reason": jcr_reason}
-        elif cs > 0 and tier_fallback is not None:
-            # Fewer than 5 course starts -> blend with Metro/Provincial/Country venue-tier strike rate (Bayes shrinkage)
-            ts, tw, tp, t_src = tier_fallback
-            comb_s = cs + ts
-            comb_w = cw + tw
-            comb_p = cp + tp
-            bayes_tsr = bayesian_strike_rate(comb_w, comb_s, prior_sr=tier_prior_sr, k=BAYESIAN_PRIOR_STARTS)
-            bayes_tpr = bayesian_strike_rate(comb_p, comb_s, prior_sr=tier_prior_pr, k=BAYESIAN_PRIOR_STARTS)
-            jcr_score = clamp(3.2 + bayes_tsr * 18.0 + bayes_tpr * 3.0 + (0.4 if is_elite_jockey else 0.0))
-            jcr_reason = (
-                f"{r.get('jockey')} ({cs} course start(s) < 5 → {t_src} fallback: {tw}W/{ts} + {cw}W/{cs}, "
-                f"{bayes_tsr*100:.1f}% Bayes SR, k=25)."
-            )
-            audit["jockey_course_record"] = {"score": jcr_score, "has_data": True, "populated": True, "reason": jcr_reason}
-        elif cs > 0:
-            raw_csr = cw / cs
-            bayes_csr = bayesian_strike_rate(cw, cs, prior_sr=BAYESIAN_SR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
-            bayes_cpr = bayesian_strike_rate(cp, cs, prior_sr=BAYESIAN_PR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
-            jcr_score = clamp(3.2 + bayes_csr * 18.0 + bayes_cpr * 3.0 + (0.4 if (course_src == "course" and is_elite_jockey) else 0.0))
-            jcr_reason = (
-                f"{r.get('jockey')} at {venue_name}: {cw}W-{max(0, cp - cw)}P from {cs} {course_src} ride(s) "
-                f"({raw_csr*100:.0f}% raw → {bayes_csr*100:.1f}% Bayes SR, k=25)."
-            )
-            audit["jockey_course_record"] = {"score": jcr_score, "has_data": True, "populated": True, "reason": jcr_reason}
-        elif is_local_track_stable and isinstance(tr_combo, dict) and int(tr_combo.get("number_of_starts") or 0) > 0:
-            ls = int(tr_combo["number_of_starts"])
-            lw = int(tr_combo.get("number_of_wins") or 0)
-            lp = lw + int(tr_combo.get("number_of_seconds") or 0) + int(tr_combo.get("number_of_thirds") or 0)
-            raw_csr = lw / ls
-            bayes_csr = bayesian_strike_rate(lw, ls, prior_sr=BAYESIAN_SR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
-            bayes_cpr = bayesian_strike_rate(lp, ls, prior_sr=BAYESIAN_PR_PRIOR, k=BAYESIAN_PRIOR_STARTS)
-            jcr_score = clamp(3.2 + bayes_csr * 18.0 + bayes_cpr * 3.0)
-            jcr_reason = (
-                f"Home-course {venue_name} stable combo: {lw}W/{ls} ({raw_csr*100:.0f}% raw → {bayes_csr*100:.1f}% Bayes SR, k=25)."
-            )
-            audit["jockey_course_record"] = {"score": jcr_score, "has_data": True, "populated": True, "reason": jcr_reason}
-        elif tier_fallback is not None:
-            ts, tw, tp, t_src = tier_fallback
-            raw_tsr = tw / ts
-            bayes_tsr = bayesian_strike_rate(tw, ts, prior_sr=tier_prior_sr, k=BAYESIAN_PRIOR_STARTS)
-            bayes_tpr = bayesian_strike_rate(tp, ts, prior_sr=tier_prior_pr, k=BAYESIAN_PRIOR_STARTS)
-            jcr_score = clamp(3.2 + bayes_tsr * 18.0 + bayes_tpr * 3.0 + (0.4 if is_elite_jockey else 0.0))
-            jcr_reason = (
-                f"{r.get('jockey')} (<5 course starts at {venue_name or 'venue'} → {t_src} fallback: "
-                f"{tw}W-{max(0, tp - tw)}P from {ts} rides, {raw_tsr*100:.0f}% raw → {bayes_tsr*100:.1f}% Bayes SR, k=25)."
-            )
-            audit["jockey_course_record"] = {"score": jcr_score, "has_data": True, "populated": True, "reason": jcr_reason}
-        elif is_elite_jockey:
-            audit["jockey_course_record"] = {
-                "score": 6.4 if tier_lbl == "Metro" else 6.1,
-                "has_data": True,
-                "populated": True,
-                "reason": f"Proven {tier_lbl}-tier venue rider ({r.get('jockey')}) at {venue_name or 'course'}.",
-            }
         else:
             audit["jockey_course_record"] = {
                 "score": NEUTRAL_SCORE,
                 "has_data": False,
                 "populated": False,
-                "reason": "No course-specific jockey record available (neutral 5.0).",
+                "reason": "Course-specific jockey sample unavailable.",
             }
 
         # 13. Speedmap & Pace Position
@@ -2198,7 +2149,12 @@ def score_race_23pt(
                 win_rate = wins_total / starts_total
                 place_rate = places_total / starts_total
                 ctd_score = clamp(4.2 + win_rate * 10.0 + place_rate * 3.5)
-                scope_lbl = "career starts" if (career_starts_val is not None and career_starts_val == starts_total) else "recent starts"
+                start_noun = "start" if starts_total == 1 else "starts"
+                scope_lbl = (
+                    f"career {start_noun}"
+                    if (career_starts_val is not None and career_starts_val == starts_total)
+                    else f"recent {start_noun}"
+                )
                 ctd_reason = f"{wins_total}W-{places_total - wins_total}P from last {starts_total} {scope_lbl} (Win {win_rate*100:.0f}%)."
             else:
                 ctd_score = NEUTRAL_SCORE

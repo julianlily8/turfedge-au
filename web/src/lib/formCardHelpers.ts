@@ -255,8 +255,10 @@ export function cleanSpeedmapData(
     return { label: 'No settling data', pct: null, hasData: false };
   }
 
-  const clamped = Math.max(1, Math.min(10, score));
-  const pct = ((clamped - 1) / 9) * 100;
+  // Full-corpus settling_lengths spans 1..9 (0 values at 10). Map [1, 9] onto inset [6%, 94%]
+  // so Leader (8-9) reaches LEAD cleanly and Backmarker (1) never clips the left border.
+  const clamped = Math.max(1, Math.min(9, score));
+  const pct = 6 + ((clamped - 1) / 8) * 88;
   return { label: raw, pct, hasData: true };
 }
 

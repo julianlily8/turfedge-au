@@ -134,4 +134,73 @@ describe('todayAnalytics', () => {
     expect(formatCountdown(now + 85 * 60000, now)).toMatchObject({ label: '1h 25m', urgency: 'normal' });
     expect(formatCountdown(now - 60000, now)).toMatchObject({ label: 'Jumping', urgency: 'closed' });
   });
+
+  it('uses deduction-adjusted market moves in buildMarketMovers so scratching-only drops do not inflate Firmers', () => {
+    const futureStart = new Date(Date.now() + 30 * 60000).toISOString();
+    const race = {
+      race_id: 'ded-move-r1',
+      date: '2026-12-30',
+      meeting_slug: 'bendigo',
+      meeting_name: 'Bendigo',
+      state: 'VIC',
+      tier: 'Provincial',
+      race_number: 1,
+      name: 'Maiden Plate',
+      distance: 1200,
+      status: 'Open',
+      advertised_start: futureStart,
+      scored_runners: [
+        // Uniform ~25% scratching deduction across 5 active runners (sum(1/live)/sum(1/open) = 1.333):
+        // Surviving runners dropping 25% in price purely from deductions must NOT appear as Firmers!
+        {
+          runner_number: 1,
+          name: 'Fake Firmer',
+          is_scratched: false,
+          opening_win: 4.0,
+          live_win: 3.0,
+          rated_price: 3.2,
+          probabilities: { win: 0.30, top2: 0.55, top3: 0.72, top4: 0.85, top10: 1 },
+        },
+        {
+          runner_number: 2,
+          name: 'Steady Two',
+          is_scratched: false,
+          opening_win: 6.0,
+          live_win: 4.5,
+          rated_price: 4.8,
+          probabilities: { win: 0.22, top2: 0.44, top3: 0.62, top4: 0.76, top10: 1 },
+        },
+        {
+          runner_number: 3,
+          name: 'Steady Three',
+          is_scratched: false,
+          opening_win: 8.0,
+          live_win: 6.0,
+          rated_price: 6.2,
+          probabilities: { win: 0.17, top2: 0.36, top3: 0.54, top4: 0.68, top10: 1 },
+        },
+        {
+          runner_number: 4,
+          name: 'Steady Four',
+          is_scratched: false,
+          opening_win: 10.0,
+          live_win: 7.5,
+          rated_price: 8.0,
+          probabilities: { win: 0.14, top2: 0.30, top3: 0.46, top4: 0.60, top10: 1 },
+        },
+        {
+          runner_number: 5,
+          name: 'Steady Five',
+          is_scratched: false,
+          opening_win: 12.0,
+          live_win: 9.0,
+          rated_price: 9.5,
+          probabilities: { win: 0.12, top2: 0.25, top3: 0.38, top4: 0.52, top10: 1 },
+        },
+      ],
+    } as unknown as RaceDoc;
+
+    const movers = buildMarketMovers([race], { minMovePct: 10 });
+    expect(movers.firmers.some((m) => m.runnerName === 'Fake Firmer')).toBe(false);
+  });
 });
