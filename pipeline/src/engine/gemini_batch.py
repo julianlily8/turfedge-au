@@ -19,6 +19,8 @@ logger = logging.getLogger(__name__)
 PRIMARY_MODEL = "gemini-3.1-flash-lite"
 FALLBACK_MODEL = "gemini-2.5-flash-lite"
 MIN_GEMINI_SPACING_SECONDS = 10.0
+GEMINI_REQUEST_TIMEOUT_MS = 75_000   # 75s hard per-request HTTP timeout (google-genai HttpOptions.timeout is in ms)
+GEMINI_MEDIA_TIMEOUT_MS = 120_000    # 120s hard per-request timeout for multimodal YouTube/MP3 uploads & extraction
 
 _JARGON_BLOCK_RE = re.compile(
     r"\b(?:bayes(?:\s+sr)?|no-?vig|model\s+lean|fair\s+market|\+?ev\b|rating\s+\d+(?:\.\d+)?/100|rated\s+\$\d)",
@@ -142,13 +144,50 @@ class GeminiBatchAnalyzer:
     - Enforces strict anti-hallucination validation: factors without source text stay locked at 5.0 / 'No data available'.
     """
 
-    def __init__(self, api_key: Optional[str] = None, min_spacing_seconds: float = MIN_GEMINI_SPACING_SECONDS) -> None:
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        min_spacing_seconds: float = MIN_GEMINI_SPACING_SECONDS,
+        request_timeout_ms: int = GEMINI_REQUEST_TIMEOUT_MS,
+        media_timeout_ms: int = GEMINI_MEDIA_TIMEOUT_MS,
+    ) -> None:
         self.api_key = (api_key or os.environ.get("GEMINI_API_KEY") or "").strip()
         self.min_spacing_seconds = max(10.0, float(min_spacing_seconds))
+        self.request_timeout_ms = max(5_000, int(request_timeout_ms))
+        self.media_timeout_ms = max(10_000, int(media_timeout_ms))
         self._last_call_ts: Optional[float] = None
         self._daily_quota_exhausted: bool = False
         self._consecutive_429_calls: int = 0
         self.weights_cfg = load_factor_weights()
+
+    @staticmethod
+    def _build_http_options(types: Any, timeout_ms: int) -> Any:
+        """Build google-genai HttpOptions with hard millisecond timeout & attempts=1 (avoid hidden 5x SDK retry hangs)."""
+        http_opts_cls = getattr(types, "HttpOptions", None)
+        if http_opts_cls is None:
+            return None
+        kwargs: Dict[str, Any] = {"timeout": int(timeout_ms)}
+        retry_cls = getattr(types, "HttpRetryOptions", None)
+        if retry_cls is not None:
+            kwargs["retry_options"] = retry_cls(attempts=1)
+        return http_opts_cls(**kwargs)
+
+    def _create_client(self, genai: Any, types: Any, *, timeout_ms: Optional[int] = None) -> Any:
+        t_ms = int(timeout_ms or self.request_timeout_ms)
+        http_opts = self._build_http_options(types, t_ms)
+        if http_opts is not None:
+            return genai.Client(api_key=self.api_key, http_options=http_opts)
+        return genai.Client(api_key=self.api_key)
+
+    @staticmethod
+    def _is_timeout_error(exc: Exception) -> bool:
+        if isinstance(exc, TimeoutError):
+            return True
+        sig = f"{type(exc).__name__} {exc}".lower()
+        return any(
+            tok in sig
+            for tok in ("timeout", "timed out", "readtimeout", "connecttimeout", "pooltimeout", "deadline_exceeded", "504", "408")
+        )
 
     @property
     def is_configured(self) -> bool:
@@ -277,7 +316,7 @@ class GeminiBatchAnalyzer:
             logger.warning("google-genai package not installed; falling back to deterministic scores.")
             return {"used_gemini": False, "model": None, "races_updated": 0}
 
-        client = genai.Client(api_key=self.api_key)
+        client = self._create_client(genai, types, timeout_ms=self.request_timeout_ms)
         chunk_size = 3
         updated_count = 0
         used_model = PRIMARY_MODEL
@@ -400,7 +439,7 @@ class GeminiBatchAnalyzer:
         except ImportError:
             return {"used_gemini": False, "previews_valid": 0, "previews_rejected": 0}
 
-        client = genai.Client(api_key=self.api_key)
+        client = self._create_client(genai, types, timeout_ms=self.request_timeout_ms)
         valid_cnt = 0
         rejected_cnt = 0
         chunk_size = 6
@@ -462,7 +501,7 @@ class GeminiBatchAnalyzer:
                     if cand:
                         rejected_cnt += 1
 
-        return {"used_gemini": True, "previews_valid": valid_cnt, "previews_rejected": rejected_cnt}
+        return {"used_gemini": (valid_cnt > 0 or rejected_cnt > 0), "previews_valid": valid_cnt, "previews_rejected": rejected_cnt}
 
     def extract_youtube_runner_sentiments(
         self,
@@ -524,7 +563,7 @@ class GeminiBatchAnalyzer:
         if not eligible:
             return {}, []
 
-        client = genai.Client(api_key=self.api_key)
+        client = self._create_client(genai, types, timeout_ms=self.media_timeout_ms)
         runner_list_str = ", ".join(list(norm_to_canonical.values())[:700])
         sentiments: Dict[str, Dict[str, Any]] = {}
         newly_extracted_ids: List[str] = []
@@ -680,7 +719,7 @@ class GeminiBatchAnalyzer:
         if not eligible:
             return {}, [], stats
 
-        client = genai.Client(api_key=self.api_key)
+        client = self._create_client(genai, types, timeout_ms=self.media_timeout_ms)
         runner_list_str = ", ".join(list(norm_to_canonical.values())[:700])
         sentiments: Dict[str, Dict[str, Any]] = {}
         newly_extracted_keys: List[str] = []
@@ -816,9 +855,30 @@ class GeminiBatchAnalyzer:
 
         return sentiments, newly_extracted_keys, stats
 
-    def _call_gemini_with_retry(self, client: Any, types: Any, prompt: Any) -> Optional[Dict[str, Any]]:
+    def _call_gemini_with_retry(
+        self,
+        client: Any,
+        types: Any,
+        prompt: Any,
+        *,
+        timeout_ms: Optional[int] = None,
+    ) -> Optional[Dict[str, Any]]:
         if self._daily_quota_exhausted:
             return None
+
+        client_http_opts = getattr(getattr(client, "_api_client", None), "_http_options", None)
+        client_timeout = getattr(client_http_opts, "timeout", None)
+        eff_timeout_ms = int(timeout_ms or client_timeout or self.request_timeout_ms)
+        cfg_kwargs: Dict[str, Any] = {
+            "response_mime_type": "application/json",
+            "temperature": 0.2,
+        }
+        afc_cls = getattr(types, "AutomaticFunctionCallingConfig", None)
+        if afc_cls is not None:
+            cfg_kwargs["automatic_function_calling"] = afc_cls(disable=True)
+        http_opts = self._build_http_options(types, eff_timeout_ms)
+        if http_opts is not None:
+            cfg_kwargs["http_options"] = http_opts
 
         models_to_try = [PRIMARY_MODEL, FALLBACK_MODEL]
         saw_429 = False
@@ -829,10 +889,7 @@ class GeminiBatchAnalyzer:
                     resp = client.models.generate_content(
                         model=model_id,
                         contents=prompt,
-                        config=types.GenerateContentConfig(
-                            response_mime_type="application/json",
-                            temperature=0.2,
-                        ),
+                        config=types.GenerateContentConfig(**cfg_kwargs),
                     )
                     text = (getattr(resp, "text", None) or "").strip()
                     if text:
@@ -852,6 +909,22 @@ class GeminiBatchAnalyzer:
                     if "404" in err_str or "NOT_FOUND" in err_str:
                         logger.warning("Model %s not found; trying fallback model...", model_id)
                         break
+                    if self._is_timeout_error(exc):
+                        logger.warning(
+                            "Gemini HTTP timeout on %s (attempt %d/2, timeout=%dms): %s",
+                            model_id,
+                            attempt + 1,
+                            eff_timeout_ms,
+                            exc,
+                        )
+                        if attempt >= 1:
+                            logger.warning(
+                                "Model %s timed out twice; failing over cleanly instead of stalling pipeline.",
+                                model_id,
+                            )
+                            break
+                        time.sleep(3.0)
+                        continue
                     if "429" in err_str or "RESOURCE_EXHAUSTED" in err_str:
                         saw_429 = True
                         if any(k in err_str for k in ("PerDay", "per_day", "RequestsPerDay", "daily")):

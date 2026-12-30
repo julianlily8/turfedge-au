@@ -6028,6 +6028,108 @@ def test_backfill_full_form_skip_existing_and_incremental_checkpoints(monkeypatc
     assert res["races_written"] == 2
 
 
+def test_gemini_http_timeout_afc_disabled_and_deterministic_fallback(monkeypatch):
+    import httpx
+    from google import genai
+    from google.genai import types
+    from pipeline.src.engine.gemini_batch import (
+        FALLBACK_MODEL,
+        GEMINI_REQUEST_TIMEOUT_MS,
+        PRIMARY_MODEL,
+        GeminiBatchAnalyzer,
+    )
+
+    analyzer = GeminiBatchAnalyzer(api_key="dummy-key")
+    # 1. Verify real google-genai client gets millisecond HttpOptions timeout + attempts=1
+    real_client = analyzer._create_client(genai, types)
+    opts = real_client._api_client._http_options
+    assert opts.timeout == GEMINI_REQUEST_TIMEOUT_MS == 75_000
+    assert opts.retry_options is not None
+    assert opts.retry_options.attempts == 1
+
+    # 2. Simulate primary model timing out twice -> clean failover to FALLBACK_MODEL with AFC disabled
+    monkeypatch.setattr(analyzer, "_wait_for_spacing", lambda: None)
+    monkeypatch.setattr("pipeline.src.engine.gemini_batch.time.sleep", lambda _s: None)
+
+    seen_calls = []
+
+    class _FakeResp:
+        def __init__(self, text):
+            self.text = text
+
+    class _FailoverModels:
+        def generate_content(self, model, contents, config):
+            seen_calls.append((model, config))
+            if model == PRIMARY_MODEL:
+                raise httpx.ReadTimeout("simulated stalled socket")
+            return _FakeResp('{"previews": [{"race_id": "r1", "race_preview": "#1 Alpha sets the standard ahead of #2 Beta in this sprint."}]}')
+
+    class _FailoverClient:
+        models = _FailoverModels()
+
+    parsed = analyzer._call_gemini_with_retry(_FailoverClient(), types, "test prompt")
+    assert parsed is not None
+    assert parsed["_model"] == FALLBACK_MODEL
+    # Primary tried at most 2 times before failing over cleanly (not 3x or hanging)
+    assert [m for m, _ in seen_calls] == [PRIMARY_MODEL, PRIMARY_MODEL, FALLBACK_MODEL]
+    for _m, cfg in seen_calls:
+        assert cfg.automatic_function_calling is not None
+        assert cfg.automatic_function_calling.disable is True
+        assert cfg.http_options is not None
+        assert cfg.http_options.timeout == 75_000
+        assert cfg.http_options.retry_options.attempts == 1
+
+    # 3. Simulate BOTH models timing out -> generate_post_pricing_previews falls back cleanly to deterministic copy (race_preview=None)
+    class _AlwaysTimeoutModels:
+        def generate_content(self, model, contents, config):
+            raise TimeoutError("simulated dual-model socket stall")
+
+    class _AlwaysTimeoutClient:
+        models = _AlwaysTimeoutModels()
+
+    monkeypatch.setattr(analyzer, "_create_client", lambda *a, **kw: _AlwaysTimeoutClient())
+    race_stub = {
+        "race_id": "flem-r1",
+        "race_number": 1,
+        "name": "Flemington Sprint",
+        "distance": 1200,
+        "track_condition": "Good 4",
+        "rail_position": "True",
+        "scored_runners": [
+            {
+                "runner_number": 1,
+                "name": "Alpha",
+                "barrier": 2,
+                "jockey": "J. McDonald",
+                "trainer": "C. Waller",
+                "weight_carried": 57.0,
+                "is_scratched": False,
+                "composite_score": 68.0,
+            },
+            {
+                "runner_number": 2,
+                "name": "Beta",
+                "barrier": 5,
+                "jockey": "C. Williams",
+                "trainer": "B. Hayes",
+                "weight_carried": 56.5,
+                "is_scratched": False,
+                "composite_score": 61.0,
+            },
+        ],
+    }
+    prev_meta = analyzer.generate_post_pricing_previews("Flemington", [race_stub])
+    assert prev_meta["used_gemini"] is False
+    assert prev_meta["previews_valid"] == 0
+    assert race_stub.get("race_preview") is None
+
+    # 4. analyze_meeting_batch preserves deterministic scores cleanly when Gemini times out
+    batch_meta = analyzer.analyze_meeting_batch("Flemington", {}, {}, [race_stub])
+    assert batch_meta["used_gemini"] is False
+    assert batch_meta["races_updated"] == 0
+    assert race_stub["scored_runners"][0]["composite_score"] == 68.0
+
+
 
 
 
