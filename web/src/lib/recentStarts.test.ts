@@ -169,7 +169,7 @@ describe('groupStartsByPrep', () => {
       hasStructuredHistory: true,
       lastTwentyStarts: '8x1080x99x',
     });
-    expect(structuredCaption).toBe('Last 5 runs (incl. 2 jumpouts)');
+    expect(structuredCaption).toBe('Last 3 races + 2 jumpouts');
     expect(structuredCaption).not.toContain('tracked');
   });
 

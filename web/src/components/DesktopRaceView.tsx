@@ -360,8 +360,8 @@ export function DesktopRaceView({
               const isTopPick = Boolean(winSel && winSel.runner_number === runner.runner_number);
               const isFav = favRunnerNumbers.has(runner.runner_number);
               const noVigEdge = noVigEdges.get(runner.runner_number) ?? null;
-              const marketMove = classifyRunnerMarketMove(runner, race.scored_runners);
-              const tag = getRunnerSingleTag(runner, winSel, noVigEdge, race.scored_runners);
+              const marketMove = classifyRunnerMarketMove(runner, race.scored_runners, race.scratched_runners);
+              const tag = getRunnerSingleTag(runner, winSel, noVigEdge, race.scored_runners, race.scratched_runners);
               const formStr = formatFormString(runner.last_twenty_starts);
               const finishPos = finishPosByRunner.get(runner.runner_number);
               const compositeInt = getDisplayCompositeScore(runner);
@@ -957,7 +957,7 @@ export function DesktopRaceView({
                       </span>
                       {noVigEdge?.isModelLean && !(runner.live_win > 0 && runner.live_win < 1.5) && (
                         <span
-                          title={`Compares our rated price to the margin-removed market price (fair $${noVigEdge.fairOdds.toFixed(2)}), not raw bookie odds.`}
+                          title={`+${noVigEdge.edgePct.toFixed(1)}% vs margin-removed market fair price ($${noVigEdge.fairOdds.toFixed(2)})`}
                           className="font-semibold text-[var(--rated-text)]"
                         >
                           +{noVigEdge.edgePct.toFixed(1)}%

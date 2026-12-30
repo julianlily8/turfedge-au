@@ -31,6 +31,72 @@ _DANGLING_PREP_RE = re.compile(
 )
 
 
+def normalize_runner_gender_pronouns(text: str, sex: Optional[str]) -> str:
+    """
+    Deterministic sex -> pronoun/noun validator for Australian racing prose (`ai_note`, `form_comment`, blurbs).
+    Fixes mismatches such as calling a Gelding 'Debutante' or 'she', or calling a Filly/Mare 'gelding' or 'he/his'.
+    Preserves female-jockey references ('her ride/mount/mnt') and race-class terms ('Fillies & Mares').
+    Also cleans awkward editorial idioms ('is near enough' -> 'reads well enough', 'a Mdn' -> 'a maiden').
+    """
+    s = (text or "").strip()
+    if not s:
+        return s
+
+    s = re.sub(r"\bis\s+near\s+enough\b", "reads well enough", s, flags=re.IGNORECASE)
+    s = re.sub(r"\ba\s+Mdn\b", "a maiden", s)
+    s = re.sub(r"\bin\s+Mdn\b", "in maiden", s)
+    s = re.sub(r"\bwill\s+be\s+hoping\s+the\s+run\s+along\b", "will be hoping they roll along", s, flags=re.IGNORECASE)
+
+    sx = str(sex or "").strip().upper()[:1]
+    if sx not in ("G", "C", "H", "R", "F", "M"):
+        return s
+
+    def _match_case(orig: str, repl: str) -> str:
+        if orig.isupper():
+            return repl.upper()
+        if orig[0].isupper():
+            return repl[0].upper() + repl[1:]
+        return repl
+
+    if sx in ("G", "C", "H", "R"):
+        male_noun = "colt" if sx == "C" else ("entire" if sx == "H" else "gelding")
+        s = re.sub(r"\bdebutante\b", lambda m: _match_case(m.group(0), "debutant"), s, flags=re.IGNORECASE)
+        s = re.sub(r"\bherself\b", lambda m: _match_case(m.group(0), "himself"), s, flags=re.IGNORECASE)
+        s = re.sub(r"\bshe\b", lambda m: _match_case(m.group(0), "he"), s, flags=re.IGNORECASE)
+        s = re.sub(r"\bhers\b", lambda m: _match_case(m.group(0), "his"), s, flags=re.IGNORECASE)
+        s = re.sub(
+            r"\bher\b(?!\s+(?:mnt|mount|ride|riding|claim|apprentice|saddle|whip|instructions)\b)",
+            lambda m: _match_case(m.group(0), "his"),
+            s,
+            flags=re.IGNORECASE,
+        )
+        s = re.sub(
+            r"\b(?:filly|mare)\b(?!\s*(?:&|and)\s*(?:mares?|fillies)\b)",
+            lambda m: _match_case(m.group(0), male_noun),
+            s,
+            flags=re.IGNORECASE,
+        )
+    elif sx in ("F", "M"):
+        fem_noun = "filly" if sx == "F" else "mare"
+        s = re.sub(r"\bdebutant\b", lambda m: _match_case(m.group(0), "debutante"), s, flags=re.IGNORECASE)
+        s = re.sub(r"\bhimself\b", lambda m: _match_case(m.group(0), "herself"), s, flags=re.IGNORECASE)
+        s = re.sub(r"\bhe\b", lambda m: _match_case(m.group(0), "she"), s, flags=re.IGNORECASE)
+        s = re.sub(r"\bhim\b", lambda m: _match_case(m.group(0), "her"), s, flags=re.IGNORECASE)
+        s = re.sub(
+            r"\bhis\b(?!\s+(?:mnt|mount|ride|riding|claim|apprentice|saddle|whip|instructions)\b)",
+            lambda m: _match_case(m.group(0), "her"),
+            s,
+            flags=re.IGNORECASE,
+        )
+        s = re.sub(
+            r"\b(?:gelding|colt|stallion)\b",
+            lambda m: _match_case(m.group(0), fem_noun),
+            s,
+            flags=re.IGNORECASE,
+        )
+    return s
+
+
 def sanitize_race_preview(raw: Any, max_chars: int = 650) -> Optional[str]:
     """
     Strictly validate and sanitize an optional Gemini-generated `race_preview`.
@@ -310,8 +376,8 @@ class GeminiBatchAnalyzer:
             "1. Each race provides `locked_top4_in_order` (Rank 1 -> Rank 2 -> Rank 3 -> Rank 4). You MUST discuss ALL 4 horses in EXACT 1 -> 2 -> 3 -> 4 order.\n"
             "2. ALWAYS write each horse using its exact `token` (e.g. `#11 Duomo`). NEVER write `#tab`, NEVER repeat the same horse `#N` twice, and NEVER name ANY horse outside `locked_top4_in_order` (no 5th+ or scratched horses!).\n"
             "3. ONLY Rank 1 may be framed as the leading chance / 'one to beat' / 'top pick' / 'sets the standard'. Frame Rank 2 as main danger, Rank 3 as next best, Rank 4 as value/roughie chance. Vary the wording — never repeat the same descriptor/angle stem across multiple runners.\n"
-            "4. Write 3-5 crisp, natural plain-English sentences per race (NO markdown asterisks `**`, NO modelling jargon like 'Rating X/100', 'Bayes', 'EV', 'no-vig', or 'rated $X').\n"
-            "5. HONEST FORM CONSISTENCY RULE: NEVER call a horse with patchy recent form 'consistent'.\n"
+            "4. Write 3-5 crisp, natural plain-English sentences per race (NO markdown asterisks `**`, NO em-dash fragment stitching like 'Main danger is #X — made...', NO modelling jargon like 'Rating X/100', 'Bayes', 'EV', 'no-vig', or 'rated $X').\n"
+            "5. HONEST FORM & GENDER RULE: NEVER call a horse with patchy recent form 'consistent', and ALWAYS match runner sex/gender (G/C/H = he/his/debutant; F/M = she/her/debutante).\n"
             '6. Return valid JSON ONLY: {"previews": [{"race_id": "string", "race_preview": "..."}]}\n\n'
             f"RACES: {json.dumps(compact_payload)}"
         )
@@ -1155,7 +1221,8 @@ class GeminiBatchAnalyzer:
             ai_r = ai_runners.get(int(runner["runner_number"]))
             if not ai_r:
                 continue
-            runner["ai_note"] = (ai_r.get("summary_note") or "").strip()
+            raw_note = (ai_r.get("summary_note") or "").strip()
+            runner["ai_note"] = normalize_runner_gender_pronouns(raw_note, runner.get("sex"))
             overrides = ai_r.get("factor_overrides") or {}
             if not isinstance(overrides, dict):
                 continue
@@ -1253,16 +1320,37 @@ class GeminiBatchAnalyzer:
                             except (TypeError, ValueError):
                                 pass
                     else:
+                        # CRITICAL GUARD: Never let Gemini's "No data available" / no-data placeholder
+                        # blend into or overwrite a real deterministic has_data=True score/reason!
+                        ov_reason_l = ov_reason.lower()
+                        is_nodata_ov = (
+                            not ov_reason_l
+                            or ov_reason_l in (
+                                NO_DATA_LABEL.lower(),
+                                "neutral",
+                                "neutral (no data)",
+                                "none",
+                                "n/a",
+                                "no data",
+                                "not available",
+                                "unavailable",
+                            )
+                            or "no data available" in ov_reason_l
+                            or "no data provided" in ov_reason_l
+                        )
                         try:
                             new_sc = clamp(float(ov.get("score", item["score"])))
-                            # Blend 60% Gemini / 40% deterministic for stability
-                            item["score"] = clamp(0.6 * new_sc + 0.4 * float(item["score"]))
-                            if item.get("has_data"):
-                                item["populated"] = True
                         except (TypeError, ValueError):
+                            new_sc = None
+                        if is_nodata_ov:
                             pass
-                        if ov_reason:
-                            item["reason"] = ov_reason[:160]
+                        else:
+                            if new_sc is not None:
+                                item["score"] = clamp(0.6 * new_sc + 0.4 * float(item["score"]))
+                                if item.get("has_data"):
+                                    item["populated"] = True
+                            if ov_reason:
+                                item["reason"] = ov_reason[:160]
 
                 item["weighted_points"] = round((float(item["score"]) / 10.0) * float(item["weight"]), 3)
                 composite += item["weighted_points"]

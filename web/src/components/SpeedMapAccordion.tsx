@@ -80,7 +80,7 @@ export function SpeedMapAccordion({
           </span>
           <InfoPopover
             label="Speed Map explained"
-            content="Active runners are ordered by barrier draw using pre-race settling maps. Pace is estimated strictly from mapped runners; debutants and unmapped horses show 'No settling data' rather than guessed positions."
+            content="Source: Ladbrokes pre-race speed map (1–9 scale). Leaders span 9 (fastest projected) and 8 (pressing alongside). Active runners are ordered by barrier draw; debutants and unmapped horses show 'No settling data'."
           />
         </div>
         <button

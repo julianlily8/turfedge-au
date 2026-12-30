@@ -182,10 +182,11 @@ export function buildRecentStartsCaption(
       if (racesShown.length === 0 && nonRaces.length > 0) {
         return `Showing ${formatTrialJumpoutCount(nonRaces)} on record`;
       }
-      const runWord = grouped.totalShown === 1 ? 'run' : 'runs';
       if (nonRaces.length > 0) {
-        return `Last ${grouped.totalShown} ${runWord} (incl. ${formatTrialJumpoutCount(nonRaces)})`;
+        const raceWord = racesShown.length === 1 ? 'race' : 'races';
+        return `Last ${racesShown.length} ${raceWord} + ${formatTrialJumpoutCount(nonRaces)}`;
       }
+      const runWord = grouped.totalShown === 1 ? 'race' : 'races';
       return `Last ${grouped.totalShown} ${runWord}`;
     }
     return null;

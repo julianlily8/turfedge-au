@@ -5794,6 +5794,241 @@ def test_batch4_gdrive_backup_bundle_retention_and_restore_dry_run(tmp_path):
     ]
 
 
+def test_part1_deduction_fluc_cap151_clean_vet_and_pronouns():
+    from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer, normalize_runner_gender_pronouns
+    from pipeline.src.engine.scorer_23pt import (
+        compute_market_fluc,
+        compute_race_market_deduction_context,
+        score_race_23pt,
+    )
+
+    # 1. Bendigo R4 #7 Precious Delight (47c official deductions -> adj $18.49 -> +146.5% real move)
+    r4_active = [
+        {"opening_win": 3.9, "live_win": 1.9, "is_scratched": False},
+        {"opening_win": 12.0, "live_win": 5.0, "is_scratched": False},
+        {"opening_win": 34.0, "live_win": 7.5, "is_scratched": False},
+        {"opening_win": 31.0, "live_win": 8.0, "is_scratched": False},
+        {"opening_win": 46.0, "live_win": 13.0, "is_scratched": False},
+    ]
+    r4_scrs = [
+        {"win_deduction_cents": 5, "scratch_time_utc": "2026-12-29T20:14:41+00:00"},
+        {"win_deduction_cents": 32, "scratch_time_utc": "2026-12-29T20:29:43+00:00"},
+        {"win_deduction_cents": 3, "scratch_time_utc": "2026-12-29T20:29:50+00:00"},
+        {"win_deduction_cents": 7, "scratch_time_utc": "2026-12-28T20:30:54+00:00"},
+    ]
+    ctx4 = compute_race_market_deduction_context(r4_active, r4_scrs)
+    assert ctx4["total_win_deduction"] == 47
+    assert ctx4["effective_deduction_cents"] == 47
+    assert ctx4["deduction_already_in_open"] is False
+    fluc_pd = compute_market_fluc(
+        34.0,
+        7.5,
+        deduction_ratio=ctx4["book_ratio"],
+        total_win_deduction_cents=ctx4["total_win_deduction"],
+        effective_deduction_cents=ctx4["effective_deduction_cents"],
+        deduction_already_in_open=ctx4["deduction_already_in_open"],
+    )
+    assert fluc_pd["opening_win_raw"] == 34.0
+    assert fluc_pd["opening_win_adj"] == 18.49
+    assert fluc_pd["real_move_pct"] == 146.5
+    assert fluc_pd["direction"] == "Firmer"
+
+    # 2. Bendigo R1 #1 Bon's Bounty ($151 -> $151 price-capped roughie stays neutral 0% / 5.0!)
+    fluc_bb = compute_market_fluc(151.0, 151.0, deduction_ratio=1.18, total_win_deduction_cents=13)
+    assert fluc_bb["is_price_capped"] is True
+    assert fluc_bb["real_move_pct"] == 0.0
+    assert fluc_bb["direction"] == "Steady"
+
+    # 3. Newcastle R4 anti-double-deduction guard (already re-framed open: sum(1/open) >= 1.12, ratio < 1.10)
+    nc_active = [
+        {"opening_win": 3.2, "live_win": 3.0},
+        {"opening_win": 2.7, "live_win": 2.9},
+        {"opening_win": 4.0, "live_win": 4.2},
+        {"opening_win": 9.5, "live_win": 8.5},
+        {"opening_win": 15.0, "live_win": 14.0},
+        {"opening_win": 10.0, "live_win": 11.0},
+    ]
+    ctx_nc = compute_race_market_deduction_context(nc_active, [{"win_deduction_cents": 43}])
+    assert ctx_nc["deduction_already_in_open"] is True
+    assert ctx_nc["effective_deduction_cents"] == 0
+
+    # 4. Clean post-race vet exam ("revealed no abnormalities") -> 5.5 cleared, NOT 3.5 penalty!
+    #    AND Gemini "No data available" override MUST NOT overwrite deterministic score/reason!
+    race = {
+        "race_id": "vet-test-r8",
+        "date": "2026-12-29",
+        "distance": 1200,
+        "track_condition": "Good4",
+        "runners": [
+            {
+                "runner_number": 12,
+                "name": "Too Delicious",
+                "sex": "F",
+                "barrier": 2,
+                "jockey": "J. Collett",
+                "trainer": "B. Widdup",
+                "weight_allocated": 55.0,
+                "weight_carried": 55.0,
+                "opening_win": 151.0,
+                "live_win": 151.0,
+                "stewards_notes": ["A post-race vet exam revealed no abnormalities."],
+                "vet_notes": [],
+                "vet_clean_notes": ["A post-race vet exam revealed no abnormalities."],
+            }
+        ],
+    }
+    scored = score_race_23pt(race, track_meta={}, weather={}, meeting_bias={})
+    aud_map = {a["key"]: a for a in scored[0]["audit_23pt"]}
+    assert aud_map["injury_history"]["score"] == 5.5
+    assert "Vet check cleared" in aud_map["injury_history"]["reason"]
+    assert aud_map["market_fluc"]["score"] == 5.0
+    assert "Price-capped roughie" in aud_map["market_fluc"]["reason"]
+
+    # Gemini returning "No data available" + 5.0 MUST NOT blend/overwrite injury_history!
+    analyzer = GeminiBatchAnalyzer(api_key="dummy")
+    race_for_ai = {**race, "scored_runners": scored}
+    analyzer._apply_validated_overrides(
+        race_for_ai,
+        {
+            "runners": [
+                {
+                    "runner_number": 12,
+                    "summary_note": "Lightly raced gelding in a Mdn.",
+                    "factor_overrides": {
+                        "injury_history": {"score": 5.0, "reason": "No data available"},
+                    },
+                }
+            ]
+        },
+        youtube_transcript="",
+    )
+    ih_after = next(a for a in race_for_ai["scored_runners"][0]["audit_23pt"] if a["key"] == "injury_history")
+    assert ih_after["score"] == 5.5
+    assert "Vet check cleared" in ih_after["reason"]
+    assert race_for_ai["scored_runners"][0]["ai_note"] == "Lightly raced filly in a maiden."
+
+    # 5. Gender/pronoun parity + female-jockey preservation
+    assert normalize_runner_gender_pronouns("Debutante whose jump-out form is near enough.", "G") == "Debutant whose jump-out form reads well enough."
+    assert normalize_runner_gender_pronouns("Rdr reported her mnt travelled well.", "G") == "Rdr reported her mnt travelled well."
+    assert normalize_runner_gender_pronouns("He is a smart gelding.", "M") == "She is a smart mare."
+
+    # 6. Unified AU Tattersalls Profit-Only Additive parity on legacy empirical fallback races
+    #    (Cranbourne R1 #7/#10 at book_ratio=3.2482 -> 69c; Bendigo R3 #1 at book_ratio=2.4067 -> 58c)
+    cr7 = compute_market_fluc(14.0, 8.5, deduction_ratio=3.2482)
+    assert cr7["effective_deduction_cents"] == 69
+    assert cr7["opening_win_adj"] == 5.03
+    assert cr7["real_move_pct"] == -40.8
+    assert cr7["direction"] == "Drifter"
+
+    cr10 = compute_market_fluc(8.5, 3.5, deduction_ratio=3.2482)
+    assert cr10["effective_deduction_cents"] == 69
+    assert cr10["opening_win_adj"] == 3.33
+    assert cr10["real_move_pct"] == -4.9
+    assert cr10["direction"] == "Steady"
+
+    bd3 = compute_market_fluc(5.5, 3.4, deduction_ratio=2.4067)
+    assert bd3["effective_deduction_cents"] == 58
+    assert bd3["opening_win_adj"] == 2.89
+    assert bd3["real_move_pct"] == -15.0
+    assert bd3["direction"] == "Drifter"
+
+
+def test_backfill_full_form_skip_existing_and_incremental_checkpoints(monkeypatch):
+    from pipeline.scripts import backfill_full_form as bff
+
+    fake_races = [
+        # Already enriched meeting -> must be skipped by --skip-existing without calling RA
+        {
+            "race_id": "r-done-1",
+            "date": "2026-12-20",
+            "state": "VIC",
+            "meeting_slug": "flemington",
+            "meeting_name": "Flemington",
+            "race_number": 1,
+            "status": "Final",
+            "scored_runners": [
+                {
+                    "runner_number": 1,
+                    "name": "Alpha",
+                    "colour": "b",
+                    "ra_horsecode": "111",
+                    "form_stats": {"career": "5:2-1-0"},
+                    "recent_history": [{"type": "race", "date": "2026-12-01", "track": "FLEM"}],
+                }
+            ],
+        },
+        # Unenriched meeting 1
+        {
+            "race_id": "r-new-1",
+            "date": "2026-12-21",
+            "state": "VIC",
+            "meeting_slug": "bendigo",
+            "meeting_name": "Bendigo",
+            "race_number": 1,
+            "status": "Final",
+            "scored_runners": [{"runner_number": 1, "name": "Beta", "colour": "ch"}],
+        },
+        # Unenriched meeting 2
+        {
+            "race_id": "r-new-2",
+            "date": "2026-12-22",
+            "state": "NSW",
+            "meeting_slug": "gosford",
+            "meeting_name": "Gosford",
+            "race_number": 1,
+            "status": "Final",
+            "scored_runners": [{"runner_number": 2, "name": "Gamma", "colour": "br"}],
+        },
+    ]
+
+    ra_calls = []
+    commit_calls = []
+
+    class DummyRA:
+        def __init__(self, _http):
+            pass
+
+        def fetch_meeting_form(self, d, state, m_name, aliases=None):
+            ra_calls.append((d, m_name))
+            hname = "beta" if m_name == "Bendigo" else "gamma"
+            return {
+                "http_ok": True,
+                "key": f"{d}_{m_name}",
+                "runner_count": 1,
+                "by_race_and_name": {
+                    (1, hname): {
+                        "ra_horsecode": "999",
+                        "form_stats": {"career": "3:1-0-0"},
+                        "recent_history": [{"type": "race", "date": "2026-12-10", "track": "BDGO"}],
+                    }
+                },
+                "by_name": {},
+            }
+
+    monkeypatch.setattr(bff, "load_collections", lambda **kwargs: ([], fake_races, [], object()))
+    monkeypatch.setattr(bff, "RacingAustraliaFormSource", DummyRA)
+    monkeypatch.setattr(
+        bff,
+        "commit_patches",
+        lambda store, patches: (commit_calls.append(len(patches)) or len(patches)),
+    )
+
+    res = bff.run_backfill_full_form(
+        start="2026-12-20",
+        end="2026-12-22",
+        apply_mode=True,
+        skip_ladbrokes=True,
+        skip_existing=True,
+        checkpoint_every=1,
+    )
+    assert res["meetings_skipped_existing"] == 1
+    assert ra_calls == [("2026-12-21", "Bendigo"), ("2026-12-22", "Gosford")]
+    assert commit_calls == [1, 1]
+    assert res["checkpoint_flushes"] == 2
+    assert res["races_written"] == 2
+
+
+
 
 
 

@@ -407,5 +407,55 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
     expect(matches).toBe(1);
     expect(html).toContain('data-testid="drawer-expand-full-form-btn"');
     expect(html).toContain('Expand Full Form');
+
+    // <1% win prob formatting + deduction-adjusted chip in RunnerAuditDrawer
+    const roughRunner = makeRunner({
+      runner_number: 7,
+      name: 'Precious Delight',
+      sex: 'G',
+      opening_win: 34.0,
+      live_win: 7.5,
+      probabilities: { win: 0.002, top2: 0.01, top3: 0.02, top4: 0.04, top10: 0.5 },
+      ai_note: 'Debutante with blinkers applied.',
+    });
+    const dedRace = {
+      ...race,
+      scored_runners: [
+        roughRunner,
+        makeRunner({ runner_number: 1, opening_win: 3.9, live_win: 1.9 }),
+        makeRunner({ runner_number: 2, opening_win: 12.0, live_win: 5.0 }),
+        makeRunner({ runner_number: 3, opening_win: 31.0, live_win: 8.0 }),
+      ],
+      scratched_runners: [{ runner_number: 6, name: 'Joking', is_scratched: true, win_deduction_cents: 47 }],
+    } as unknown as RaceDoc;
+    const dHtml = renderToStaticMarkup(
+      createElement(RunnerAuditDrawer, { runner: roughRunner, race: dedRace, onClose: () => {} })
+    );
+    expect(dHtml).toContain('&lt;1%');
+    expect(dHtml).toContain('adj. $18.49');
+    expect(dHtml).toContain('47¢ scr. ded. removed');
+    expect(dHtml).toContain('Debutant with blinkers applied.');
+    expect(dHtml).not.toContain('Debutante');
+
+    // FullFormCard: no redundant bottom "Full Breakdown →", dynamic md:col-span-5, and Today: 3rd Up badge
+    const thirdUpRunner = makeRunner({
+      runner_number: 5,
+      name: 'Third Up Runner',
+      last_twenty_starts: '4x22',
+      days_since_last_run: 14,
+      form_stats: { first_up: '2: 0-1-0', second_up: '2: 1-0-0' },
+    });
+    const ffHtml = renderToStaticMarkup(
+      createElement(FullFormCard, {
+        runner: thirdUpRunner,
+        race,
+        trackCondition: 'Good4',
+        onOpenBreakdown: () => {},
+      })
+    );
+    expect(ffHtml).toContain('Model Breakdown →');
+    expect(ffHtml).not.toContain('Full Breakdown →');
+    expect(ffHtml).toContain('md:col-span-5');
+    expect(ffHtml).toContain('Today: 3rd Up');
   });
 });

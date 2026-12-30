@@ -652,8 +652,17 @@ export function MobileTodayView({
                               )}
                             </div>
                             <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
-                              {m.meetingName} R{m.raceNumber} · ${m.openingWin.toFixed(2)} → $
-                              {m.liveWin.toFixed(2)}
+                              {m.meetingName} R{m.raceNumber} · ${m.openingWin.toFixed(2)}
+                              {m.effectiveDeductionCents &&
+                              m.effectiveDeductionCents > 0 &&
+                              m.openingWinAdj &&
+                              Math.abs(m.openingWin - m.openingWinAdj) >= 0.02
+                                ? ` (adj. $${m.openingWinAdj.toFixed(2)})`
+                                : ''}{' '}
+                              → ${m.liveWin.toFixed(2)}
+                              {m.effectiveDeductionCents && m.effectiveDeductionCents > 0
+                                ? ` · ${m.effectiveDeductionCents}¢ ded.`
+                                : ''}
                             </div>
                             <div className="text-[10.5px] text-[var(--ink-muted)]">
                               Rated ${m.ratedPrice.toFixed(2)} ({contextLabel})

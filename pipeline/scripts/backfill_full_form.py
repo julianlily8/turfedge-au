@@ -151,6 +151,35 @@ def apply_additive_runner_patch(
     return updated, changed
 
 
+def _meeting_already_enriched(
+    m_races: List[Dict[str, Any]],
+    *,
+    need_ra: bool,
+    need_ladbrokes: bool,
+) -> bool:
+    """
+    Return True when a meeting's active runners are already enriched for all requested sources
+    so `--skip-existing` avoids redundant RA/Ladbrokes HTTP calls on resumed runs.
+    """
+    active = [
+        sr
+        for r in m_races
+        for sr in (r.get("scored_runners") or [])
+        if isinstance(sr, dict) and not sr.get("is_scratched")
+    ]
+    if not active:
+        return True
+    if need_ra:
+        ra_cov = sum(1 for sr in active if sr.get("form_stats") and sr.get("ra_horsecode")) / len(active)
+        if ra_cov < 0.8:
+            return False
+    if need_ladbrokes:
+        col_cov = sum(1 for sr in active if sr.get("colour")) / len(active)
+        if col_cov < 0.8:
+            return False
+    return True
+
+
 def run_backfill_full_form(
     start: str = "2026-11-25",
     end: str = "2026-12-30",
@@ -160,12 +189,15 @@ def run_backfill_full_form(
     ra_start: Optional[str] = None,
     delay_seconds: float = 3.5,
     snapshot_json: Optional[str] = None,
+    skip_existing: bool = True,
+    checkpoint_every: int = 1,
 ) -> Dict[str, Any]:
     """
     One-off additive backfill for `colour` (Ladbrokes) + `form_stats`, `ra_horsecode`, and
     enriched `recent_history` (Racing Australia `Form.aspx`, strictly 1 HTTP call/meeting).
     Supports optional `ra_start` (e.g. Ladbrokes `colour` 2026-11-25..2026-12-22 + RA Form.aspx
-    2026-12-08..2026-12-30) and aborts remaining RA calls cleanly if anti-bot challenge triggers.
+    2026-12-08..2026-12-30), `--skip-existing` resume support, per-meeting incremental
+    `commit_patches()` checkpoints (`checkpoint_every`), and clean abort on anti-bot challenge.
     """
     _, races, _, store = load_collections(snapshot_json=snapshot_json, apply_mode=apply_mode)
     target_races = [
@@ -185,11 +217,17 @@ def run_backfill_full_form(
         by_meeting[key].append(r)
 
     safe_delay = max(3.0, float(delay_seconds))
+    ckpt_every = max(1, int(checkpoint_every or 1))
     ra_http = PoliteHttpClient(min_delay_seconds=safe_delay, max_retries=0)
     ra_source = RacingAustraliaFormSource(ra_http)
     lb_client = LadbrokesSource(PoliteHttpClient(min_delay_seconds=max(3.0, safe_delay), max_retries=1))
 
-    patches: List[Tuple[str, str, Dict[str, Any]]] = []
+    pending_patches: List[Tuple[str, str, Dict[str, Any]]] = []
+    total_patches_prepared = 0
+    written_total = 0
+    checkpoint_flushes = 0
+    meetings_skipped_existing = 0
+    meetings_processed_since_ckpt = 0
     meetings_ra_ok: List[Dict[str, Any]] = []
     meetings_ra_skipped: List[Dict[str, Any]] = []
     ladbrokes_races_fetched = 0
@@ -207,6 +245,26 @@ def run_backfill_full_form(
     ra_challenge_halted = False
     for (d, state, mslug), m_races in sorted(by_meeting.items()):
         m_name = str(m_races[0].get("meeting_name") or mslug)
+        want_ra_for_date = (not skip_ra) and (not ra_start or d >= ra_start)
+        if skip_existing and _meeting_already_enriched(
+            m_races,
+            need_ra=want_ra_for_date,
+            need_ladbrokes=(not skip_ladbrokes),
+        ):
+            meetings_skipped_existing += 1
+            for r in m_races:
+                for sr in r.get("scored_runners") or []:
+                    if isinstance(sr, dict) and not sr.get("is_scratched"):
+                        active_runners_total += 1
+                        if sr.get("form_stats"):
+                            active_with_form_stats += 1
+                        if sr.get("colour"):
+                            active_with_colour += 1
+                        if sr.get("recent_history"):
+                            active_with_rh += 1
+            logger.info("Skipping already-enriched meeting %s %s (%s)", d, m_name, state)
+            continue
+
         aliases: List[str] = []
         if state == "QLD" and "warwick" in m_name.lower():
             aliases.append("Warwick")
@@ -217,7 +275,7 @@ def run_backfill_full_form(
 
         ra_by_rn: Dict[Tuple[int, str], Dict[str, Any]] = {}
         ra_by_name: Dict[str, Dict[str, Any]] = {}
-        do_ra_for_date = (not skip_ra) and (not ra_challenge_halted) and (not ra_start or d >= ra_start)
+        do_ra_for_date = want_ra_for_date and (not ra_challenge_halted)
         if do_ra_for_date:
             ra_res = ra_source.fetch_meeting_form(d, state, m_name, aliases=aliases)
             if ra_res.get("http_ok"):
@@ -247,6 +305,7 @@ def run_backfill_full_form(
                     logger.warning("RA anti-bot challenge hit on %s %s; halting further RA fetches cleanly.", d, m_name)
                     ra_challenge_halted = True
 
+        meeting_patches: List[Tuple[str, str, Dict[str, Any]]] = []
         for r in sorted(m_races, key=lambda x: int(x.get("race_number") or 0)):
             rid = str(r.get("race_id") or r.get("_doc_id") or "")
             rnum = int(r.get("race_number") or 0)
@@ -330,7 +389,7 @@ def run_backfill_full_form(
                 if sz >= MAX_SAFE_FIRESTORE_DOC_BYTES:
                     oversized_races_skipped.append(f"{rid} ({sz} B)")
                     continue
-                patches.append(("races", rid, {"scored_runners": new_scored}))
+                meeting_patches.append(("races", rid, {"scored_runners": new_scored}))
                 if sample_race is None:
                     sample_runner = next(
                         (x for x in new_scored if not x.get("is_scratched") and x.get("form_stats")),
@@ -353,10 +412,36 @@ def run_backfill_full_form(
                         },
                     }
 
+        if lookahead_violations > 0:
+            raise RuntimeError(f"ABORT: {lookahead_violations} lookahead violations detected in recent_history!")
+
+        if meeting_patches:
+            pending_patches.extend(meeting_patches)
+            total_patches_prepared += len(meeting_patches)
+        meetings_processed_since_ckpt += 1
+
+        if apply_mode and pending_patches and meetings_processed_since_ckpt >= ckpt_every:
+            flushed = commit_patches(store, pending_patches)
+            written_total += flushed
+            checkpoint_flushes += 1
+            logger.info(
+                "Incremental checkpoint #%d committed %d race patches (cumulative=%d) through %s %s",
+                checkpoint_flushes,
+                flushed,
+                written_total,
+                d,
+                m_name,
+            )
+            pending_patches = []
+            meetings_processed_since_ckpt = 0
+
     if lookahead_violations > 0:
         raise RuntimeError(f"ABORT: {lookahead_violations} lookahead violations detected in recent_history!")
 
-    written = commit_patches(store, patches) if apply_mode else 0
+    if apply_mode and pending_patches:
+        written_total += commit_patches(store, pending_patches)
+        checkpoint_flushes += 1
+        pending_patches = []
 
     def _pct(n: int, denom: int) -> float:
         return round((100.0 * n / denom), 1) if denom > 0 else 0.0
@@ -366,14 +451,18 @@ def run_backfill_full_form(
         "date_range": f"{start}..{end}",
         "skip_ra": skip_ra,
         "skip_ladbrokes": skip_ladbrokes,
+        "skip_existing": skip_existing,
+        "checkpoint_every": ckpt_every,
+        "checkpoint_flushes": checkpoint_flushes,
         "meetings_total": len(by_meeting),
+        "meetings_skipped_existing": meetings_skipped_existing,
         "meetings_ra_ok": len(meetings_ra_ok),
         "meetings_ra_skipped_count": len(meetings_ra_skipped),
         "meetings_ra_skipped": meetings_ra_skipped,
         "ladbrokes_races_fetched": ladbrokes_races_fetched,
         "ladbrokes_races_failed": ladbrokes_races_failed,
-        "races_to_patch": len(patches),
-        "races_written": written,
+        "races_to_patch": total_patches_prepared,
+        "races_written": written_total,
         "runners_updated": runners_updated,
         "active_runners_total": active_runners_total,
         "form_stats_coverage_pct": _pct(active_with_form_stats, active_runners_total),
@@ -397,6 +486,19 @@ def main() -> None:
     p.add_argument("--ra-start", default=None, help="Optional earliest date for RA Form.aspx fetches (e.g. 2026-12-08).")
     p.add_argument("--skip-ra", action="store_true", help="Skip Racing Australia Form.aspx fetches.")
     p.add_argument("--skip-ladbrokes", action="store_true", help="Skip Ladbrokes colour fetches.")
+    p.add_argument(
+        "--skip-existing",
+        action="store_true",
+        default=True,
+        help="Skip meetings already enriched (>=80%% active runners have form_stats+ra_horsecode) so resumed runs continue cleanly (default: enabled).",
+    )
+    p.add_argument("--force", action="store_true", help="Re-process already-enriched meetings (disables --skip-existing).")
+    p.add_argument(
+        "--checkpoint-every",
+        type=int,
+        default=1,
+        help="Commit Firestore patches every N meetings in --apply mode (default: 1 for per-meeting durability).",
+    )
     p.add_argument("--delay", type=float, default=3.5, help="Polite per-host delay in seconds (>= 3.0).")
     p.add_argument("--dry-run", action="store_true", help="Preview changes with zero Firestore writes (default).")
     p.add_argument("--apply", action="store_true", help="Write additive patches to Firestore (merge=True).")
@@ -413,6 +515,8 @@ def main() -> None:
         ra_start=args.ra_start,
         delay_seconds=float(args.delay),
         snapshot_json=args.snapshot_json,
+        skip_existing=(not bool(args.force)) and bool(args.skip_existing),
+        checkpoint_every=max(1, int(args.checkpoint_every)),
     )
     print(json.dumps(res, indent=2, default=str))
 

@@ -386,5 +386,74 @@ describe('Formline plain-English helpers & deterministic silks', () => {
     expect(
       cleanFactorReason('1 structured starts, 1 runs, 1 rides, 1 wins, 1 days ago.', true, 'recent_margin_benchmark')
     ).toBe('1 recent start, 1 run, 1 ride, 1 win, 1 day ago.');
+
+    // Part 1: Score-polarity parity for No data available (4.4/10 red & 6.8/10 green MUST NOT say "In line with race average")
+    expect(cleanFactorReason('No data available', true, 'injury_history', 4.4)).toBe('Below race average on this factor.');
+    expect(cleanFactorReason('No data available', true, 'injury_history', 5.1)).toBe('In line with race average.');
+    expect(cleanFactorReason('No data available', true, 'injury_history', 6.8)).toBe('Strong positive rating on this factor.');
+    expect(cleanFactorReason('No data available', false, 'injury_history', 5.0)).toBe('No extra note recorded.');
+
+    // Part 1: Single-source-of-truth Tattersalls profit-only deduction parity across ALL 5 benchmark runners
+    const bendigoR4Scr = [
+      { win_deduction_cents: 5, scratch_time_utc: '2026-12-29T20:14:41+00:00' },
+      { win_deduction_cents: 32, scratch_time_utc: '2026-12-29T20:29:43+00:00' },
+      { win_deduction_cents: 3, scratch_time_utc: '2026-12-29T20:29:50+00:00' },
+      { win_deduction_cents: 7, scratch_time_utc: '2026-12-28T20:30:54+00:00' },
+    ];
+    const bendigoR4Field = [
+      { opening_win: 3.9, live_win: 1.9, is_scratched: false },
+      { opening_win: 12.0, live_win: 5.0, is_scratched: false },
+      { opening_win: 34.0, live_win: 7.5, is_scratched: false },
+      { opening_win: 31.0, live_win: 8.0, is_scratched: false },
+      { opening_win: 46.0, live_win: 13.0, is_scratched: false },
+    ] as unknown as ScoredRunner[];
+    const pdMove = classifyRunnerMarketMove(bendigoR4Field[2], bendigoR4Field, bendigoR4Scr);
+    expect(pdMove.openingWinRaw).toBe(34);
+    expect(pdMove.openingWinAdj).toBe(18.49);
+    expect(pdMove.effectiveDeductionCents).toBe(47);
+    expect(pdMove.movePct).toBeCloseTo(146.5, 1);
+    expect(pdMove.direction).toBe('firming');
+
+    // Bendigo R1 #1 Bon's Bounty ($151 -> $151 price-capped roughie stays Steady 0%)
+    const bonsBounty = { opening_win: 151.0, live_win: 151.0 } as unknown as ScoredRunner;
+    const bbMove = classifyRunnerMarketMove(bonsBounty, bendigoR4Field, [{ win_deduction_cents: 13 }]);
+    expect(bbMove.isPriceCapped).toBe(true);
+    expect(bbMove.direction).toBe('steady');
+    expect(bbMove.movePct).toBe(0);
+    expect(bbMove.pillLabel).toBeNull();
+
+    // Legacy empirical fallback parity (real 2026-12-11 Cranbourne R1: bookRatio=3.2482 -> 69c profit-only additive)
+    const cranR1Field = [
+      { opening_win: 11.0, live_win: 2.35, is_scratched: false }, // #8 Vespers
+      { opening_win: 13.0, live_win: 2.8, is_scratched: false },  // #4 Kadesh
+      { opening_win: 8.5, live_win: 3.5, is_scratched: false },   // #10 Frewdamoss
+      { opening_win: 14.0, live_win: 8.5, is_scratched: false },  // #7 Torzannie
+      { opening_win: 67.0, live_win: 46.0, is_scratched: false }, // #1 Station Road
+    ] as unknown as ScoredRunner[];
+    const cr7Move = classifyRunnerMarketMove(cranR1Field[3], cranR1Field);
+    const cr10Move = classifyRunnerMarketMove(cranR1Field[2], cranR1Field);
+    expect(cr7Move.effectiveDeductionCents).toBe(69);
+    expect(cr7Move.openingWinAdj).toBe(5.03);
+    expect(cr7Move.movePct).toBeCloseTo(-40.8, 1);
+    expect(cr7Move.direction).toBe('drifting');
+    expect(cr10Move.effectiveDeductionCents).toBe(69);
+    expect(cr10Move.openingWinAdj).toBe(3.33);
+    expect(cr10Move.movePct).toBeCloseTo(-4.9, 1);
+    expect(cr10Move.direction).toBe('steady');
+
+    // Legacy empirical fallback parity (real 2026-12-01 Bendigo R3: bookRatio=2.4067 -> 58c profit-only additive)
+    const bendigoR3Field = [
+      { opening_win: 5.5, live_win: 1.75, is_scratched: false },   // #5 Skadoodle
+      { opening_win: 5.5, live_win: 3.4, is_scratched: false },    // #1 Big Boy Bowie
+      { opening_win: 13.0, live_win: 6.0, is_scratched: false },   // #11 Brookelinda
+      { opening_win: 19.0, live_win: 7.5, is_scratched: false },   // #10 Thundering Shadow
+      { opening_win: 23.0, live_win: 9.0, is_scratched: false },   // #13 Red Mink
+      { opening_win: 151.0, live_win: 67.0, is_scratched: false }, // #8 Lean And Keen
+    ] as unknown as ScoredRunner[];
+    const bd3Move = classifyRunnerMarketMove(bendigoR3Field[1], bendigoR3Field);
+    expect(bd3Move.effectiveDeductionCents).toBe(58);
+    expect(bd3Move.openingWinAdj).toBe(2.89);
+    expect(bd3Move.movePct).toBeCloseTo(-15.0, 1);
+    expect(bd3Move.direction).toBe('drifting');
   });
 });

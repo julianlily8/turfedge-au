@@ -420,7 +420,14 @@ export function cleanFactorReason(
 ): string {
   const raw = (reason || '').trim();
   if (!raw || /^neutral\s*\(no data\)$/i.test(raw) || /^no data available$/i.test(raw)) {
-    return hasData ? 'In line with race average.' : 'No extra note recorded.';
+    if (!hasData) return 'No extra note recorded.';
+    if (typeof score === 'number' && Number.isFinite(score)) {
+      if (score < 4.5) return 'Below race average on this factor.';
+      if (score < 4.7) return 'Slightly below race average on this factor.';
+      if (score >= 6.8) return 'Strong positive rating on this factor.';
+      if (score > 5.3) return 'Above race average on this factor.';
+    }
+    return 'In line with race average.';
   }
 
   let s = raw;
@@ -513,8 +520,22 @@ export function cleanFactorReason(
   // 6. Market fluc: strict numeric match (NEVER capture trailing period into Number() -> $NaN!)
   if (
     factorKey === 'market_fluc' ||
-    /\b(?:rel,\s*[+-]?\d|pp\s+implied)\b/i.test(s)
+    /\b(?:rel,\s*[+-]?\d|pp\s+implied|scr\.\s*ded\.\s*removed)\b/i.test(s)
   ) {
+    const dedFlucMatch = s.match(
+      /^(Steady|Firmer|Firming|Drifter|Drifting)\s*\(\s*([+-]?\d+(?:\.\d+)?)%\s*real,\s*(\d+)¢\s*scr\.\s*ded\.\s*removed\)\s*:\s*\$?(\d+(?:\.\d+)?)\s*\(adj\.\s*\$?(\d+(?:\.\d+)?)\)\s*(?:->|→)\s*\$?(\d+(?:\.\d+)?)\.?$/i
+    );
+    if (dedFlucMatch) {
+      const dirRaw = dedFlucMatch[1].toLowerCase();
+      const pctNum = Math.round(Number(dedFlucMatch[2]));
+      const dedC = Number(dedFlucMatch[3]);
+      const openVal = Number(dedFlucMatch[4]);
+      const adjVal = Number(dedFlucMatch[5]);
+      const liveVal = Number(dedFlucMatch[6]);
+      const dirLabel = dirRaw === 'steady' ? 'Steady' : dirRaw.startsWith('firm') ? 'Firming' : 'Drifting';
+      const pctBit = dirRaw === 'steady' ? '' : ` (${pctNum > 0 ? `+${pctNum}` : pctNum}% real)`;
+      return `${dirLabel}${pctBit}: Open $${openVal.toFixed(2)} (adj. $${adjVal.toFixed(2)}) → $${liveVal.toFixed(2)} (${dedC}¢ scr. ded. removed).`;
+    }
     const flucMatch = s.match(
       /^(Steady|Firmer|Firming|Drifter|Drifting)\s*\(\s*([+-]?\d+(?:\.\d+)?)%\s*rel[^)]*\)\s*:\s*\$?(\d+(?:\.\d+)?)\s*(?:->|→)\s*\$?(\d+(?:\.\d+)?)\.?$/i
     );
@@ -703,6 +724,7 @@ export function formatFlucStepTooltip(step: FlucStep): string {
 
 export const MARKET_MOVE_THRESHOLD_PCT = 6.0;
 export const MARKET_MOVE_THRESHOLD_PP = 1.8;
+export const LADBROKES_PRICE_CAP = 151.0;
 
 export interface RunnerMarketMove {
   direction: 'firming' | 'drifting' | 'steady';
@@ -710,26 +732,55 @@ export interface RunnerMarketMove {
   pillLabel: 'Firming' | 'Drifting' | null;
   /** Label shown in RunnerAuditDrawer & mobile footer ("Firming" | "Drifting" | "Steady") */
   drawerLabel: 'Firming' | 'Drifting' | 'Steady';
-  /** Signed implied-probability % shift: positive = firming, negative = drifting */
+  /** Signed deduction-adjusted real implied-probability % shift: positive = firming, negative = drifting */
   movePct: number;
+  /** Raw opening odds before scratching deduction adjustment */
+  openingWinRaw: number | null;
+  /** Deduction-adjusted opening odds (equals openingWinRaw when no deductions apply) */
+  openingWinAdj: number | null;
+  /** Current / locked live win odds */
+  liveWin: number | null;
+  /** Official race-level total win deduction cents (capped at 90c) */
+  totalWinDeductionCents: number;
+  /** Effective win deduction cents applied to this runner's opening price */
+  effectiveDeductionCents: number;
+  /** True when runner touches Ladbrokes $151 fixed-odds cap */
+  isPriceCapped: boolean;
   /** Plain-English explanation tooltip */
   tooltip: string;
 }
 
+export interface ScratchedDeductionLike {
+  win_deduction_cents?: number | null;
+  scratch_time_utc?: string | null;
+}
+
 /**
- * Computes active-field opening vs. live overround ratio (`sum(1/live) / sum(1/open)`).
- * When post-opening scratchings cause across-the-board deductions (ratio differs from 1.0 by >= 5%),
- * dividing each runner's raw open/live shift by this ratio isolates genuine market support from deductions.
+ * Mirrors Python `scorer_23pt.py:compute_race_market_deduction_context` 1:1.
+ * Computes official AU Tattersalls win deduction cents + active-field book overround ratio,
+ * including the anti-double-deduction guard for races whose opening_win was already re-framed post-scratching.
  */
-export function computeFieldDeductionRatio(
-  raceRunners?: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'is_scratched' | 'market_fluc'>[]
-): number {
-  if (!Array.isArray(raceRunners) || raceRunners.length < 4) return 1.0;
+export function computeRaceDeductionContext(
+  raceRunners?: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'is_scratched' | 'market_fluc'>[],
+  scratchedRunners?: ScratchedDeductionLike[]
+): {
+  totalWinDeductionCents: number;
+  effectiveDeductionCents: number;
+  deductionAlreadyInOpen: boolean;
+  bookRatio: number;
+} {
+  const scrs = Array.isArray(scratchedRunners) ? scratchedRunners : [];
+  let rawDed = 0;
+  for (const s of scrs) {
+    const c = typeof s?.win_deduction_cents === 'number' && Number.isFinite(s.win_deduction_cents) ? Math.round(s.win_deduction_cents) : 0;
+    if (c > 0) rawDed += Math.min(90, c);
+  }
+  const totalWinDeductionCents = Math.min(90, rawDed);
+
   let openSum = 0;
   let liveSum = 0;
   let count = 0;
-  for (const r of raceRunners) {
-    if (r.is_scratched) continue;
+  const extractPair = (r: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'is_scratched' | 'market_fluc'>) => {
     const ow =
       typeof r.opening_win === 'number' && Number.isFinite(r.opening_win) && r.opening_win > 1.0
         ? r.opening_win
@@ -742,51 +793,150 @@ export function computeFieldDeductionRatio(
         : typeof r.market_fluc?.live_win === 'number' && r.market_fluc.live_win > 1.0
         ? r.market_fluc.live_win
         : 0;
-    if (ow > 1.0 && lw > 1.0) {
-      openSum += 1 / ow;
-      liveSum += 1 / lw;
-      count += 1;
+    return [ow, lw] as const;
+  };
+
+  if (Array.isArray(raceRunners)) {
+    for (const r of raceRunners) {
+      if (r.is_scratched) continue;
+      const [ow, lw] = extractPair(r);
+      if (ow > 1.0 && ow < LADBROKES_PRICE_CAP && lw > 1.0 && lw < LADBROKES_PRICE_CAP) {
+        openSum += 1 / ow;
+        liveSum += 1 / lw;
+        count += 1;
+      }
+    }
+    if (count < 4) {
+      openSum = 0;
+      liveSum = 0;
+      count = 0;
+      for (const r of raceRunners) {
+        if (r.is_scratched) continue;
+        const [ow, lw] = extractPair(r);
+        if (ow > 1.0 && lw > 1.0) {
+          openSum += 1 / ow;
+          liveSum += 1 / lw;
+          count += 1;
+        }
+      }
     }
   }
-  if (count < 4 || openSum <= 0.2) return 1.0;
-  const ratio = liveSum / openSum;
-  return ratio >= 0.75 && ratio <= 1.65 && Math.abs(ratio - 1.0) >= 0.05 ? ratio : 1.0;
+
+  const bookRatio = count >= 4 && openSum > 0.2 ? liveSum / openSum : 1.0;
+  const deductionAlreadyInOpen = Boolean(
+    totalWinDeductionCents > 0 && count >= 4 && openSum >= 1.12 && bookRatio < 1.1
+  );
+  const effectiveDeductionCents = deductionAlreadyInOpen ? 0 : totalWinDeductionCents;
+  return { totalWinDeductionCents, effectiveDeductionCents, deductionAlreadyInOpen, bookRatio };
+}
+
+/**
+ * Legacy helper kept exported for backwards compatibility with existing unit tests.
+ */
+export function computeFieldDeductionRatio(
+  raceRunners?: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'is_scratched' | 'market_fluc'>[]
+): number {
+  const { bookRatio } = computeRaceDeductionContext(raceRunners);
+  return bookRatio >= 0.75 && bookRatio <= 3.5 && Math.abs(bookRatio - 1.0) >= 0.05 ? bookRatio : 1.0;
 }
 
 /**
  * Single source of truth for OPEN -> MARKET movement used by Racecard row pills
- * (Desktop, Tablet & Mobile) AND RunnerAuditDrawer `Market move:` readouts.
- * Aligned strictly with Python `scorer_23pt.py:compute_market_fluc`:
- * >= +6.0% relative implied-probability shift OR >= +1.8pp implied delta (Firming),
- * <= -6.0% relative OR <= -1.8pp implied delta (Drifting), normalized against
- * active-field scratching deductions when `raceRunners` is supplied.
+ * (Desktop, Tablet & Mobile), RunnerAuditDrawer, and Today -> Market Movers.
+ * Aligned strictly 1:1 with Python `scorer_23pt.py:compute_market_fluc`:
+ *  1) $151 -> $151 price-capped roughies stay neutral (0.0%, Steady).
+ *  2) Official AU Tattersalls profit-only win deductions adjust open price:
+ *     `openingWinAdj = max(1.01, 1 + (open - 1) * (1 - d_eff))`
+ *     (guarded against double-deduction when open was already re-framed post-scratching).
+ *  3) Legacy empirical fallback when no official win_deduction_cents exist (`0.75..3.50`).
  */
 export function classifyRunnerMarketMove(
   runner: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'market_fluc'>,
-  raceRunners?: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'is_scratched' | 'market_fluc'>[]
+  raceRunners?: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'is_scratched' | 'market_fluc'>[],
+  scratchedRunners?: ScratchedDeductionLike[]
 ): RunnerMarketMove {
   const openVal =
     typeof runner.opening_win === 'number' && Number.isFinite(runner.opening_win) && runner.opening_win > 1.0
-      ? runner.opening_win
+      ? Math.round(runner.opening_win * 100) / 100
+      : typeof runner.market_fluc?.opening_win_raw === 'number' && runner.market_fluc.opening_win_raw > 1.0
+      ? Math.round(runner.market_fluc.opening_win_raw * 100) / 100
       : typeof runner.market_fluc?.opening_win === 'number' && runner.market_fluc.opening_win > 1.0
-      ? runner.market_fluc.opening_win
+      ? Math.round(runner.market_fluc.opening_win * 100) / 100
       : null;
   const liveVal =
     typeof runner.live_win === 'number' && Number.isFinite(runner.live_win) && runner.live_win > 1.0
-      ? runner.live_win
+      ? Math.round(runner.live_win * 100) / 100
       : typeof runner.market_fluc?.live_win === 'number' && runner.market_fluc.live_win > 1.0
-      ? runner.market_fluc.live_win
+      ? Math.round(runner.market_fluc.live_win * 100) / 100
       : null;
 
-  const dedRatio = computeFieldDeductionRatio(raceRunners);
+  const isPriceCapped = Boolean(
+    (openVal !== null && openVal >= LADBROKES_PRICE_CAP) ||
+      (liveVal !== null && liveVal >= LADBROKES_PRICE_CAP) ||
+      runner.market_fluc?.is_price_capped
+  );
+
+  const ctx = computeRaceDeductionContext(raceRunners, scratchedRunners);
+  let totalDed = ctx.totalWinDeductionCents;
+  let effDed = ctx.effectiveDeductionCents;
+  let openAdj: number | null = openVal;
+
+  if (openVal !== null && liveVal !== null) {
+    if (
+      !scratchedRunners &&
+      typeof runner.market_fluc?.effective_deduction_cents === 'number' &&
+      typeof runner.market_fluc?.opening_win_adj === 'number' &&
+      runner.market_fluc.opening_win_adj > 1.0
+    ) {
+      totalDed = runner.market_fluc.total_win_deduction ?? runner.market_fluc.effective_deduction_cents;
+      effDed = runner.market_fluc.effective_deduction_cents;
+      openAdj = Math.round(runner.market_fluc.opening_win_adj * 100) / 100;
+    } else {
+      if (
+        effDed === 0 &&
+        totalDed === 0 &&
+        !ctx.deductionAlreadyInOpen &&
+        ctx.bookRatio > 1.05 &&
+        ctx.bookRatio <= 3.5
+      ) {
+        effDed = Math.min(90, Math.max(1, Math.round((1 - 1 / ctx.bookRatio) * 100)));
+      }
+      if (effDed > 0) {
+        const dEff = effDed / 100;
+        openAdj = Math.round(Math.max(1.01, 1 + (openVal - 1) * (1 - dEff)) * 100) / 100;
+      }
+    }
+  }
+
+  // Price-capped roughie stuck at $151 -> $151 stays strictly neutral
+  if (openVal !== null && liveVal !== null && openVal >= LADBROKES_PRICE_CAP && liveVal >= LADBROKES_PRICE_CAP) {
+    return {
+      direction: 'steady',
+      pillLabel: null,
+      drawerLabel: 'Steady',
+      movePct: 0,
+      openingWinRaw: openVal,
+      openingWinAdj: openAdj,
+      liveWin: liveVal,
+      totalWinDeductionCents: totalDed,
+      effectiveDeductionCents: effDed,
+      isPriceCapped: true,
+      tooltip: `Price-capped roughie ($${openVal.toFixed(2)} to $${liveVal.toFixed(2)}); fixed-odds cap prevents drift measurement`,
+    };
+  }
+
   let movePct = 0;
   let deltaPp = 0;
-  if (openVal !== null && liveVal !== null) {
-    const pOpen = 1 / openVal;
+  if (openAdj !== null && liveVal !== null) {
+    const pOpenAdj = 1 / openAdj;
     const pLive = 1 / liveVal;
-    const adjPOpen = pOpen * dedRatio;
-    deltaPp = Math.round((pLive - adjPOpen) * 10000) / 100;
-    movePct = Math.round(((pLive - adjPOpen) / adjPOpen) * 1000) / 10;
+    deltaPp = Math.round((pLive - pOpenAdj) * 10000) / 100;
+    movePct = Math.round(((pLive - pOpenAdj) / pOpenAdj) * 1000) / 10;
+  } else if (
+    typeof runner.market_fluc?.real_move_pct === 'number' &&
+    Number.isFinite(runner.market_fluc.real_move_pct)
+  ) {
+    movePct = Math.round(runner.market_fluc.real_move_pct * 10) / 10;
   } else if (typeof runner.market_fluc?.fluc_pct === 'number' && Number.isFinite(runner.market_fluc.fluc_pct)) {
     movePct = Math.round(runner.market_fluc.fluc_pct * 10) / 10;
     if (
@@ -797,9 +947,14 @@ export function classifyRunnerMarketMove(
     }
   }
 
+  const hasAdj = effDed > 0 && openVal !== null && openAdj !== null && Math.abs(openVal - openAdj) >= 0.02;
   const pricePair =
-    openVal !== null && liveVal !== null ? `$${openVal.toFixed(2)} to $${liveVal.toFixed(2)}` : '';
-  const dedNote = dedRatio !== 1.0 ? ' (adjusted for scratchings)' : '';
+    openVal !== null && liveVal !== null
+      ? hasAdj
+        ? `$${openVal.toFixed(2)} (adj. $${openAdj!.toFixed(2)}) to $${liveVal.toFixed(2)}`
+        : `$${openVal.toFixed(2)} to $${liveVal.toFixed(2)}`
+      : '';
+  const dedNote = hasAdj ? ` (${effDed}¢ scr. ded. removed)` : '';
 
   if (movePct >= MARKET_MOVE_THRESHOLD_PCT || deltaPp >= MARKET_MOVE_THRESHOLD_PP) {
     return {
@@ -807,8 +962,14 @@ export function classifyRunnerMarketMove(
       pillLabel: 'Firming',
       drawerLabel: 'Firming',
       movePct,
+      openingWinRaw: openVal,
+      openingWinAdj: openAdj,
+      liveWin: liveVal,
+      totalWinDeductionCents: totalDed,
+      effectiveDeductionCents: effDed,
+      isPriceCapped,
       tooltip: pricePair
-        ? `Implied win chance rose ${Math.abs(Math.round(movePct))}% as odds shortened from ${pricePair}${dedNote}`
+        ? `Real move +${Math.abs(Math.round(movePct))}% as odds shortened from ${pricePair}${dedNote}`
         : `Firming (+${Math.round(movePct)}%)${dedNote}`,
     };
   }
@@ -818,8 +979,14 @@ export function classifyRunnerMarketMove(
       pillLabel: 'Drifting',
       drawerLabel: 'Drifting',
       movePct,
+      openingWinRaw: openVal,
+      openingWinAdj: openAdj,
+      liveWin: liveVal,
+      totalWinDeductionCents: totalDed,
+      effectiveDeductionCents: effDed,
+      isPriceCapped,
       tooltip: pricePair
-        ? `Implied win chance fell ${Math.abs(Math.round(movePct))}% as odds drifted from ${pricePair}${dedNote}`
+        ? `Real move -${Math.abs(Math.round(movePct))}% as odds drifted from ${pricePair}${dedNote}`
         : `Drifting (${Math.round(movePct)}%)${dedNote}`,
     };
   }
@@ -828,6 +995,12 @@ export function classifyRunnerMarketMove(
     pillLabel: null,
     drawerLabel: 'Steady',
     movePct,
+    openingWinRaw: openVal,
+    openingWinAdj: openAdj,
+    liveWin: liveVal,
+    totalWinDeductionCents: totalDed,
+    effectiveDeductionCents: effDed,
+    isPriceCapped,
     tooltip: pricePair ? `Steady in betting (${pricePair})${dedNote}` : `Steady in betting${dedNote}`,
   };
 }
@@ -979,7 +1152,8 @@ export function getRunnerSingleTag(
   runner: ScoredRunner,
   winSel?: WinSelection | null,
   _noVigEdge?: RunnerNoVigEdge | null,
-  raceRunners?: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'is_scratched' | 'market_fluc'>[]
+  raceRunners?: Pick<ScoredRunner, 'opening_win' | 'live_win' | 'is_scratched' | 'market_fluc'>[],
+  scratchedRunners?: ScratchedDeductionLike[]
 ): RunnerSingleTag | null {
   const isTopSelection = Boolean(winSel && winSel.runner_number === runner.runner_number);
   if (isTopSelection && winSel?.skipped) {
@@ -991,7 +1165,7 @@ export function getRunnerSingleTag(
   if (runner.live_win > 15 && runner.rank === 1) {
     return { label: 'Over $15 · Watch', tone: 'watch' };
   }
-  const move = classifyRunnerMarketMove(runner, raceRunners);
+  const move = classifyRunnerMarketMove(runner, raceRunners, scratchedRunners);
   if (move.pillLabel === 'Firming') {
     return { label: 'Firming', tone: 'firming', title: move.tooltip };
   }

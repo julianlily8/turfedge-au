@@ -777,11 +777,23 @@ export function DesktopTodayView({
                             <div className="flex shrink-0 items-center gap-2 tabular-nums">
                               <div className="text-right text-xs">
                                 <span className="text-[var(--ink-muted)]">
-                                  ${m.openingWin.toFixed(2)} →{' '}
+                                  ${m.openingWin.toFixed(2)}
+                                  {m.effectiveDeductionCents &&
+                                  m.effectiveDeductionCents > 0 &&
+                                  m.openingWinAdj &&
+                                  Math.abs(m.openingWin - m.openingWinAdj) >= 0.02
+                                    ? ` (adj. $${m.openingWinAdj.toFixed(2)})`
+                                    : ''}{' '}
+                                  →{' '}
                                 </span>
                                 <span className="font-bold text-[var(--ink)]">
                                   ${m.liveWin.toFixed(2)}
                                 </span>
+                                {m.effectiveDeductionCents && m.effectiveDeductionCents > 0 ? (
+                                  <div className="text-[9.5px] font-medium text-[var(--ink-muted)]">
+                                    {m.effectiveDeductionCents}¢ scr. ded. removed
+                                  </div>
+                                ) : null}
                               </div>
                               <span
                                 title={

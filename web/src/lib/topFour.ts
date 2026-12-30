@@ -532,19 +532,36 @@ function buildMarketAndMediaSentences(runner: ScoredRunner, audit: AuditFactor[]
   const out: string[] = [];
 
   const fluc = runner.market_fluc;
+  const openRaw =
+    typeof fluc?.opening_win_raw === 'number' && fluc.opening_win_raw > 1
+      ? fluc.opening_win_raw
+      : fluc?.opening_win ?? 0;
+  const openAdj =
+    typeof fluc?.opening_win_adj === 'number' && fluc.opening_win_adj > 1
+      ? fluc.opening_win_adj
+      : openRaw;
+  const liveWin = fluc?.live_win ?? 0;
+  const isCapped = Boolean(fluc?.is_price_capped || (openRaw >= 151 && liveWin >= 151));
+  const effDed = fluc?.effective_deduction_cents ?? 0;
+
   if (
     fluc &&
-    fluc.opening_win > 1 &&
-    fluc.live_win > 1 &&
-    Math.abs(fluc.opening_win - fluc.live_win) >= 0.1
+    !isCapped &&
+    openAdj > 1 &&
+    liveWin > 1 &&
+    Math.abs(openAdj - liveWin) >= 0.1
   ) {
     if (fluc.direction === 'Firmer') {
       out.push(
-        `Backed firmly in early betting from $${fluc.opening_win.toFixed(2)} into $${fluc.live_win.toFixed(2)}.`
+        effDed > 0 && Math.abs(openRaw - openAdj) >= 0.05
+          ? `Backed firmly after scratchings (adj. $${openAdj.toFixed(2)} into $${liveWin.toFixed(2)}).`
+          : `Backed firmly in early betting from $${openAdj.toFixed(2)} into $${liveWin.toFixed(2)}.`
       );
     } else if (fluc.direction === 'Drifter') {
       out.push(
-        `Eased in early betting from $${fluc.opening_win.toFixed(2)} out to $${fluc.live_win.toFixed(2)}.`
+        effDed > 0 && Math.abs(openRaw - openAdj) >= 0.05
+          ? `Eased after scratchings (adj. $${openAdj.toFixed(2)} out to $${liveWin.toFixed(2)}).`
+          : `Eased in early betting from $${openAdj.toFixed(2)} out to $${liveWin.toFixed(2)}.`
       );
     }
   }
@@ -588,12 +605,67 @@ function isPatchyFormRunner(runner: ScoredRunner, audit: AuditFactor[]): boolean
   return false;
 }
 
+/**
+ * Deterministic sex -> pronoun/noun validator mirroring Python `gemini_batch.py:normalize_runner_gender_pronouns`.
+ * Fixes gender mismatches (e.g. Gelding called 'Debutante'/'she' or Filly/Mare called 'gelding'/'he'/'his')
+ * and awkward editorial phrases ('is near enough' -> 'reads well enough', 'a Mdn' -> 'a maiden').
+ */
+export function normalizeRunnerGenderPronouns(text: string, sex?: string | null): string {
+  let s = (text || '').trim();
+  if (!s) return s;
+
+  s = s
+    .replace(/\bis\s+near\s+enough\b/gi, 'reads well enough')
+    .replace(/\ba\s+Mdn\b/g, 'a maiden')
+    .replace(/\bin\s+Mdn\b/g, 'in maiden')
+    .replace(/\bwill\s+be\s+hoping\s+the\s+run\s+along\b/gi, 'will be hoping they roll along');
+
+  const sx = String(sex || '').trim().toUpperCase().slice(0, 1);
+  if (!sx || !['G', 'C', 'H', 'R', 'F', 'M'].includes(sx)) return s;
+
+  const matchCase = (orig: string, repl: string): string => {
+    if (orig === orig.toUpperCase()) return repl.toUpperCase();
+    if (orig[0] === orig[0].toUpperCase()) return repl[0].toUpperCase() + repl.slice(1);
+    return repl;
+  };
+
+  if (['G', 'C', 'H', 'R'].includes(sx)) {
+    const maleNoun = sx === 'C' ? 'colt' : sx === 'H' ? 'entire' : 'gelding';
+    s = s
+      .replace(/\bdebutante\b/gi, (m) => matchCase(m, 'debutant'))
+      .replace(/\bherself\b/gi, (m) => matchCase(m, 'himself'))
+      .replace(/\bshe\b/gi, (m) => matchCase(m, 'he'))
+      .replace(/\bhers\b/gi, (m) => matchCase(m, 'his'))
+      .replace(
+        /\bher\b(?!\s+(?:mnt|mount|ride|riding|claim|apprentice|saddle|whip|instructions)\b)/gi,
+        (m) => matchCase(m, 'his')
+      )
+      .replace(
+        /\b(?:filly|mare)\b(?!\s*(?:&|and)\s*(?:mares?|fillies)\b)/gi,
+        (m) => matchCase(m, maleNoun)
+      );
+  } else {
+    const femNoun = sx === 'F' ? 'filly' : 'mare';
+    s = s
+      .replace(/\bdebutant\b/gi, (m) => matchCase(m, 'debutante'))
+      .replace(/\bhimself\b/gi, (m) => matchCase(m, 'herself'))
+      .replace(/\bhe\b/gi, (m) => matchCase(m, 'she'))
+      .replace(/\bhim\b/gi, (m) => matchCase(m, 'her'))
+      .replace(
+        /\bhis\b(?!\s+(?:mnt|mount|ride|riding|claim|apprentice|saddle|whip|instructions)\b)/gi,
+        (m) => matchCase(m, 'her')
+      )
+      .replace(/\b(?:gelding|colt|stallion)\b/gi, (m) => matchCase(m, femNoun));
+  }
+  return s;
+}
+
 function sanitizeRunnerBlurbConsistency(
   text: string,
   runner: ScoredRunner,
   audit: AuditFactor[]
 ): string {
-  let out = text;
+  let out = normalizeRunnerGenderPronouns(text, runner.sex);
   // 1. Guard patchy-form runners against misleading "consistent" wording
   if (isPatchyFormRunner(runner, audit)) {
     out = out
@@ -1102,19 +1174,60 @@ function stripLeadingConnectorPunct(text: string): string {
   return text.replace(/^[\s,;:\-–—]+/, '').trim();
 }
 
+function subjectPronounForRunner(runner: ScoredRunner): string {
+  const sx = String(runner.sex || '').trim().toUpperCase().slice(0, 1);
+  if (sx === 'F' || sx === 'M') return 'She';
+  if (sx === 'G' || sx === 'C' || sx === 'H' || sx === 'R') return 'He';
+  return runner.name;
+}
+
+function formatStandaloneFollowup(runner: ScoredRunner, cleanAngle: string): string {
+  const trimmed = stripLeadingConnectorPunct(cleanAngle);
+  if (!trimmed) return '';
+  const subj = subjectPronounForRunner(runner);
+  const lowerFirst = `${trimmed.charAt(0).toLowerCase()}${trimmed.slice(1)}`;
+
+  // Noun/adjective fragments -> natural complete sentence with proper subject
+  if (/^(?:a|an|the)\s+/i.test(trimmed)) {
+    return ensureSentenceEnding(`${subj} is ${lowerFirst}`);
+  }
+  if (/^(?:mixed|patchy|capable|solid|strong|proven|limited|useful|consistent|promising|honest|tidy|sharp|bright|fresh|peak|lightweight|well-weighted|lightly|raced|placed)\b/i.test(trimmed)) {
+    if (/^(?:mixed|patchy|limited|solid|strong|useful|consistent|honest)\s+(?:recent\s+)?(?:form|record|profile)/i.test(trimmed)) {
+      return ensureSentenceEnding(`${subj} brings ${lowerFirst}`);
+    }
+    if (/^(?:peak|fresh)\s+/i.test(trimmed)) {
+      return ensureSentenceEnding(`${subj} arrives with ${lowerFirst}`);
+    }
+    return ensureSentenceEnding(`${subj} looks ${lowerFirst}`);
+  }
+  if (/^(?:ridden|prepared|trained|backed)\b/i.test(trimmed)) {
+    return ensureSentenceEnding(`${subj} is ${lowerFirst}`);
+  }
+  if (/^(?:1|2|3|4|5|6|7|8|9|\d+|one|two|three)\s+(?:win|wins|placing|placings|start|starts)/i.test(trimmed)) {
+    return ensureSentenceEnding(`${subj} brings ${lowerFirst}`);
+  }
+  if (VERB_LEAD_RE.test(trimmed) || BARE_SUBJECT_VERB_RE.test(trimmed)) {
+    return ensureSentenceEnding(`${subj} ${lowerFirst}`);
+  }
+  return ensureSentenceEnding(capitalizeFirst(trimmed));
+}
+
 function formatRunnerClause(
   leadPhrase: string,
   runner: ScoredRunner,
   angle: string
 ): string {
   // Never attach "one to beat / top pick / sets the standard" to #2/#3/#4!
-  const cleanAngle = stripLeadingConnectorPunct(angle)
-    .replace(/^easy in early betting\b/i, 'Eased in early betting')
-    .replace(/\b(?:looks|is|rates|appears)\s+(?:clearly\s+)?(?:the\s+)?(?:one|horse)\s+to\s+beat\b/gi, 'brings strong credentials')
-    .replace(/\b(?:the\s+)?(?:one|horse)\s+to\s+beat\b/gi, 'a leading contender')
-    .replace(/\b(?:is\s+)?(?:the\s+)?(?:clear\s+)?top\s+pick\b/gi, 'a key chance')
-    .replace(/\bsets\s+the\s+standard\b/gi, 'holds solid form')
-    .replace(/\bclear\s+standout\b/gi, 'capable contender');
+  const cleanAngle = normalizeRunnerGenderPronouns(
+    stripLeadingConnectorPunct(angle)
+      .replace(/^easy in early betting\b/i, 'Eased in early betting')
+      .replace(/\b(?:looks|is|rates|appears)\s+(?:clearly\s+)?(?:the\s+)?(?:one|horse)\s+to\s+beat\b/gi, 'brings strong credentials')
+      .replace(/\b(?:the\s+)?(?:one|horse)\s+to\s+beat\b/gi, 'a leading contender')
+      .replace(/\b(?:is\s+)?(?:the\s+)?(?:clear\s+)?top\s+pick\b/gi, 'a key chance')
+      .replace(/\bsets\s+the\s+standard\b/gi, 'holds solid form')
+      .replace(/\bclear\s+standout\b/gi, 'capable contender'),
+    runner.sex
+  );
   const lower = cleanAngle ? `${cleanAngle.charAt(0).toLowerCase()}${cleanAngle.slice(1)}` : '';
   if (!lower) return `${leadPhrase} #${runner.runner_number} ${runner.name}.`;
   // Avoid redundant "Main danger is #7 X, who is the obvious danger after..."
@@ -1131,11 +1244,16 @@ function formatRunnerClause(
   if (VERB_LEAD_RE.test(cleanAngle)) {
     return `${leadPhrase} #${runner.runner_number} ${runner.name}, who ${lower}.`;
   }
-  return `${leadPhrase} #${runner.runner_number} ${runner.name} — ${lower}.`.replace(/—\s*[,;:]\s*/g, '— ');
+  // Clean standalone follow-up sentence (ZERO repetitive em-dash fragment stitching!)
+  const followup = formatStandaloneFollowup(runner, cleanAngle);
+  return `${leadPhrase} #${runner.runner_number} ${runner.name}. ${followup}`;
 }
 
 function formatTopPickSentence(runner: ScoredRunner, angle: string): string {
-  const cleanAngle = stripLeadingConnectorPunct(angle).replace(/^easy in early betting\b/i, 'Eased in early betting');
+  const cleanAngle = normalizeRunnerGenderPronouns(
+    stripLeadingConnectorPunct(angle).replace(/^easy in early betting\b/i, 'Eased in early betting'),
+    runner.sex
+  );
   if (!cleanAngle) return `#${runner.runner_number} ${runner.name} gets the nod on top.`;
 
   const lower = `${cleanAngle.charAt(0).toLowerCase()}${cleanAngle.slice(1)}`;
@@ -1148,10 +1266,10 @@ function formatTopPickSentence(runner: ScoredRunner, angle: string): string {
     return `#${runner.runner_number} ${runner.name} ${lower}.`;
   }
 
-  // "Is a genuine mare..." -> "#7 Bohemian Angel gets the nod on top — a genuine mare..."
+  // "Is a genuine mare..." -> "#7 Bohemian Angel gets the nod on top as a genuine mare..." (no em-dash!)
   const isArticleMatch = cleanAngle.match(/^is\s+(a|an|the)\s+(.+)$/i);
   if (isArticleMatch) {
-    return `#${runner.runner_number} ${runner.name} gets the nod on top — ${isArticleMatch[1].toLowerCase()} ${isArticleMatch[2]}.`;
+    return `#${runner.runner_number} ${runner.name} gets the nod on top as ${isArticleMatch[1].toLowerCase()} ${isArticleMatch[2]}.`;
   }
 
   // Bare-verb fragment ("Looks...", "Arrives...", "Continues...", "Remains...", "Makes...", "Maps...") -> join naturally with "and ..."
@@ -1159,7 +1277,7 @@ function formatTopPickSentence(runner: ScoredRunner, angle: string): string {
     return `#${runner.runner_number} ${runner.name} gets the nod on top and ${lower}.`;
   }
 
-  return `#${runner.runner_number} ${runner.name} gets the nod on top. ${ensureSentenceEnding(capitalizeFirst(cleanAngle))}`;
+  return `#${runner.runner_number} ${runner.name} gets the nod on top. ${formatStandaloneFollowup(runner, cleanAngle)}`;
 }
 
 function extractRaceClassTag(raceName?: string): string {

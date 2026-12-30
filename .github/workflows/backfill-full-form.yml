@@ -28,6 +28,11 @@ on:
         required: false
         type: boolean
         default: false
+      force_refresh:
+        description: "Re-process already-enriched meetings (default false resumes cleanly with --skip-existing)"
+        required: false
+        type: boolean
+        default: false
 
 concurrency:
   group: turfedge-backfill-form
@@ -36,12 +41,12 @@ concurrency:
 jobs:
   backfill_full_form:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v7
         with:
           python-version: "3.11"
           cache: pip
@@ -59,8 +64,9 @@ jobs:
           RA_START="${{ github.event.inputs.ra_start_date || '' }}"
           MODE="${{ github.event.inputs.mode || 'dry_run' }}"
           INCLUDE_OLDER_LB="${{ github.event.inputs.include_older_ladbrokes_colour || 'false' }}"
+          FORCE_REFRESH="${{ github.event.inputs.force_refresh || 'false' }}"
 
-          EXTRA_FLAGS=""
+          EXTRA_FLAGS="--checkpoint-every 1"
           if [ "$MODE" = "apply" ]; then
             EXTRA_FLAGS="$EXTRA_FLAGS --apply"
           else
@@ -68,6 +74,11 @@ jobs:
           fi
           if [ -n "$RA_START" ]; then
             EXTRA_FLAGS="$EXTRA_FLAGS --ra-start $RA_START"
+          fi
+          if [ "$FORCE_REFRESH" = "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --force"
+          else
+            EXTRA_FLAGS="$EXTRA_FLAGS --skip-existing"
           fi
 
           # For older pre-v1.2 ranges (< 2026-12-23), skip Ladbrokes colour fetches unless explicitly enabled

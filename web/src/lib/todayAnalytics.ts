@@ -305,6 +305,8 @@ export interface MarketMoverItem {
   runnerName: string;
   silkUrl?: string;
   openingWin: number;
+  openingWinAdj?: number | null;
+  effectiveDeductionCents?: number;
   liveWin: number;
   ratedPrice: number;
   /** Signed % implied-probability change: positive = firmer, negative = drifter */
@@ -354,9 +356,10 @@ export function buildMarketMovers(
       ) {
         continue;
       }
-      // Deduction-adjusted implied-prob shift so post-opening scratchings (e.g. Bendigo R3/R4)
-      // never fabricate phantom +400% firmers!
-      const moveInfo = classifyRunnerMarketMove(r, race.scored_runners);
+      // Deduction-adjusted implied-prob shift so post-opening scratchings (e.g. Bendigo R4)
+      // never fabricate phantom +350% firmers, and suppress $151 price-capped roughies!
+      const moveInfo = classifyRunnerMarketMove(r, race.scored_runners, race.scratched_runners);
+      if (moveInfo.isPriceCapped) continue;
       const movePct = Math.round(moveInfo.movePct * 10) / 10;
       if (Math.abs(movePct) < minMovePct) continue;
 
@@ -379,6 +382,8 @@ export function buildMarketMovers(
         runnerName: r.name,
         silkUrl: r.silk_url,
         openingWin: r.opening_win,
+        openingWinAdj: moveInfo.openingWinAdj,
+        effectiveDeductionCents: moveInfo.effectiveDeductionCents,
         liveWin: r.live_win,
         ratedPrice: r.rated_price,
         movePct,

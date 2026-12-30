@@ -13,7 +13,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from pipeline.scripts._common import commit_patches, doc_size_bytes, in_date_range, load_collections
-from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
+from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer, normalize_runner_gender_pronouns
 from pipeline.src.engine.pricing import (
     MAX_WIN_ODDS_V1_2,
     MIN_SRM_FIELD_SIZE,
@@ -28,10 +28,13 @@ from pipeline.src.engine.pricing import (
 from pipeline.src.engine.scorer_23pt import (
     BAYESIAN_SR_PRIOR,
     ELITE_TRAINERS,
+    LADBROKES_PRICE_CAP,
     NEUTRAL_SCORE,
     NO_DATA_LABEL,
     bayesian_strike_rate,
     clamp,
+    compute_market_fluc,
+    compute_race_market_deduction_context,
     extract_pre_jump_top_fluc,
     load_factor_weights,
     load_factor_weights_v1,
@@ -47,8 +50,129 @@ from pipeline.src.engine.settlement import (
 )
 from pipeline.src.sources.weather import has_valid_weather_wind
 
-REEVALUATION_REASON = "audit_20261230_semantic_and_grounding_fix"
+REEVALUATION_REASON = "audit_20261230_v2_deductions_vet_pronouns"
 JOCKEY_COURSE_UNAVAILABLE_REASON = "Course-specific jockey sample unavailable."
+
+_CLEAN_VET_RE = re.compile(
+    r"no\s+(?:obvious\s+|significant\s+)?abnormalit|revealed\s+no\b|passed\s+fit|cleared\s+to\s+race|satisfactorily\s+trialled",
+    re.IGNORECASE,
+)
+
+
+def _deterministic_injury_history_from_runner(sr: Dict[str, Any]) -> Dict[str, Any]:
+    """Recompute #20 injury_history deterministically from persisted runner fields (clean-vet safe)."""
+    vet_notes = [str(x) for x in (sr.get("vet_notes") or []) if str(x).strip()]
+    vet_clean_notes = [str(x) for x in (sr.get("vet_clean_notes") or []) if str(x).strip()]
+    stewards_notes = [str(x) for x in (sr.get("stewards_notes") or []) if str(x).strip()]
+    non_clean_stewards = [sn for sn in stewards_notes if not _CLEAN_VET_RE.search(sn)]
+    for sn in stewards_notes:
+        if _CLEAN_VET_RE.search(sn) and "vet" in sn.lower() and sn not in vet_clean_notes:
+            vet_clean_notes.append(sn)
+
+    blob = " ".join(vet_notes + non_clean_stewards).lower()
+    has_bleed = any(kw in blob for kw in ("bleed", "bleeder", "epistaxis"))
+    has_severe = any(kw in blob for kw in ("lame", "tendon", "surgery", "cardiac", "respiratory"))
+    has_general = bool(vet_notes) or any(
+        kw in blob for kw in ("vet exam", "veterinary", "tied up", "sore", "stand-down", "vet clearance")
+    )
+    if has_general and not has_bleed and not has_severe and vet_notes:
+        if all(_CLEAN_VET_RE.search(vn) for vn in vet_notes):
+            has_general = False
+            for vn in vet_notes:
+                if vn not in vet_clean_notes:
+                    vet_clean_notes.append(vn)
+
+    if has_bleed or has_severe or has_general:
+        if has_bleed:
+            sc, pref = 2.6, "Bleeding/epistaxis warning: "
+        elif has_severe:
+            sc, pref = 3.0, "Severe vet/soundness flag: "
+        else:
+            sc, pref = 3.5, "Vet/stand-down flag: "
+        src = (vet_notes[0] if vet_notes else non_clean_stewards[0])[:125]
+        return {"score": clamp(sc), "has_data": True, "populated": True, "reason": f"{pref}{src}"}
+
+    if vet_clean_notes:
+        return {"score": 5.5, "has_data": True, "populated": True, "reason": f"Vet check cleared: {vet_clean_notes[0][:125]}"}
+
+    days_since = sr.get("days_since_last_run")
+    try:
+        days_int = int(days_since) if days_since is not None else None
+    except (TypeError, ValueError):
+        days_int = None
+    has_trial = bool(sr.get("trial_runs")) or any(
+        isinstance(h, dict) and h.get("type") in ("trial", "jumpout") for h in (sr.get("recent_history") or [])
+    )
+    if days_int is not None and days_int >= 0:
+        if days_int > 150 and not has_trial:
+            return {
+                "score": 3.8 if days_int > 240 else 4.2,
+                "has_data": True,
+                "populated": True,
+                "reason": f"Extended {days_int}d spell without recorded public trial — fitness/soundness query.",
+            }
+        if days_int > 120 and has_trial:
+            return {
+                "score": 5.8,
+                "has_data": True,
+                "populated": True,
+                "reason": f"Resuming off {days_int}d spell with cleared recent trial/jumpout.",
+            }
+        if days_int <= 45:
+            return {
+                "score": 5.3,
+                "has_data": True,
+                "populated": True,
+                "reason": f"Recent race-fit outing ({days_int}d ago, zero vet flags).",
+            }
+        return {
+            "score": 4.7,
+            "has_data": True,
+            "populated": True,
+            "reason": f"Mid-range break ({days_int}d since last start, zero vet flags).",
+        }
+
+    return {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
+
+
+def _restore_corrupted_nodata_factor(fk: str, sr: Dict[str, Any]) -> Dict[str, Any]:
+    """
+    Restore deterministic reason/score for factors previously overwritten by Gemini's
+    'No data available' + 5.0 blend bug, guaranteeing 0 'No data available' + non-5.0 mismatches.
+    """
+    if fk == "injury_history":
+        return _deterministic_injury_history_from_runner(sr)
+    if fk == "gear_changes":
+        gear = str(sr.get("gear") or "").strip()
+        if gear:
+            gl = gear.lower()
+            if "first time" in gl or "1st" in gl:
+                sc = 7.0 if "blinker" in gl else 6.2
+                return {"score": sc, "has_data": True, "populated": True, "reason": f"Key gear addition: {gear}."}
+            return {"score": 5.2, "has_data": True, "populated": True, "reason": f"Standard gear: {gear}."}
+        return {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": "No gear listed."}
+    if fk == "pedigree_suitability":
+        sire = str(sr.get("sire") or "").strip()
+        if sire:
+            return {"score": 5.2, "has_data": True, "populated": True, "reason": f"By {sire} — standard distance/surface profile."}
+        return {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
+    if fk == "target_race_prep":
+        days_since = sr.get("days_since_last_run")
+        l20 = str(sr.get("last_twenty_starts") or "").strip().lower()
+        if days_since is not None:
+            try:
+                di = int(days_since)
+                if 10 <= di <= 28:
+                    return {"score": 5.8, "has_data": True, "populated": True, "reason": f"Standard race-fit preparation ({di}d since last start)."}
+                if di > 60:
+                    return {"score": 5.3, "has_data": True, "populated": True, "reason": f"First-up preparation off {di}d spell."}
+                return {"score": 5.2, "has_data": True, "populated": True, "reason": f"In-prep spacing ({di}d since last start)."}
+            except (TypeError, ValueError):
+                pass
+        if l20.endswith("x"):
+            return {"score": 5.3, "has_data": True, "populated": True, "reason": "First-up preparation resuming from spell."}
+        return {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
+    return {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
 
 # Regex helpers for detecting non-genuine #15 reasons and placeholder #23/#24 reasons
 _BROKEN_JCR_PATTERNS = (
@@ -231,15 +355,52 @@ def _clean_runner_audit(
     intel_yt_text: Optional[str],
     intel_news_text: Optional[str],
     stats: Dict[str, Any],
+    ded_ctx: Optional[Dict[str, Any]] = None,
+    market_fluc_deltas: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """
     Point-in-time clean a single runner's `locked_audit_23pt` (falling back to `audit_23pt` when
     un-locked), returning a runner copy with clean `locked_audit_23pt` and NO duplicate `audit_23pt`.
+    Includes Part 1 deduction-adjusted `#25 market_fluc`, `#20` / Gemini 'No data available' repair,
+    and deterministic gender/pronoun normalization on `ai_note` & `form_comment`.
     """
     sr_out = copy.deepcopy(sr)
     had_dup = bool(sr_out.get("locked_audit_23pt") and sr_out.get("audit_23pt"))
     if had_dup:
         stats["duplicate_audit_23pt_stripped"] += 1
+
+    # Gender/pronoun & awkward editorial idiom scrub on ai_note & form_comment
+    sex_val = sr_out.get("sex")
+    for text_key in ("ai_note", "form_comment"):
+        old_t = str(sr_out.get(text_key) or "")
+        if old_t.strip():
+            new_t = normalize_runner_gender_pronouns(old_t, sex_val)
+            if new_t != old_t:
+                sr_out[text_key] = new_t
+                stats["pronouns_fixed"] += 1
+
+    # Compute deduction-adjusted real market fluc (single source of truth)
+    ctx = ded_ctx or {
+        "total_win_deduction": 0,
+        "effective_deduction_cents": 0,
+        "deduction_already_in_open": False,
+        "book_ratio": 1.0,
+    }
+    ow_raw = float(sr_out.get("opening_win") or 0.0)
+    lw_raw = float(sr_out.get("live_win") or 0.0)
+    if ow_raw <= 1.0 and isinstance(sr_out.get("market_fluc"), dict):
+        ow_raw = float(sr_out["market_fluc"].get("opening_win_raw") or sr_out["market_fluc"].get("opening_win") or 0.0)
+    if lw_raw <= 1.0 and isinstance(sr_out.get("market_fluc"), dict):
+        lw_raw = float(sr_out["market_fluc"].get("live_win") or 0.0)
+    new_fluc = compute_market_fluc(
+        ow_raw,
+        lw_raw,
+        deduction_ratio=float(ctx.get("book_ratio") or 1.0),
+        total_win_deduction_cents=int(ctx.get("total_win_deduction") or 0),
+        effective_deduction_cents=int(ctx.get("effective_deduction_cents") or 0),
+        deduction_already_in_open=bool(ctx.get("deduction_already_in_open")),
+    )
+    sr_out["market_fluc"] = new_fluc
 
     base_audit = sr_out.get("locked_audit_23pt") or sr_out.get("audit_23pt") or []
     cleaned_audit: List[Dict[str, Any]] = []
@@ -250,7 +411,62 @@ def _clean_runner_audit(
         item = dict(raw_item)
         fk = str(item["key"])
 
-        if fk == "jockey_course_record":
+        if fk == "market_fluc":
+            old_sc = float(item.get("score", NEUTRAL_SCORE))
+            if new_fluc["opening_win"] > 1.0 and new_fluc["live_win"] > 1.0:
+                if (
+                    new_fluc.get("opening_win_raw", new_fluc["opening_win"]) >= LADBROKES_PRICE_CAP
+                    and new_fluc["live_win"] >= LADBROKES_PRICE_CAP
+                ):
+                    new_sc = NEUTRAL_SCORE
+                    new_reason = f"Price-capped roughie (${new_fluc['opening_win']:.2f} → ${new_fluc['live_win']:.2f}); neutral market signal."
+                else:
+                    real_mv = float(new_fluc.get("real_move_pct", new_fluc["fluc_pct"]))
+                    new_sc = clamp(5.5 + (real_mv / 8.0))
+                    eff_ded = int(new_fluc.get("effective_deduction_cents") or 0)
+                    open_r = float(new_fluc.get("opening_win_raw", new_fluc["opening_win"]))
+                    open_a = float(new_fluc.get("opening_win_adj", new_fluc["opening_win"]))
+                    if eff_ded > 0 and abs(open_r - open_a) >= 0.02:
+                        new_reason = (
+                            f"{new_fluc['direction']} ({real_mv:+.1f}% real, {eff_ded}¢ scr. ded. removed): "
+                            f"${open_r:.2f} (adj. ${open_a:.2f}) → ${new_fluc['live_win']:.2f}."
+                        )
+                    else:
+                        new_reason = (
+                            f"{new_fluc['direction']} ({real_mv:+.1f}% rel, {new_fluc['implied_prob_delta_pct']:+.1f}pp implied): "
+                            f"${open_r:.2f} → ${new_fluc['live_win']:.2f}."
+                        )
+                item["score"] = new_sc
+                item["has_data"] = True
+                item["populated"] = True
+                item["reason"] = new_reason
+                if abs(new_sc - old_sc) >= 0.05:
+                    stats["market_fluc_adjusted"] += 1
+                    if market_fluc_deltas is not None and not sr_out.get("is_scratched"):
+                        market_fluc_deltas.append(
+                            {
+                                "date": race.get("date"),
+                                "meeting": race.get("meeting_name"),
+                                "race_number": race.get("race_number"),
+                                "runner": f"#{sr_out.get('runner_number')} {sr_out.get('name')}",
+                                "open_raw": new_fluc.get("opening_win_raw"),
+                                "open_adj": new_fluc.get("opening_win_adj"),
+                                "live": new_fluc.get("live_win"),
+                                "eff_ded_c": new_fluc.get("effective_deduction_cents"),
+                                "is_capped": new_fluc.get("is_price_capped"),
+                                "real_move_pct": new_fluc.get("real_move_pct"),
+                                "old_score": round(old_sc, 2),
+                                "new_score": round(new_sc, 2),
+                                "delta": round(new_sc - old_sc, 2),
+                            }
+                        )
+            else:
+                item["score"] = NEUTRAL_SCORE
+                item["has_data"] = False
+                item["populated"] = False
+                item["reason"] = "Opening/live odds not yet available."
+
+        elif fk == "jockey_course_record":
             reason_l = str(item.get("reason") or "").lower()
             is_broken = (
                 any(pat in reason_l for pat in _BROKEN_JCR_PATTERNS)
@@ -302,6 +518,38 @@ def _clean_runner_audit(
                 else:
                     stats["news_scrubbed"] += 1
                     stats["news_scrub_reasons"][scrub_why.split(":")[0]] += 1
+
+        elif fk == "injury_history":
+            rsn_l = str(item.get("reason") or "").strip().lower()
+            sc_cur = float(item.get("score", NEUTRAL_SCORE))
+            only_clean_vet_penalized = bool(
+                not sr_out.get("vet_notes") and sr_out.get("vet_clean_notes") and sc_cur < 5.0
+            )
+            is_corrupted_nodata = (
+                rsn_l in ("", "no data available", "neutral (no data)")
+                and (abs(sc_cur - NEUTRAL_SCORE) > 1e-6 or bool(item.get("has_data")) or bool(item.get("populated")))
+            )
+            if only_clean_vet_penalized or is_corrupted_nodata:
+                restored = _deterministic_injury_history_from_runner(sr_out)
+                item["score"] = restored["score"]
+                item["has_data"] = restored["has_data"]
+                item["populated"] = restored["populated"]
+                item["reason"] = restored["reason"]
+                stats["injury_history_repaired"] += 1
+
+        else:
+            # Repair ANY other factor where Gemini overwrote reason='No data available' while leaving non-5.0 or has_data=True
+            rsn_l = str(item.get("reason") or "").strip().lower()
+            sc_cur = float(item.get("score", NEUTRAL_SCORE))
+            if rsn_l in ("", "no data available", "neutral (no data)") and (
+                abs(sc_cur - NEUTRAL_SCORE) > 1e-6 or bool(item.get("has_data")) or bool(item.get("populated"))
+            ):
+                restored = _restore_corrupted_nodata_factor(fk, sr_out)
+                item["score"] = restored["score"]
+                item["has_data"] = restored["has_data"]
+                item["populated"] = restored["populated"]
+                item["reason"] = restored["reason"]
+                stats["nodata_factors_repaired"] += 1
 
         cleaned_audit.append(item)
 
@@ -767,11 +1015,85 @@ def _extract_eval_rec(
     }
 
 
+def _compute_multiclass_metrics(race_entries: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Full-field multiclass Log-Loss, Brier Score, and Skill vs Base Win Rate (`1 / N_active`)
+    across ALL active runners on each settled race.
+    """
+    n_races = 0
+    total_runners = 0
+    ll_sum = 0.0
+    ll_base_sum = 0.0
+    brier_sum = 0.0
+    brier_base_sum = 0.0
+    eps = 1e-6
+    for entry in race_entries:
+        probs_map: Dict[int, float] = entry["probs"]
+        winners: Set[int] = entry["winners"]
+        if not probs_map or not winners:
+            continue
+        k = len(probs_map)
+        if k < 2:
+            continue
+        # Ensure clean normalization across active field
+        s_p = sum(max(0.0, p) for p in probs_map.values())
+        if s_p <= 0:
+            continue
+        norm_p = {rn: max(eps, min(1.0 - eps, p / s_p)) for rn, p in probs_map.items()}
+        # Multiclass winner log-loss (handles dead-heats via average across co-winners)
+        w_ll = sum(-math.log(norm_p.get(w, eps)) for w in winners if w in norm_p)
+        valid_w = sum(1 for w in winners if w in norm_p)
+        if valid_w == 0:
+            continue
+        ll_sum += w_ll / valid_w
+        ll_base_sum += math.log(k)
+
+        # Full-field multiclass Brier score: sum_i (p_i - y_i)^2 (where y_i = 1/valid_w for winner(s), 0 else)
+        base_p = 1.0 / k
+        race_brier = 0.0
+        race_brier_base = 0.0
+        for rn, p in norm_p.items():
+            y = (1.0 / valid_w) if rn in winners else 0.0
+            race_brier += (p - y) ** 2
+            race_brier_base += (base_p - y) ** 2
+        brier_sum += race_brier
+        brier_base_sum += race_brier_base
+        n_races += 1
+        total_runners += k
+
+    if n_races == 0:
+        return {
+            "races": 0,
+            "runners": 0,
+            "multiclass_log_loss": None,
+            "base_log_loss": None,
+            "log_loss_skill_pct": None,
+            "multiclass_brier": None,
+            "base_brier": None,
+            "brier_skill_pct": None,
+        }
+    mc_ll = ll_sum / n_races
+    base_ll = ll_base_sum / n_races
+    mc_brier = brier_sum / n_races
+    base_brier = brier_base_sum / n_races
+    return {
+        "races": n_races,
+        "runners": total_runners,
+        "multiclass_log_loss": round(mc_ll, 4),
+        "base_log_loss": round(base_ll, 4),
+        "log_loss_skill_pct": round((1.0 - mc_ll / base_ll) * 100.0, 2) if base_ll > 0 else None,
+        "multiclass_brier": round(mc_brier, 4),
+        "base_brier": round(base_brier, 4),
+        "brier_skill_pct": round((1.0 - mc_brier / base_brier) * 100.0, 2) if base_brier > 0 else None,
+    }
+
+
 def run_reevaluate_all_models(
     start: str = "2026-11-25",
     end: str = "2026-12-30",
     apply_mode: bool = False,
     snapshot_json: Optional[str] = None,
+    write_cleaned_snapshot: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     All-Model (`v1.2` + `v1.0`/`shadow_v1_0`) point-in-time historical re-evaluation over cleaned
@@ -812,6 +1134,21 @@ def run_reevaluate_all_models(
         "retire_srms": False,
         "passive_exotics": False,
     }
+    # 2x2 diagnostic ablation configs (strictly read-only in-memory diagnostics — ZERO weight file edits!)
+    v10_benter_cfg = {
+        **load_factor_weights_v1(),
+        "pricing_mode": "benter_log_pool",
+        "benter_a": v12_cfg.get("benter_a", 1.03),
+        "benter_b": v12_cfg.get("benter_b", 0.24),
+        "benter_composite_center": v12_cfg.get("benter_composite_center", 50.0),
+        "benter_composite_scale": v12_cfg.get("benter_composite_scale", 10.0),
+        "max_win_odds": MAX_WIN_ODDS_V1_2,
+    }
+    v12_legacy_cfg = {
+        **v12_cfg,
+        "pricing_mode": "legacy_72_28",
+        "max_win_odds": MAX_WIN_ODDS_V1_2,
+    }
 
     meeting_by_key: Dict[Tuple[str, str], Dict[str, Any]] = {}
     for m in meetings:
@@ -850,6 +1187,10 @@ def run_reevaluate_all_models(
         "news_scrub_reasons": Counter(),
         "jcr_neutralized": 0,
         "trainer_form_relabeled": 0,
+        "market_fluc_adjusted": 0,
+        "injury_history_repaired": 0,
+        "nodata_factors_repaired": 0,
+        "pronouns_fixed": 0,
         "duplicate_audit_23pt_stripped": 0,
         "prob_drift_races_before": 0,
         "prob_drift_races_after": 0,
@@ -878,14 +1219,27 @@ def run_reevaluate_all_models(
         "v12_live_after": [],
         "v10_all_before": [],
         "v10_all_after": [],
+        "v10_all_after_15cap": [],
         "v10_live_before": [],
         "v10_live_after": [],
+        "v10_live_after_15cap": [],
+    }
+    ablation_eval: Dict[str, Dict[str, List[Dict[str, Any]]]] = {
+        k: {"all": [], "live": []}
+        for k in ("v10_legacy", "v10_legacy_15cap", "v10_benter", "v12_legacy", "v12_benter")
+    }
+    ablation_mc: Dict[str, Dict[str, List[Dict[str, Any]]]] = {
+        k: {"all": [], "live": []}
+        for k in ("v10_legacy", "v10_benter", "v12_legacy", "v12_benter")
     }
     patches: List[Tuple[str, str, Dict[str, Any]]] = []
     updated_v12_races_by_meeting: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
     updated_v10_races_by_meeting: Dict[Tuple[str, str], List[Dict[str, Any]]] = defaultdict(list)
     sample_flips_v12: List[Dict[str, Any]] = []
     sample_flips_v10: List[Dict[str, Any]] = []
+    market_fluc_deltas: List[Dict[str, Any]] = []
+    cleaned_races_out: List[Dict[str, Any]] = []
+    cleaned_setts_out: List[Dict[str, Any]] = []
 
     for mkey, m_races in sorted(races_by_meeting.items()):
         m_date, m_slug = mkey
@@ -950,13 +1304,24 @@ def run_reevaluate_all_models(
                         stats["scratched_nonzero_prob_before"] += 1
 
             # 1) Clean all runners' locked_audit_23pt identically for BOTH models
+            ded_ctx = compute_race_market_deduction_context(
+                [sr for sr in orig_srs if isinstance(sr, dict) and not sr.get("is_scratched") and int(sr.get("runner_number") or 0) not in scratched_set],
+                race.get("scratched_runners") or [],
+            )
             cleaned_runners: List[Dict[str, Any]] = []
             for sr in orig_srs:
                 if not isinstance(sr, dict):
                     continue
                 rn_i = int(sr.get("runner_number") or 0)
                 c_sr = _clean_runner_audit(
-                    sr, race, meeting_clones, intel_yt_text, intel_news_text, stats
+                    sr,
+                    race,
+                    meeting_clones,
+                    intel_yt_text,
+                    intel_news_text,
+                    stats,
+                    ded_ctx=ded_ctx,
+                    market_fluc_deltas=market_fluc_deltas,
                 )
                 if rn_i in scratched_set or c_sr.get("is_scratched"):
                     c_sr["is_scratched"] = True
@@ -1018,13 +1383,16 @@ def run_reevaluate_all_models(
                     rp.pop("audit_23pt", None)
                 persisted_runners.append(rp)
 
-            # Check stored race_preview sync vs new Top 4 -> clear out-of-sync previews so deterministic 1->2->3->4 renders cleanly!
+            # Check stored race_preview sync vs new Top 4 (also clear em-dash stitched previews)
             clear_stale_preview = False
             if str(race.get("race_preview") or "").strip():
                 stats["race_previews_total"] += 1
+                raw_prev = str(race.get("race_preview") or "")
                 new_top4 = [int(r["runner_number"]) for r in v12_final_active[:4]]
-                if _is_preview_out_of_sync(race, new_top4) or not GeminiBatchAnalyzer.validate_race_preview_against_top4(
-                    str(race.get("race_preview") or ""), v12_final_active[:4]
+                if (
+                    _is_preview_out_of_sync(race, new_top4)
+                    or not GeminiBatchAnalyzer.validate_race_preview_against_top4(raw_prev, v12_final_active[:4])
+                    or " — " in raw_prev
                 ):
                     stats["race_previews_out_of_sync_after"] += 1
                     stats["race_previews_cleared"] += 1
@@ -1074,6 +1442,13 @@ def run_reevaluate_all_models(
                 race_patch["race_preview"] = None
             if not race.get("pre_audit_fix_original"):
                 race_patch["pre_audit_fix_original"] = {
+                    "pre_fix_v1_2_win_selection": copy.deepcopy(race.get("win_selection")),
+                    "pre_fix_shadow_v1_0_win_selection": copy.deepcopy(orig_shadow_win),
+                    "reevaluated_at_utc": now_iso,
+                    "reevaluation_reason": REEVALUATION_REASON,
+                }
+            if not race.get("pre_fix_v2_original"):
+                race_patch["pre_fix_v2_original"] = {
                     "pre_fix_v1_2_win_selection": copy.deepcopy(race.get("win_selection")),
                     "pre_fix_shadow_v1_0_win_selection": copy.deepcopy(orig_shadow_win),
                     "reevaluated_at_utc": now_iso,
@@ -1233,6 +1608,74 @@ def run_reevaluate_all_models(
                         "reevaluation_reason": REEVALUATION_REASON,
                     }
 
+                # Also track v1.0 Shadow filtered strictly to $1.50-$15.00 + 2x2 diagnostic ablation (read-only!)
+                v10_new_wa = new_v10_s.get("win_all") if isinstance(new_v10_s.get("win_all"), dict) else {}
+                v10_live_odds = float(v10_new_wa.get("live_price") or v10_new_wa.get("settled_odds") or 0.0) if v10_new_wa else 0.0
+                v10_after_rec_15 = (
+                    rec_v10_after
+                    if (rec_v10_after.get("staked") and 1.50 <= v10_live_odds <= MAX_WIN_ODDS_V1_2)
+                    else {"staked": False}
+                )
+                eval_buckets["v10_all_after_15cap"].append(v10_after_rec_15)
+                if is_live_v12:
+                    eval_buckets["v10_live_after_15cap"].append(v10_after_rec_15)
+
+                # Multiclass winner set for exact v1.2 ∩ v1.0 shared-race full-field scoring
+                pos_map_mc = _finish_position_map(race.get("results") or [])
+                winner_rns = {rn for rn, pos in pos_map_mc.items() if pos == 1 and rn not in scratched_set}
+                if winner_rns and len(v12_final_active) >= 2 and len(v10_final_active) >= 2:
+                    ablation_eval["v10_legacy"]["all"].append(rec_v10_after)
+                    ablation_eval["v10_legacy_15cap"]["all"].append(v10_after_rec_15)
+                    ablation_eval["v12_benter"]["all"].append(rec_v12_after)
+                    v12_mc_entry = {
+                        "probs": {int(r["runner_number"]): float((r.get("probabilities") or {}).get("win") or 0.0) for r in v12_final_active},
+                        "winners": winner_rns,
+                    }
+                    v10_mc_entry = {
+                        "probs": {int(r["runner_number"]): float((r.get("probabilities") or {}).get("win") or 0.0) for r in v10_final_active},
+                        "winners": winner_rns,
+                    }
+                    ablation_mc["v12_benter"]["all"].append(v12_mc_entry)
+                    ablation_mc["v10_legacy"]["all"].append(v10_mc_entry)
+                    if is_live_v12:
+                        ablation_eval["v10_legacy"]["live"].append(rec_v10_after)
+                        ablation_eval["v10_legacy_15cap"]["live"].append(v10_after_rec_15)
+                        ablation_eval["v12_benter"]["live"].append(rec_v12_after)
+                        ablation_mc["v12_benter"]["live"].append(v12_mc_entry)
+                        ablation_mc["v10_legacy"]["live"].append(v10_mc_entry)
+
+                    # Off-diagonal cells of 2x2 ablation (v1.0 weights + benter_log_pool, v1.2 weights + legacy_72_28)
+                    for ab_key, ab_cfg, ab_base_runners, ab_is_v12 in (
+                        ("v10_benter", v10_benter_cfg, v10_rescored_prelock, True),
+                        ("v12_legacy", v12_legacy_cfg, v12_rescored_prelock, True),
+                    ):
+                        ab_work = {**race, "model_version": ab_key, "scored_runners": copy.deepcopy(ab_base_runners)}
+                        ab_priced = price_and_generate_bets(ab_work, weights_cfg=ab_cfg)
+                        ab_act = [r for r in ab_work["scored_runners"] if not r.get("is_scratched")]
+                        ab_sum = sum(float((r.get("probabilities") or {}).get("win") or 0.0) for r in ab_act)
+                        ab_probs = {
+                            int(r["runner_number"]): (float((r.get("probabilities") or {}).get("win") or 0.0) / ab_sum if ab_sum > 0 else 0.0)
+                            for r in ab_act
+                        }
+                        ab_settled, _ = _re_settle_single_model(
+                            race=race,
+                            orig_model_block=orig_sett,
+                            priced=ab_priced,
+                            rescored_runners=ab_act,
+                            scratched_set=scratched_set,
+                            model_version=ab_key,
+                            state=r_state,
+                            is_v12=ab_is_v12,
+                        )
+                        ab_wa = ab_settled.get("win_all") if isinstance(ab_settled.get("win_all"), dict) else {}
+                        ab_rn = int(ab_wa.get("runner_number") or 0) if ab_wa else 0
+                        ab_rec = _extract_eval_rec(ab_wa, ab_probs.get(ab_rn), r_state)
+                        ablation_eval[ab_key]["all"].append(ab_rec)
+                        ablation_mc[ab_key]["all"].append({"probs": ab_probs, "winners": winner_rns})
+                        if is_live_v12:
+                            ablation_eval[ab_key]["live"].append(ab_rec)
+                            ablation_mc[ab_key]["live"].append({"probs": ab_probs, "winners": winner_rns})
+
                 # Mirror updated settlement summary on race doc too
                 race_patch["settlement"] = {
                     **(race.get("settlement") or {}),
@@ -1246,8 +1689,12 @@ def run_reevaluate_all_models(
                     "shadow_v1_0": new_v10_s,
                 }
                 patches.append(("settlements", s_doc_id, sett_patch))
+                if write_cleaned_snapshot:
+                    cleaned_setts_out.append({**orig_sett, **sett_patch})
 
             patches.append(("races", rid, race_patch))
+            if write_cleaned_snapshot:
+                cleaned_races_out.append({**race, **race_patch})
 
     # 5) Re-evaluate Quaddies (safely update shadow_v1_0 on the 70 quaddies that have it; skip 49 without cleanly)
     for qs in quaddie_setts:
@@ -1285,6 +1732,25 @@ def run_reevaluate_all_models(
     # 6) Commit ONLY when apply_mode=True (chunks <= 40 ops AND <= 2.5 MiB via _common.commit_patches)
     written = commit_patches(store, patches) if apply_mode else 0
 
+    if write_cleaned_snapshot:
+        out_p = Path(os.path.expanduser(write_cleaned_snapshot)).resolve()
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        snap_payload = {
+            "exported_at_utc": now_iso,
+            "mode": "dry_run_cleaned_preview",
+            "collections": {
+                "meetings": meetings,
+                "races": cleaned_races_out,
+                "settlements": cleaned_setts_out,
+            },
+        }
+        raw_b = json.dumps(snap_payload, separators=(",", ":"), default=str).encode("utf-8")
+        if str(out_p).endswith(".gz"):
+            with gzip.open(out_p, "wb", compresslevel=6) as gz:
+                gz.write(raw_b)
+        else:
+            out_p.write_bytes(raw_b)
+
     metrics = {k: _compute_metrics_bucket(v) for k, v in eval_buckets.items()}
     zero_payout_total = sum(
         m["zero_payout_winners"]
@@ -1292,9 +1758,37 @@ def run_reevaluate_all_models(
         if k.endswith("_after")
     )
 
+    ablation_2x2 = {}
+    for split in ("all", "live"):
+        ablation_2x2[split] = {
+            "v10_weights_legacy_72_28_uncapped": {
+                **_compute_metrics_bucket(ablation_eval["v10_legacy"][split]),
+                **_compute_multiclass_metrics(ablation_mc["v10_legacy"][split]),
+            },
+            "v10_weights_legacy_72_28_15cap": {
+                **_compute_metrics_bucket(ablation_eval["v10_legacy_15cap"][split]),
+                **_compute_multiclass_metrics(ablation_mc["v10_legacy"][split]),
+            },
+            "v10_weights_benter_log_pool": {
+                **_compute_metrics_bucket(ablation_eval["v10_benter"][split]),
+                **_compute_multiclass_metrics(ablation_mc["v10_benter"][split]),
+            },
+            "v12_weights_legacy_72_28": {
+                **_compute_metrics_bucket(ablation_eval["v12_legacy"][split]),
+                **_compute_multiclass_metrics(ablation_mc["v12_legacy"][split]),
+            },
+            "v12_weights_benter_log_pool": {
+                **_compute_metrics_bucket(ablation_eval["v12_benter"][split]),
+                **_compute_multiclass_metrics(ablation_mc["v12_benter"][split]),
+            },
+        }
+
+    market_fluc_deltas.sort(key=lambda x: abs(float(x.get("delta") or 0.0)), reverse=True)
+
     return {
         "mode": "APPLY" if apply_mode else "DRY_RUN",
         "date_range": f"{start}..{end}",
+        "eval_scoring_definition": "metrics_before_after log_loss/brier are binary #1-pick scores; ablation_2x2 includes full-field multiclass_log_loss & multiclass_brier + skill vs base win rate on exact shared v1.2 ∩ v1.0 race intersection.",
         "patches_prepared": len(patches),
         "patches_written": written,
         "cleaning_stats": {
@@ -1306,6 +1800,8 @@ def run_reevaluate_all_models(
         },
         "zero_payout_winners_after": zero_payout_total,
         "metrics_before_after": metrics,
+        "ablation_2x2": ablation_2x2,
+        "top_15_market_fluc_changes": market_fluc_deltas[:15],
         "sample_flips_v12": sample_flips_v12,
         "sample_flips_v10": sample_flips_v10,
     }
@@ -1318,6 +1814,11 @@ def main() -> None:
     p.add_argument("--start", default="2026-11-25")
     p.add_argument("--end", default="2026-12-30")
     p.add_argument("--snapshot-json", default=None, help="Optional local .json or .json.gz backup snapshot.")
+    p.add_argument(
+        "--write-cleaned-snapshot",
+        default=None,
+        help="Optional local .json.gz path to dump the dry-run cleaned snapshot for offline invariant auditing (0 Firestore writes).",
+    )
     p.add_argument("--dry-run", action="store_true", help="Preview full diff table with 0 Firestore writes (default).")
     p.add_argument("--apply", action="store_true", help="Commit patches to Firestore (<=40 ops / <=2.5 MiB batches).")
     args = p.parse_args()
@@ -1328,6 +1829,7 @@ def main() -> None:
         end=args.end,
         apply_mode=apply_mode,
         snapshot_json=args.snapshot_json,
+        write_cleaned_snapshot=args.write_cleaned_snapshot,
     )
     print(json.dumps(res, indent=2, default=str))
 

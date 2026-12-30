@@ -16,7 +16,7 @@ import {
   type FormGroupName,
 } from '../lib/plainLabels';
 import { computeRaceNoVigEdges } from '../lib/modelMetrics';
-import { buildRunnerSelectionBlurb } from '../lib/topFour';
+import { buildRunnerSelectionBlurb, normalizeRunnerGenderPronouns } from '../lib/topFour';
 import { JockeySilk } from './JockeySilk';
 import { RecentStartsList } from './RecentStartsList';
 
@@ -82,7 +82,7 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
   const currentPrice = runner.live_win > 1 ? runner.live_win : null;
   const formStr = formatFormString(runner.last_twenty_starts);
 
-  const marketMove = classifyRunnerMarketMove(runner, race?.scored_runners);
+  const marketMove = classifyRunnerMarketMove(runner, race?.scored_runners, race?.scratched_runners);
   const flucChain = formatRunnerFlucStrip(runner);
   const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 6 });
   const isLockedOrResulted = Boolean(
@@ -94,7 +94,16 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
   const noVigEdge = race?.scored_runners?.length
     ? computeRaceNoVigEdges(race.scored_runners).get(runner.runner_number) ?? null
     : null;
-  const aiNoteTrimmed = (runner.ai_note || '').trim();
+  const aiNoteTrimmed = normalizeRunnerGenderPronouns((runner.ai_note || '').trim(), runner.sex);
+  const winProbPct = runner.probabilities.win * 100;
+  const winProbLabel =
+    winProbPct > 0 && winProbPct < 0.5 ? '<1%' : `${Math.round(winProbPct)}%`;
+  const hasAdjOpen = Boolean(
+    marketMove.effectiveDeductionCents > 0 &&
+      marketMove.openingWinRaw !== null &&
+      marketMove.openingWinAdj !== null &&
+      Math.abs(marketMove.openingWinRaw - marketMove.openingWinAdj) >= 0.02
+  );
   const fullFormBlurbRaw = buildRunnerSelectionBlurb(runner, {
     trackCondition: race?.track_condition,
     excludeAiNote: Boolean(aiNoteTrimmed),
@@ -143,17 +152,25 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
                 Form Breakdown
                 {race ? ` · ${race.meeting_name} R${race.race_number}` : ''}
               </div>
-              <h3 className="font-display truncate text-xl font-bold tracking-wide text-white">
+              <h3 className="font-display text-xl font-bold leading-tight tracking-wide text-white">
                 {runner.runner_number}. {runner.name}{' '}
                 <span className="font-sans text-xs font-normal text-white/75">({runner.barrier})</span>
               </h3>
-              <p className="truncate text-xs text-white/80">
-                {normalizePersonName(runner.jockey) || 'TBC'} · {normalizePersonName(runner.trainer) || 'TBC'} ·{' '}
-                <span className="tabular-nums">
+              <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-snug text-white/80">
+                <span>{normalizePersonName(runner.jockey) || 'TBC'}</span>
+                <span aria-hidden="true">·</span>
+                <span>{normalizePersonName(runner.trainer) || 'TBC'}</span>
+                <span aria-hidden="true">·</span>
+                <span className="whitespace-nowrap tabular-nums">
                   {runner.weight_carried.toFixed(1)}kg
                   {runner.apprentice_claim_kg > 0 ? ` (-${runner.apprentice_claim_kg}kg)` : ''}
                 </span>
-                {formStr ? ` · ${formStr}` : ''}
+                {formStr && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span className="whitespace-nowrap font-mono text-[11px]">{formStr}</span>
+                  </>
+                )}
               </p>
             </div>
           </div>
@@ -230,27 +247,47 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
           </div>
 
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2 text-[11px] text-[var(--ink-muted)] tabular-nums">
-            <span title={marketMove.tooltip}>
-              Market move:{' '}
-              <strong
-                data-testid="drawer-market-move"
-                className={
-                  marketMove.direction === 'firming'
-                    ? 'text-[var(--pos)]'
-                    : marketMove.direction === 'drifting'
-                    ? 'text-[var(--neg)]'
-                    : 'text-[var(--ink)]'
-                }
-              >
-                {marketMove.drawerLabel}
-                {Math.abs(marketMove.movePct) >= 1
-                  ? ` (${marketMove.movePct > 0 ? '+' : ''}${marketMove.movePct.toFixed(0)}%)`
-                  : ''}
-              </strong>
+            <span title={marketMove.tooltip} className="inline-flex flex-wrap items-center gap-1.5">
+              <span>
+                {hasAdjOpen ? 'Real move:' : 'Market move:'}{' '}
+                <strong
+                  data-testid="drawer-market-move"
+                  className={
+                    marketMove.direction === 'firming'
+                      ? 'text-[var(--pos)]'
+                      : marketMove.direction === 'drifting'
+                      ? 'text-[var(--neg)]'
+                      : 'text-[var(--ink)]'
+                  }
+                >
+                  {marketMove.drawerLabel}
+                  {Math.abs(marketMove.movePct) >= 1
+                    ? ` (${marketMove.movePct > 0 ? '+' : ''}${Math.round(marketMove.movePct)}%)`
+                    : ''}
+                </strong>
+              </span>
+              {hasAdjOpen && (
+                <span
+                  data-testid="drawer-deduction-chip"
+                  title={`Open $${marketMove.openingWinRaw!.toFixed(2)} adjusted to $${marketMove.openingWinAdj!.toFixed(2)} after ${marketMove.effectiveDeductionCents}¢ official win deductions`}
+                  className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
+                >
+                  adj. ${marketMove.openingWinAdj!.toFixed(2)} · {marketMove.effectiveDeductionCents}¢ scr. ded. removed
+                </span>
+              )}
+              {marketMove.isPriceCapped && (
+                <span
+                  data-testid="drawer-price-capped-chip"
+                  title="Ladbrokes fixed-odds pre-jump price cap ($151.00)"
+                  className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
+                >
+                  Capped $151
+                </span>
+              )}
             </span>
             <span>
               Rating <strong className="text-[var(--ink)]">{runner.composite_score.toFixed(1)}</strong> / 100 · Win{' '}
-              <strong className="text-[var(--ink)]">{(runner.probabilities.win * 100).toFixed(0)}%</strong>
+              <strong data-testid="drawer-win-prob" className="text-[var(--ink)]">{winProbLabel}</strong>
             </span>
           </div>
 

@@ -13,11 +13,18 @@ export interface AuditFactor {
 
 export interface MarketFluc {
   opening_win: number;
+  opening_win_raw?: number;
+  opening_win_adj?: number;
   live_win: number;
   opening_implied_prob: number;
   live_implied_prob: number;
   implied_prob_delta_pct: number;
   fluc_pct: number;
+  real_move_pct?: number;
+  total_win_deduction?: number;
+  effective_deduction_cents?: number;
+  is_price_capped?: boolean;
+  deduction_ratio?: number;
   direction: 'Firmer' | 'Drifter' | 'Steady';
 }
 

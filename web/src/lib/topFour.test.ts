@@ -475,9 +475,9 @@ describe('buildRaceContextNote', () => {
     expect(goodOpeners.size).toBeGreaterThanOrEqual(4);
 
     const preview = buildUnifiedRacePreview(heavyRaces[0], meeting, top4);
-    expect(preview).toContain('#7 Bohemian Angel gets the nod on top — a genuine mare who beat Sir Myka in a G3');
+    expect(preview).toContain('#7 Bohemian Angel gets the nod on top as a genuine mare who beat Sir Myka in a G3');
     expect(preview).not.toContain('. Is a genuine mare');
-    expect(preview).not.toContain('— ,');
+    expect(preview).not.toContain('—');
     expect(preview).not.toContain('SIR MYKA');
     expect(preview).not.toContain('SUNSHINEINMYPOCKET');
     expect(preview).toContain('Sunshineinmypocket');
@@ -593,20 +593,25 @@ describe('buildRaceContextNote', () => {
     const strongRecordMatches = preview.match(/strong record at the class/gi) || [];
     expect(strongRecordMatches.length).toBeLessThanOrEqual(1);
 
-    // Extract the 4 per-runner sentences and verify all 4 angle openings after the runner name are distinct
+    // Extract the 4 per-runner blocks (allowing standalone follow-up sentence instead of em-dash stitching)
+    expect(preview).not.toContain(' — ');
+    const idx1 = preview.indexOf('#1 Alpha Star');
+    const idx2 = preview.indexOf('#2 Jackknife');
+    const idx3 = preview.indexOf('#3 Gamma Express');
+    const idx4 = preview.indexOf('#4 Delta Force');
     const runnerClauses = [
-      preview.match(/#1 Alpha Star[^.]+[.!?]/),
-      preview.match(/#2 Jackknife[^.]+[.!?]/),
-      preview.match(/#3 Gamma Express[^.]+[.!?]/),
-      preview.match(/#4 Delta Force[^.]+[.!?]/),
-    ].map((m) => (m ? m[0] : ''));
+      preview.slice(idx1, idx2).trim(),
+      preview.slice(idx2, idx3).trim(),
+      preview.slice(idx3, idx4).trim(),
+      preview.slice(idx4).trim(),
+    ];
     expect(runnerClauses.every((c) => c.length > 25)).toBe(true);
     const angleStems = runnerClauses.map((c) =>
       c
-        .replace(/^#\d+\s+[A-Za-z\s]+?(?:gets the nod on top(?:\s+and|\s+—|\.)|,\s*who|\s*—)\s*/i, '')
+        .replace(/^#\d+\s+[A-Za-z\s]+?(?:gets the nod on top(?:\s+and|\s+as|\.)|,\s*who|\.)\s*/i, '')
         .toLowerCase()
         .split(/\s+/)
-        .slice(0, 3)
+        .slice(0, 4)
         .join(' ')
     );
     expect(new Set(angleStems).size).toBe(4);
@@ -879,5 +884,18 @@ describe('buildRaceContextNote', () => {
     expect(fixedBlurb).not.toMatch(/eased in early betting/i);
     expect(fixedBlurb).not.toContain('is Backed');
     expect(fixedBlurb).toMatch(/^Slipper Star is backed firmly/i);
+
+    // Gender/pronoun parity + awkward idiom & "a Mdn" cleanups
+    const preciousDelight = makeRunner({
+      runner_number: 7,
+      name: 'Precious Delight',
+      sex: 'G',
+      ai_note: 'Debutante with blinkers applied in a Mdn.',
+      form_comment: 'PRECIOUS DELIGHT (7) makes his debut and his jump-out form is near enough.',
+    });
+    const pdBlurb = buildRunnerSelectionBlurb(preciousDelight);
+    expect(pdBlurb).not.toMatch(/\bdebutante\b/i);
+    expect(pdBlurb).not.toMatch(/\bis near enough\b/i);
+    expect(pdBlurb).toContain('reads well enough');
   });
 });

@@ -340,7 +340,7 @@ export function MobileRaceView({
             activeRace.final_sp_by_runner?.[runner.runner_number as unknown as string];
           const spVal = isResulted && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
           const compositeInt = getDisplayCompositeScore(runner);
-          const marketMove = classifyRunnerMarketMove(runner, activeRace.scored_runners);
+          const marketMove = classifyRunnerMarketMove(runner, activeRace.scored_runners, activeRace.scratched_runners);
           const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 4 });
           const inlineFlucStrip = formatRunnerFlucStrip(runner, { maxPoints: 4 });
           const isUnderMinFloor =

@@ -61,6 +61,29 @@ export function FullFormCard({
 
   const thirdUpVal = formatFormStatValue(fs?.third_up);
   const fourthUpVal = formatFormStatValue(fs?.fourth_up);
+  const hasThirdUpTile = thirdUpVal !== '—';
+  const hasFourthUpTile = fourthUpVal !== '—';
+  const extraPrepCount = (hasThirdUpTile ? 1 : 0) + (hasFourthUpTile ? 1 : 0);
+  // Dynamically fill the entire bottom row cleanly on BOTH 6-col desktop and 4-col mobile!
+  // Preceding desktop slots: 12 (rows 1-2) + 7 + extraPrepCount = 19 + extraPrepCount -> remaining cols = 6 - ((19 + extra) % 6)
+  // extra=0 -> 19 -> rem 1 -> md:col-span-5; extra=1 -> 20 -> rem 2 -> md:col-span-4; extra=2 -> 21 -> rem 3 -> md:col-span-3
+  const formlineMdSpan =
+    extraPrepCount === 0 ? 'md:col-span-5' : extraPrepCount === 1 ? 'md:col-span-4' : 'md:col-span-3';
+  // Preceding mobile slots (all 1-col): 17 + extraPrepCount -> rem mod 4: extra=0 -> 17 (rem 1 -> col-span-3), extra=1 -> 18 (rem 2 -> col-span-2), extra=2 -> 19 (rem 3 -> col-span-1)
+  const formlineMobileSpan =
+    extraPrepCount === 0 ? 'col-span-3' : extraPrepCount === 1 ? 'col-span-2' : 'col-span-1';
+
+  const formatPrepOrdinal = (n: number): string => {
+    if (n === 1) return '1st Up';
+    if (n === 2) return '2nd Up';
+    if (n === 3) return '3rd Up';
+    return `${n}th Up`;
+  };
+  const showPrepHeaderBadge =
+    activePrepNum !== null &&
+    ((activePrepNum === 3 && !hasThirdUpTile) ||
+      (activePrepNum === 4 && !hasFourthUpTile) ||
+      activePrepNum >= 5);
 
   const statTiles: Array<{
     key: string;
@@ -70,12 +93,12 @@ export function FullFormCard({
     mobileValue?: string;
     highlight?: boolean;
     formlineSlot?: boolean;
-    mdSpan?: string;
+    spanClass?: string;
   }> = [
-    { key: 'career', label: 'Career', value: career.careerText, mdSpan: 'md:col-span-2' },
+    { key: 'career', label: 'Career', value: career.careerText, spanClass: 'md:col-span-2' },
     { key: 'win', label: 'Win', value: career.winPctText },
     { key: 'place', label: 'Place', value: career.placePctText },
-    { key: 'prize', label: 'Prizemoney', value: career.prizeMoneyText, mdSpan: 'md:col-span-2' },
+    { key: 'prize', label: 'Prizemoney', value: career.prizeMoneyText, spanClass: 'md:col-span-2' },
     { key: 'avg', label: 'Avg $', value: career.avgPrizeText },
     { key: 'track', label: 'Track', value: formatFormStatValue(fs?.track), highlight: true },
     { key: 'distance', label: 'Distance', value: formatFormStatValue(fs?.distance), highlight: true },
@@ -84,10 +107,10 @@ export function FullFormCard({
     { key: 'jcky_trnr', label: 'Jcky/Trnr', value: jckyTrnrVal },
     { key: 'first_up', label: '1st Up', value: formatFormStatValue(fs?.first_up), highlight: activePrepNum === 1 },
     { key: 'second_up', label: '2nd Up', value: formatFormStatValue(fs?.second_up), highlight: activePrepNum === 2 },
-    ...(thirdUpVal !== '—'
+    ...(hasThirdUpTile
       ? [{ key: 'third_up', label: '3rd Up', value: thirdUpVal, highlight: activePrepNum === 3 }]
       : []),
-    ...(fourthUpVal !== '—'
+    ...(hasFourthUpTile
       ? [{ key: 'fourth_up', label: '4th Up', value: fourthUpVal, highlight: activePrepNum === 4 }]
       : []),
     { key: 'firm', label: 'Firm', value: formatFormStatValue(fs?.firm), highlight: activeCondKey === 'firm' },
@@ -102,7 +125,7 @@ export function FullFormCard({
       value: `${compositeInt} / 100 · Rated $${runner.rated_price.toFixed(2)}`,
       mobileValue: `${compositeInt} / 100`,
       formlineSlot: true,
-      mdSpan: 'md:col-span-3',
+      spanClass: `${formlineMobileSpan} ${formlineMdSpan}`,
     },
   ];
 
@@ -197,7 +220,17 @@ export function FullFormCard({
       {/* 3. Career & Conditions Stat Grid (6-col Desktop / 4-col Mobile) */}
       <div>
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-          <span>Career &amp; Conditions Profile</span>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span>Career &amp; Conditions Profile</span>
+            {showPrepHeaderBadge && activePrepNum !== null && (
+              <span
+                data-testid="today-prep-stage-badge"
+                className="rounded border border-[var(--rated-border)]/60 bg-[var(--rated-bg)] px-1.5 py-0.5 text-[9.5px] font-bold normal-case tracking-normal text-[var(--rated-text)]"
+              >
+                Today: {formatPrepOrdinal(activePrepNum)}
+              </span>
+            )}
+          </div>
           <span className="normal-case tracking-normal text-[10.5px]">
             Highlighted = today&apos;s track, distance, prep &amp; going
           </span>
@@ -210,7 +243,7 @@ export function FullFormCard({
               key={t.key}
               data-testid={`stat-tile-${t.key}`}
               data-highlighted={isHighlighted ? 'true' : 'false'}
-              className={`min-w-0 rounded border px-2 py-1.5 tabular-nums ${t.mdSpan || ''} ${
+              className={`min-w-0 rounded border px-2 py-1.5 tabular-nums ${t.spanClass || ''} ${
                 t.formlineSlot
                   ? 'border-[var(--rated-border)] bg-[var(--rated-bg)]'
                   : isHighlighted
@@ -317,20 +350,6 @@ export function FullFormCard({
           singleLineDesktop
           expandableDetails
         />
-      </div>
-
-      {/* Footer action to open full 25-factor audit drawer */}
-      <div className="flex justify-end">
-        <button
-          type="button"
-          onClick={(e) => {
-            e.stopPropagation();
-            onOpenBreakdown(runner);
-          }}
-          className="inline-flex min-h-[32px] items-center font-semibold text-[var(--rated-text)] hover:underline"
-        >
-          Full Breakdown →
-        </button>
       </div>
     </div>
   );
