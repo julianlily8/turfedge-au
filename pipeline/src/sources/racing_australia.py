@@ -277,7 +277,9 @@ _CLASS_CODE_PATTERNS: Tuple[Tuple[re.Pattern[str], Any], ...] = (
     (re.compile(r"(?<![A-Za-z0-9])NMW(?![A-Za-z0-9])", re.I), lambda _m: "NMW"),
     (re.compile(r"(?<![A-Za-z0-9])(?:RS)?1MW(?![A-Za-z0-9])", re.I), lambda _m: "1MW"),
     (re.compile(r"(?<![A-Za-z0-9])(?:RS)?2MW(?![A-Za-z0-9])", re.I), lambda _m: "2MW"),
-    (re.compile(r"(?<![A-Za-z0-9])PLATE(?![A-Za-z0-9])", re.I), lambda _m: "PLATE"),
+    # WA Westspeed Platinum abbreviated as "Westspeed Plat" (keep distinct from 2YO/3YO Plate)
+    (re.compile(r"(?<![A-Za-z0-9])WESTSPEED\s+PLAT(?:INUM)?(?![A-Za-z0-9])", re.I), lambda _m: "WESTSPEED PLAT"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:PLATE|PLAT)(?![A-Za-z0-9])", re.I), lambda _m: "PLATE"),
     (re.compile(r"(?<![A-Za-z0-9])SW(?![A-Za-z0-9])", re.I), lambda _m: "SW"),
     (re.compile(r"\bRESTRICTED\s+QTIS\b", re.I), lambda _m: "RST QTIS"),
 )

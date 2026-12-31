@@ -74,6 +74,14 @@ export function formatRecentStartClassDisplay(st: RecentStart): RecentStartClass
     tooltipBits.push(
       'RL: Restricted Listed race (distinct from open Listed / LR black-type races).'
     );
+  } else if (/\b(?:LR|Listed)\b/i.test(pillText)) {
+    tooltipBits.push(
+      'Listed (LR): Open Listed black-type race (one tier below Group 3 — distinct from Restricted Listed / RL).'
+    );
+  } else if (/\bWESTSPEED\s+PLAT\b/i.test(pillText)) {
+    tooltipBits.push(
+      'Westspeed Platinum: WA restricted-scheme race for Westspeed Platinum-nominated horses.'
+    );
   } else if (/\b0MWLY\b/i.test(pillText)) {
     tooltipBits.push(
       '0MWLY: No Metropolitan Wins in the Last Year (WA restricted-class race).'

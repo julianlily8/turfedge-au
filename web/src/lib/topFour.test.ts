@@ -220,7 +220,8 @@ describe('cleanEditorialBlurb & Sportsbet-style buildRunnerSelectionBlurb', () =
 
     const blurb = buildRunnerSelectionBlurb(jackknife, { trackCondition: 'Good4' });
     expect(blurb).toMatch(/^Jackknife has been building through the campaign/);
-    expect(blurb).toContain('Backed firmly in early betting from $7.50 into $6.00.');
+    expect(blurb).toMatch(/\$7\.50 into \$6\.00/);
+    expect(blurb).toMatch(/(?:Backed firmly|Solid market support|Well supported|Met with strong)/i);
     expect(blurb).not.toContain('JACKKNIFE');
     expect(blurb).not.toContain('Bayes SR');
     expect(blurb).not.toMatch(/\(\d+\.\d\/10\)/);
@@ -657,9 +658,9 @@ describe('buildRaceContextNote', () => {
     const jasorBlurb = buildRunnerSelectionBlurb(elJasor);
     const kickBlurb = buildRunnerSelectionBlurb(kickOn);
 
-    expect(tapilBlurb).toContain('One win from 10 recent starts');
+    expect(tapilBlurb).toMatch(/(?:one win|a victory|scored once).+10 recent starts/i);
     expect(tapilBlurb).not.toMatch(/consistent/i);
-    expect(jasorBlurb).toContain('Limited placed form (2 placings from 9 recent starts)');
+    expect(jasorBlurb).toMatch(/(?:placed 2 times|2 placings).+9 recent starts/i);
     expect(jasorBlurb).not.toMatch(/consistent/i);
     expect(jasorBlurb).toContain('Deagon');
     expect(jasorBlurb).not.toContain('DEAG');
@@ -886,7 +887,7 @@ describe('buildRaceContextNote', () => {
     const fixedBlurb = buildRunnerSelectionBlurb(firmerConflict);
     expect(fixedBlurb).not.toMatch(/eased in early betting/i);
     expect(fixedBlurb).not.toContain('is Backed');
-    expect(fixedBlurb).toMatch(/^Slipper Star is backed firmly/i);
+    expect(fixedBlurb).toMatch(/^Slipper Star (?:is backed firmly|is well supported|is met with strong|solid market support)/i);
 
     // Gender/pronoun parity + awkward idiom & "a Mdn" cleanups
     const preciousDelight = makeRunner({
@@ -939,5 +940,131 @@ describe('buildRaceContextNote', () => {
       expect(p).not.toContain('14th');
     }
     expect(new Set(previews).size).toBeGreaterThanOrEqual(3);
+  });
+
+  it('rotates back-to-back fallback phrases, removes colon-fragment leads, calibrates firming, fixes grammar & apostrophe casing, and refines trip splits', () => {
+    const mStub = {
+      meeting_slug: 'ascot',
+      display_name: 'Ascot',
+      track_condition: 'Good4',
+      rail_position: 'True',
+    } as unknown as MeetingDoc;
+
+    // 1. Back-to-back fallback races (R1..R6) never repeat identical openers and contain zero colon-fragment leads
+    const mkBaseField = (prefix: string) => [
+      makeRunner({
+        runner_number: 1,
+        name: `${prefix} Silver Bullet`,
+        last_twenty_starts: '4x7913', // 5 starts: 1W-1P (display slice 'x7913' hides 4)
+        opening_win: 7.0,
+        live_win: 6.5, // ~7.1% modest firm -> MUST NOT say "backed firmly"
+        market_fluc: {
+          opening_win: 7.0,
+          live_win: 6.5,
+          opening_implied_prob: 14.3,
+          live_implied_prob: 15.4,
+          implied_prob_delta_pct: 1.1,
+          real_move_pct: 7.7,
+          fluc_pct: 7.7,
+          direction: 'Firmer',
+        },
+        audit_23pt: [
+          {
+            key: 'class_track_distance',
+            label: 'Class, Track & Distance',
+            category: 'Perf',
+            weight: 8,
+            score: 5.5,
+            weighted_points: 4.4,
+            has_data: true,
+            populated: true,
+            reason: '1W-1P from last 5 recent starts (Win 20%).',
+          },
+        ],
+      }),
+      makeRunner({
+        runner_number: 2,
+        name: `${prefix} Seethru`,
+        form_stats: { distance: '6: 1-0-2' },
+      }),
+      makeRunner({
+        runner_number: 7,
+        name: `${prefix} Thailess`,
+        last_twenty_starts: '26x168', // 5 starts: 1W-1P (display slice '6x168' hides 2)
+        audit_23pt: [
+          {
+            key: 'class_track_distance',
+            label: 'Class, Track & Distance',
+            category: 'Perf',
+            weight: 8,
+            score: 5.4,
+            weighted_points: 4.3,
+            has_data: true,
+            populated: true,
+            reason: '1W-1P from last 5 recent starts (Win 20%).',
+          },
+        ],
+      }),
+      makeRunner({
+        runner_number: 9,
+        name: `${prefix} Crickwood`,
+        opening_win: 6.0,
+        live_win: 4.5, // 25% strong firm
+        market_fluc: {
+          opening_win: 6.0,
+          live_win: 4.5,
+          opening_implied_prob: 16.7,
+          live_implied_prob: 22.2,
+          implied_prob_delta_pct: 5.5,
+          real_move_pct: 33.3,
+          fluc_pct: 33.3,
+          direction: 'Firmer',
+        },
+      }),
+    ];
+
+    const openers: string[] = [];
+    const allPreviews: string[] = [];
+    for (let rn = 1; rn <= 6; rn++) {
+      const runners = mkBaseField(`R${rn}`);
+      const prev = buildUnifiedRacePreview(
+        {
+          race_id: `asct-r${rn}`,
+          meeting_slug: 'ascot',
+          race_number: rn,
+          name: 'BM66',
+          distance: 1400,
+          track_condition: 'Good4',
+          scored_runners: runners,
+        } as unknown as RaceDoc,
+        mStub,
+        runners
+      );
+      allPreviews.push(prev);
+      openers.push(prev.split(/(?<=[.!?])\s+/)[0]);
+      // Zero choppy colon-fragment leads
+      expect(prev).not.toMatch(/(?:Can figure strongly|Has knockout appeal|Enters calculations|Has claims too|Could sneak into the finish|Adds depth to the quartet|Worth including in multiples|Capable of running a race at odds):/i);
+      // Modest $7.00 -> $6.50 move never says "backed firmly"
+      expect(prev).not.toMatch(/backed firmly[^.]*\$7\.00/i);
+    }
+    // 6 consecutive races have 6 distinct openers!
+    expect(new Set(openers).size).toBe(6);
+    // Trip split 6: 1-0-2 renders "1 win and 2 thirds from 6 at the trip" (NOT "proven at the trip with 1 win from 6 attempts")
+    expect(allPreviews.some((p) => /1 win and 2 thirds from 6 at the trip/i.test(p))).toBe(true);
+    expect(allPreviews.every((p) => !/proven at the trip with 1 win from 6 attempts/i.test(p))).toBe(true);
+
+    // 2. Grammar fix + guaranteed uppercase RUNNER COMMENTS start + apostrophe casing
+    const patchyRunner = makeRunner({
+      runner_number: 4,
+      name: "They'reallsisters",
+      last_twenty_starts: '78905',
+      form_comment: "Consistent recent form but capable of improvement after chasing THEY'REALLSISTERS home.",
+    });
+    const blurb = buildRunnerSelectionBlurb(patchyRunner);
+    expect(blurb[0]).toBe(blurb[0].toUpperCase());
+    expect(blurb).not.toMatch(/^mixed recent form but capable/i);
+    expect(blurb).toContain("They'reallsisters");
+    expect(blurb).not.toContain("They'Reallsisters");
+    expect(normalizeUpstreamAllCaps("THEY'REALLSISTERS AND O'DONNELL")).toBe("They'reallsisters and O'Donnell");
   });
 });

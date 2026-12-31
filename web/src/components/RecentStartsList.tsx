@@ -7,7 +7,12 @@ import {
   groupStartsByPrep,
   mapLegacyTrialsToRecentStarts,
 } from '../lib/recentStarts';
-import { formatFormString, formatTrackCondition, normalizePersonName } from '../lib/plainLabels';
+import {
+  formatFormString,
+  formatTrackCondition,
+  normalizeApostropheCasing,
+  normalizePersonName,
+} from '../lib/plainLabels';
 import {
   buildRaLongFormUrl,
   expandVenueCode,
@@ -46,7 +51,7 @@ function formatInRunning(st: RecentStart): string | null {
 }
 
 function formatPlacedHorse(name?: string, weightKg?: number): string | null {
-  const cleaned = (name || '').trim();
+  const cleaned = normalizeApostropheCasing(name);
   if (!cleaned) return null;
   if (weightKg !== undefined && Number.isFinite(weightKg) && weightKg > 0) {
     return `${cleaned} (${weightKg.toFixed(1)}kg)`;

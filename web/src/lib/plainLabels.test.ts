@@ -18,10 +18,12 @@ import {
   formatTrackCondition,
   getFormGroupForFactor,
   getPlainFactorLabel,
+  getRunnerDisplayFlucSteps,
   getRunnerFlucSteps,
   getRunnerIntermediateFlucSteps,
   getRunnerSingleTag,
   normalizeAllCapsSireNames,
+  normalizeApostropheCasing,
   normalizePersonName,
 } from './plainLabels';
 import type { ScoredRunner } from './types';
@@ -455,5 +457,31 @@ describe('Formline plain-English helpers & deterministic silks', () => {
     expect(bd3Move.openingWinAdj).toBe(2.89);
     expect(bd3Move.movePct).toBeCloseTo(-15.0, 1);
     expect(bd3Move.direction).toBe('drifting');
+
+    // Apostrophe casing normalization preserves O'/D'/L'/M' while fixing They'Reallsisters / Don'T / King'S
+    expect(normalizeApostropheCasing("They'Reallsisters")).toBe("They'reallsisters");
+    expect(normalizeApostropheCasing("Don'T Stop")).toBe("Don't Stop");
+    expect(normalizeApostropheCasing("King'S Gambit")).toBe("King's Gambit");
+    expect(normalizeApostropheCasing("I'M Ready")).toBe("I'm Ready");
+    expect(normalizeApostropheCasing("O'Donnell")).toBe("O'Donnell");
+    expect(normalizeApostropheCasing("M'Lady")).toBe("M'Lady");
+
+    // #5 Don Diego De Vega fluc display: OPEN $10.00 -> $11.00 -> $10.00 -> MARKET $11.00 never clips live drift back to $11.00
+    const donDiego = {
+      opening_win: 10.0,
+      live_win: 11.0,
+      price_flucs: [10.0, 11.0, 10.0, 11.0],
+    } as unknown as ScoredRunner;
+    const display3 = getRunnerDisplayFlucSteps(donDiego, 3);
+    expect(display3.map((s) => `${s.price.toFixed(2)}:${s.direction}`)).toEqual([
+      '11.00:drifter',
+      '10.00:firmer',
+      '11.00:drifter',
+    ]);
+    const display2 = display3.slice(-2);
+    expect(display2.map((s) => `${s.price.toFixed(2)}:${s.direction}`)).toEqual([
+      '10.00:firmer',
+      '11.00:drifter',
+    ]);
   });
 });

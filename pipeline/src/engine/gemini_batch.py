@@ -154,6 +154,57 @@ _BANNED_PREVIEW_CLICHES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+_GENDER_MALE_PRONOUN_RE = re.compile(
+    r"\b(?:he|him|himself|gelding|colt|stallion|debutant)\b|\bhis\b(?!\s+(?:mnt|mount|ride|riding|claim|apprentice|saddle|whip|instructions|stable|yard|team)\b)",
+    re.IGNORECASE,
+)
+_GENDER_FEMALE_PRONOUN_RE = re.compile(
+    r"\b(?:she|hers|herself|debutante)\b|\bher\b(?!\s+(?:mnt|mount|ride|riding|claim|apprentice|saddle|whip|instructions|stable|yard|team)\b)|\b(?:filly|mare)\b(?!\s*(?:&|and)\s*(?:mares?|fillies)\b)",
+    re.IGNORECASE,
+)
+_CONSISTENT_CLAIM_RE = re.compile(r"\bconsistent(?:ly|cy)?\b", re.IGNORECASE)
+
+
+def _runner_has_unplaced_in_last4(runner: Dict[str, Any]) -> bool:
+    """
+    Return True if any of the runner's last 4 race starts finished outside the top 4
+    (e.g. '1x081' -> last 4 runs include 10th+ and 8th, so calling the horse 'consistent' is false).
+    """
+    hist = [
+        h for h in (runner.get("recent_history") or [])
+        if isinstance(h, dict) and h.get("type") == "race"
+    ]
+    checked_hist = 0
+    for h in hist[:4]:
+        fp = h.get("finish_pos")
+        if isinstance(fp, int):
+            checked_hist += 1
+            if fp == 0 or fp > 4:
+                return True
+    if checked_hist > 0:
+        return False
+
+    l20 = runner.get("last_twenty_starts")
+    if isinstance(l20, str) and l20.strip():
+        digits = [c for c in l20 if c.isdigit()]
+        for d in digits[-4:]:
+            if d in ("0", "5", "6", "7", "8", "9"):
+                return True
+    return False
+
+
+def _extract_runner_segments(preview_text: str) -> List[Tuple[int, str]]:
+    """Split a preview paragraph into `(runner_number, segment_text)` slices starting at each `#N` token."""
+    matches = list(re.finditer(r"#(\d{1,2})\b", preview_text))
+    segs: List[Tuple[int, str]] = []
+    for idx, m in enumerate(matches):
+        r_num = int(m.group(1))
+        start = m.start()
+        end = matches[idx + 1].start() if idx + 1 < len(matches) else len(preview_text)
+        segs.append((r_num, preview_text[start:end]))
+    return segs
+
+
 def _extract_preview_opener_stem(preview_text: str) -> str:
     """
     Extract a normalized 3-word opening stem (ignoring leading `#N HorseName` token)
@@ -616,6 +667,29 @@ class GeminiBatchAnalyzer:
                 if pat.search(txt):
                     reasons.append(f"banned_cliche:{label}")
 
+        # Programmatic per-runner checks: gender-pronoun parity & false "consistent" claims
+        runner_by_num = {
+            int(r["runner_number"]): r
+            for r in top4_runners[:4]
+            if int(r.get("runner_number") or 0) > 0
+        }
+        for seg_num, seg_txt in _extract_runner_segments(txt):
+            r_obj = runner_by_num.get(seg_num)
+            if not r_obj:
+                continue
+            sx = str(r_obj.get("sex") or "").strip().upper()[:1]
+            if sx in ("F", "M"):
+                bad_m = _GENDER_MALE_PRONOUN_RE.search(seg_txt)
+                if bad_m:
+                    reasons.append(f"gender_pronoun_mismatch:#{seg_num}({sx}):{bad_m.group(0).lower()}")
+            elif sx in ("G", "C", "H", "R"):
+                bad_f = _GENDER_FEMALE_PRONOUN_RE.search(seg_txt)
+                if bad_f:
+                    reasons.append(f"gender_pronoun_mismatch:#{seg_num}({sx}):{bad_f.group(0).lower()}")
+
+            if _CONSISTENT_CLAIM_RE.search(seg_txt) and _runner_has_unplaced_in_last4(r_obj):
+                reasons.append(f"false_consistent_claim:#{seg_num}")
+
         if used_meeting_openers is not None:
             opener_stem = _extract_preview_opener_stem(txt)
             if opener_stem and opener_stem in used_meeting_openers:
@@ -661,7 +735,7 @@ class GeminiBatchAnalyzer:
             "1. Each race provides `locked_top4_in_order` (Rank 1 -> Rank 2 -> Rank 3 -> Rank 4) with factual form cards (`last_start`, `splits`, `barrier`, `weight_carried`, `apprentice_claim_kg`, `speedmap`, `market_move`, `verified_media`). Discuss ALL 4 horses in EXACT 1 -> 2 -> 3 -> 4 order.\n"
             "2. ALWAYS write each horse using its exact `token` (e.g. `#11 Duomo`). NEVER write `#tab`, NEVER repeat any `#N` horse twice, and NEVER mention any horse outside `locked_top4_in_order`.\n"
             "3. ZERO STOCK CLICHÉS (HARD BAN): NEVER use 'sets the standard', 'main danger', 'next best', 'keep safe', 'rounds out', 'one to beat', 'hard to beat', 'hardest to beat', 'in the mix', 'clearly on top', 'value play', 'is the top pick', 'gets the nod on top', or 'takes top billing'.\n"
-            "4. GROUND EVERY CLAIM IN THE PROVIDED FACT CARD: Cite real last-start wins/close margins, track/distance/wet splits, weight/claim relief, map/barrier setup, prep stage, or genuine firming moves. Vary your opening verb and sentence structure on EVERY race across the card. If `do_not_praise_class_drop` is true, NEVER praise a class drop for a horse beaten out of sight.\n"
+            "4. GROUND EVERY CLAIM IN THE PROVIDED FACT CARD: Cite real last-start wins/close margins, track/distance/wet splits, weight/claim relief, map/barrier setup, prep stage, or genuine firming moves. Vary your opening verb and sentence structure on EVERY race across the card. If `do_not_praise_class_drop` is true, NEVER praise a class drop for a horse beaten out of sight. NEVER call a runner 'consistent' if any of its last 4 runs finished outside the top 4. NEVER claim a horse won, placed in, or contested a specific historic/named feature race (e.g. a past Cup, Derby, Oaks, Guineas, or Stakes from earlier seasons) unless that exact result is explicitly present in the provided runner fact card.\n"
             "5. Write 3-4 crisp, natural Australian racing sentences per race (NO markdown `**`, NO em-dash fragment stitching, NO modelling jargon like 'Rating X/100', 'Bayes', 'EV', 'no-vig', or 'rated $X'). Match horse gender strictly (`G/C/H` = he/his/debutant; `F/M` = she/her/debutante).\n"
             f"{avoid_openers_line}"
             '7. Return valid JSON ONLY: {"previews": [{"race_id": "string", "race_preview": "..."}]}\n\n'

@@ -414,13 +414,37 @@ def filter_runs_before_date(runs: List[Dict[str, Any]], race_date_str: str) -> L
     return kept
 
 
+def normalize_apostrophe_casing(raw: Optional[str]) -> str:
+    """
+    Fix broken `.title()` apostrophe casing on horse/person names (e.g. "They'Reallsisters" -> "They'reallsisters",
+    "Don'T" -> "Don't", "King'S" -> "King's", "I'M" -> "I'm") while preserving Irish/French single-letter
+    surname/article prefixes ("O'Donnell", "D'Argento", "L'Amour", "M'Lady").
+    """
+    s = (raw or "").strip()
+    if not s or ("'" not in s and "’" not in s):
+        return s
+    # Lowercase letters following an apostrophe when preceded by 2+ letters (e.g. They'Reallsisters -> They'reallsisters)
+    s = re.sub(
+        r"([A-Za-z]{2,})(['’])([A-Z][a-z]*)",
+        lambda m: f"{m.group(1)}{m.group(2)}{m.group(3).lower()}",
+        s,
+    )
+    # Fix single-letter "I'" contractions (I'M, I'Ll, I'Ve, I'D) without touching O'/D'/L'/M'
+    s = re.sub(
+        r"\b(I['’])(M|Ll|Ve|D)\b",
+        lambda m: f"{m.group(1)}{m.group(2).lower()}",
+        s,
+    )
+    return s
+
+
 def normalize_person_name(raw: Optional[str]) -> str:
     """
     Normalize Australian jockey/trainer person names that arrive with broken `.title()` casing
     from Ladbrokes (e.g. "Shaun O'donnell" -> "Shaun O'Donnell", "Jye Mcneil" -> "Jye McNeil",
     "Kerrin Mcevoy" -> "Kerrin McEvoy", "Cian Macredmond" -> "Cian MacRedmond").
     """
-    s = (raw or "").strip()
+    s = normalize_apostrophe_casing(raw)
     if not s:
         return ""
     s = re.sub(r"\b(O['’])([a-z])", lambda m: f"{m.group(1)}{m.group(2).upper()}", s)
@@ -824,7 +848,7 @@ class LadbrokesSource:
                 {
                     "entrant_id": r.get("entrant_id") or "",
                     "runner_number": r_num,
-                    "name": (r.get("name") or "").strip(),
+                    "name": normalize_apostrophe_casing(r.get("name")),
                     "barrier": int(r.get("barrier") or 0),
                     "is_scratched": bool(r.get("is_scratched", False)),
                     "jockey": normalize_person_name(raw_jockey) or "TBA",
@@ -834,8 +858,8 @@ class LadbrokesSource:
                     "weight_allocated": allocated_w,
                     "weight_carried": max(48.0, total_w - claim_kg) if total_w == allocated_w and claim_kg > 0 else total_w,
                     "gear": (r.get("gear") or "").strip(),
-                    "sire": (r.get("sire") or "").strip(),
-                    "dam": (r.get("dam") or "").strip(),
+                    "sire": normalize_apostrophe_casing(r.get("sire")),
+                    "dam": normalize_apostrophe_casing(r.get("dam")),
                     "breeding": (r.get("breeding") or "").strip(),
                     "age": int(r.get("age") or 0),
                     "sex": (r.get("sex") or "").strip(),

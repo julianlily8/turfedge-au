@@ -7,6 +7,7 @@ import {
   formatRailPosition,
   formatSkipLabel,
   formatTrackCondition,
+  normalizeApostropheCasing,
 } from './plainLabels';
 
 function getRunnerWinProb(r: ScoredRunner): number {
@@ -243,11 +244,20 @@ export function normalizeUpstreamAllCaps(text: string): string {
           if (RACING_ACRONYMS_RE.test(w)) return w;
           if (idx > 0 && MINOR_CONNECTOR_WORDS.has(w)) return w.toLowerCase();
           if (/^[A-Z'’\-]{2,}$/.test(w)) {
-            return w
-              .split(/([-’'])/)
-              .map((part) =>
-                /^[A-Z]+$/.test(part) ? part.charAt(0) + part.slice(1).toLowerCase() : part
-              )
+            const segs = w.split(/([-’'])/);
+            return segs
+              .map((part, sIdx) => {
+                if (!/^[A-Z]+$/.test(part)) return part;
+                if (sIdx >= 2 && (segs[sIdx - 1] === "'" || segs[sIdx - 1] === '’')) {
+                  const prevWord = segs[sIdx - 2] || '';
+                  // Only capitalize after single-letter Irish/French prefixes (O', D', L', M')
+                  if (/^[ODLM]$/.test(prevWord)) {
+                    return part.charAt(0) + part.slice(1).toLowerCase();
+                  }
+                  return part.toLowerCase();
+                }
+                return part.charAt(0) + part.slice(1).toLowerCase();
+              })
               .join('');
           }
           return w;
@@ -313,8 +323,8 @@ export function cleanEditorialBlurb(raw?: string | null, horseName?: string): st
     .replace(/\bcomes through a sound form reference\b/gi, 'comes off a solid last-start form reference')
     .replace(/^easy in early betting\b/i, 'Eased in early betting');
 
-  // Normalize ALL-CAPS horse names inside blurbs while preserving G1/G2/G3/LR/BM70/NZ/etc.
-  s = expandTrackCodesInProse(normalizeUpstreamAllCaps(s));
+  // Normalize ALL-CAPS horse names & broken apostrophe title-casing while preserving G1/G2/G3/LR/BM70/NZ/etc.
+  s = expandTrackCodesInProse(normalizeApostropheCasing(normalizeUpstreamAllCaps(s)));
 
   // Strip any bare trailing colon, dangling prepositions, and chopped participial tails (", having beaten")
   s = trimDanglingTrailingPrepositions(s.replace(/\s*:\s*$/, '').trim());
@@ -331,7 +341,7 @@ function formatTrackCodeToReadable(code?: string): string {
   return expandTrackCode(code);
 }
 
-function buildFormClassSentence(audit: AuditFactor[]): string | null {
+function buildFormClassSentence(audit: AuditFactor[], seed: number = 0): string | null {
   const ctd = audit.find((f) => f.key === 'class_track_distance');
   if (!ctd || !(ctd.populated ?? ctd.has_data)) return null;
   const m = (ctd.reason || '').match(
@@ -352,29 +362,55 @@ function buildFormClassSentence(audit: AuditFactor[]): string | null {
       : wins > 0
       ? `${plural(wins, 'win')} from ${starts} ${scopeWord}`
       : `${plural(places, 'placing')} from ${starts} ${scopeWord}`;
+  const sIdx = Math.abs(seed);
 
   // Never claim "at the class, track and distance" when counting general last_twenty_starts,
   // and only use "Strong" or "Consistent" when win/place strike rates genuinely justify it.
   if (starts >= 3 && (winRate >= 0.3 || (winRate >= 0.22 && placeRate >= 0.55))) {
-    return `Strong recent strike rate (${record}).`;
+    const pool = [
+      `Strong recent strike rate (${record}).`,
+      `Boasts a sharp strike rate with ${record}.`,
+      `Brings winning form to the table (${record}).`,
+      `Carries an impressive record of ${record}.`,
+    ];
+    return pool[sIdx % pool.length];
   }
-  if (starts >= 4 && placeRate >= 0.5) {
-    return `Consistent recent form (${record}).`;
-  }
-  if (starts === 3 && placeRate >= 0.65) {
-    return `Consistent recent form (${record}).`;
+  if ((starts >= 4 && placeRate >= 0.5) || (starts === 3 && placeRate >= 0.65)) {
+    const pool = [
+      `Consistent recent form (${record}).`,
+      `Holds a reliable profile with ${record}.`,
+      `Rarely far away, posting ${record}.`,
+      `Turns in honest runs with ${record}.`,
+    ];
+    return pool[sIdx % pool.length];
   }
   if (wins >= 2) {
     return `${capitalizeFirst(record)}.`;
   }
   if (wins === 1 && places >= 1) {
-    return `Mixed recent form (${record}).`;
+    const pool = [
+      `Has recorded ${record}.`,
+      `Shows ${record} over the recent run of form.`,
+      `Holds ${record}, with best efforts good enough to figure.`,
+      `Comes in with ${record} and upside on peak figures.`,
+      `Has posted ${record} across recent outings.`,
+    ];
+    return pool[sIdx % pool.length];
   }
   if (wins === 1 && places === 0) {
-    return `One win from ${starts} ${scopeWord}.`;
+    const pool = [
+      `Has one win from ${starts} ${scopeWord}.`,
+      `Owns a victory from ${starts} ${scopeWord}.`,
+      `Scored once across ${starts} ${scopeWord}.`,
+    ];
+    return pool[sIdx % pool.length];
   }
   if (wins === 0 && places >= 2) {
-    return `Limited placed form (${record}).`;
+    const pool = [
+      `Has placed ${places} times across ${starts} ${scopeWord}.`,
+      `Brings solid placing form (${record}).`,
+    ];
+    return pool[sIdx % pool.length];
   }
   return null;
 }
@@ -528,7 +564,11 @@ function buildConnectionsSentence(runner: ScoredRunner, audit: AuditFactor[]): s
   return null;
 }
 
-function buildMarketAndMediaSentences(runner: ScoredRunner, audit: AuditFactor[]): string[] {
+function buildMarketAndMediaSentences(
+  runner: ScoredRunner,
+  audit: AuditFactor[],
+  seed: number = 0
+): string[] {
   const out: string[] = [];
 
   const fluc = runner.market_fluc;
@@ -543,6 +583,7 @@ function buildMarketAndMediaSentences(runner: ScoredRunner, audit: AuditFactor[]
   const liveWin = fluc?.live_win ?? 0;
   const isCapped = Boolean(fluc?.is_price_capped || (openRaw >= 151 && liveWin >= 151));
   const effDed = fluc?.effective_deduction_cents ?? 0;
+  const sIdx = Math.abs(seed + (runner.runner_number || 0));
 
   if (
     fluc &&
@@ -551,18 +592,68 @@ function buildMarketAndMediaSentences(runner: ScoredRunner, audit: AuditFactor[]
     liveWin > 1 &&
     Math.abs(openAdj - liveWin) >= 0.1
   ) {
+    const hasDedAdj = effDed > 0 && Math.abs(openRaw - openAdj) >= 0.05;
+    const priceDropPct = ((openAdj - liveWin) / openAdj) * 100;
+    const realMovePct = typeof fluc.real_move_pct === 'number' ? fluc.real_move_pct : 0;
+    const isStrongFirm = priceDropPct >= 15 || realMovePct >= 15;
+    const priceRisePct = ((liveWin - openAdj) / openAdj) * 100;
+    const isStrongDrift = priceRisePct >= 15 || realMovePct <= -15;
+
     if (fluc.direction === 'Firmer') {
-      out.push(
-        effDed > 0 && Math.abs(openRaw - openAdj) >= 0.05
-          ? `Backed firmly after scratchings (adj. $${openAdj.toFixed(2)} into $${liveWin.toFixed(2)}).`
-          : `Backed firmly in early betting from $${openAdj.toFixed(2)} into $${liveWin.toFixed(2)}.`
-      );
+      if (isStrongFirm) {
+        const strongPool = hasDedAdj
+          ? [
+              `Backed firmly after scratchings (adj. $${openAdj.toFixed(2)} into $${liveWin.toFixed(2)}).`,
+              `Solid support after deductions, shortening from adj. $${openAdj.toFixed(2)} into $${liveWin.toFixed(2)}.`,
+              `Well backed post-scratchings (adj. $${openAdj.toFixed(2)} into $${liveWin.toFixed(2)}).`,
+            ]
+          : [
+              `Backed firmly in early betting from $${openAdj.toFixed(2)} into $${liveWin.toFixed(2)}.`,
+              `Solid market support early, shortening from $${openAdj.toFixed(2)} into $${liveWin.toFixed(2)}.`,
+              `Well supported in early markets from $${openAdj.toFixed(2)} into $${liveWin.toFixed(2)}.`,
+              `Met with strong early backing ($${openAdj.toFixed(2)} into $${liveWin.toFixed(2)}).`,
+            ];
+        out.push(strongPool[sIdx % strongPool.length]);
+      } else {
+        const modestPool = hasDedAdj
+          ? [
+              `Firmed modestly after scratchings (adj. $${openAdj.toFixed(2)} to $${liveWin.toFixed(2)}).`,
+              `Trimmed slightly post-deductions (adj. $${openAdj.toFixed(2)} into $${liveWin.toFixed(2)}).`,
+            ]
+          : [
+              `Firmed modestly in early betting from $${openAdj.toFixed(2)} to $${liveWin.toFixed(2)}.`,
+              `Trimmed slightly in early markets ($${openAdj.toFixed(2)} into $${liveWin.toFixed(2)}).`,
+              `Nudged shorter in early betting from $${openAdj.toFixed(2)} to $${liveWin.toFixed(2)}.`,
+              `Saw gentle early support from $${openAdj.toFixed(2)} to $${liveWin.toFixed(2)}.`,
+            ];
+        out.push(modestPool[sIdx % modestPool.length]);
+      }
     } else if (fluc.direction === 'Drifter') {
-      out.push(
-        effDed > 0 && Math.abs(openRaw - openAdj) >= 0.05
-          ? `Eased after scratchings (adj. $${openAdj.toFixed(2)} out to $${liveWin.toFixed(2)}).`
-          : `Eased in early betting from $${openAdj.toFixed(2)} out to $${liveWin.toFixed(2)}.`
-      );
+      if (isStrongDrift) {
+        const driftPool = hasDedAdj
+          ? [
+              `Drifted after scratchings (adj. $${openAdj.toFixed(2)} out to $${liveWin.toFixed(2)}).`,
+              `Eased noticeably post-deductions (adj. $${openAdj.toFixed(2)} to $${liveWin.toFixed(2)}).`,
+            ]
+          : [
+              `Drifted noticeably in early betting from $${openAdj.toFixed(2)} out to $${liveWin.toFixed(2)}.`,
+              `Eased clearly in early markets from $${openAdj.toFixed(2)} out to $${liveWin.toFixed(2)}.`,
+              `Softened in early betting ($${openAdj.toFixed(2)} out to $${liveWin.toFixed(2)}).`,
+            ];
+        out.push(driftPool[sIdx % driftPool.length]);
+      } else {
+        const mildDriftPool = hasDedAdj
+          ? [
+              `Eased slightly after scratchings (adj. $${openAdj.toFixed(2)} out to $${liveWin.toFixed(2)}).`,
+              `Ticked out marginally post-deductions (adj. $${openAdj.toFixed(2)} to $${liveWin.toFixed(2)}).`,
+            ]
+          : [
+              `Eased slightly in early betting from $${openAdj.toFixed(2)} out to $${liveWin.toFixed(2)}.`,
+              `Ticked out marginally from $${openAdj.toFixed(2)} to $${liveWin.toFixed(2)}.`,
+              `Drifted mildly in early markets from $${openAdj.toFixed(2)} to $${liveWin.toFixed(2)}.`,
+            ];
+        out.push(mildDriftPool[sIdx % mildDriftPool.length]);
+      }
     }
   }
 
@@ -666,14 +757,21 @@ function sanitizeRunnerBlurbConsistency(
   audit: AuditFactor[]
 ): string {
   let out = normalizeRunnerGenderPronouns(text, runner.sex);
-  // 1. Guard patchy-form runners against misleading "consistent" wording
+  // 1. Guard patchy-form runners against misleading "consistent" wording (preserve case & grammar)
   if (isPatchyFormRunner(runner, audit)) {
     out = out
       .replace(/\bperforming consistently\b/gi, 'building fitness')
-      .replace(/\bconsistent recent (?:form|profile)\b/gi, 'mixed recent form')
+      .replace(/\bconsistent recent (?:form|profile)\b/gi, (m) =>
+        m[0] === m[0].toUpperCase() ? 'Mixed recent form' : 'mixed recent form'
+      )
       .replace(/\bconsistent (?:type|performer|gal|gelding|mare|filly|colt|runner)\b/gi, 'capable performer')
       .replace(/\bvery consistent\b/gi, 'capable on best form');
   }
+  // Fix awkward noun-fragment "mixed recent form but capable of improvement" -> grammatical clause
+  out = out.replace(
+    /^(?:mixed|patchy)\s+recent\s+(?:form|profile)\s*,?\s*but\s+/i,
+    'Brings mixed recent form, though '
+  );
   // 2. Guard genuine debutants against "last-start / seasoned / last time out" phrasing
   const isDeb =
     Boolean(runner.is_debutant) ||
@@ -688,9 +786,15 @@ function sanitizeRunnerBlurbConsistency(
   // 3. Guard fluc-vs-blurb contradictions (remove full contradictory sentence cleanly, never leaving "Name is Backed...")
   const flucDir = (runner.market_fluc?.direction || '').toLowerCase();
   if (flucDir === 'drifter') {
-    out = out.replace(/(?:^|(?<=[.!?]\s+))[^.!?]*\bBacked firmly in early betting[^.!?]*[.!?]\s*/gi, '');
+    out = out.replace(
+      /(?:^|(?<=[.!?]\s+))[^.!?]*\b(?:Backed firmly|Solid market support|Well supported|Well backed|Met with strong early backing|Firmed modestly|Trimmed slightly|Nudged shorter|Saw gentle early support)\b[^.!?]*[.!?]\s*/gi,
+      ''
+    );
   } else if (flucDir === 'firmer') {
-    out = out.replace(/(?:^|(?<=[.!?]\s+))[^.!?]*\bEased in early betting[^.!?]*[.!?]\s*/gi, '');
+    out = out.replace(
+      /(?:^|(?<=[.!?]\s+))[^.!?]*\b(?:Eased (?:slightly |clearly |noticeably )?(?:in early|after|post)|Drifted (?:noticeably |mildly )?(?:in early|after)|Ticked out marginally|Softened in early betting)\b[^.!?]*[.!?]\s*/gi,
+      ''
+    );
   }
   // 4. Fix 1 starts / 1 runs / 1 rides / 1 wins / 1 days grammar + Unknown/TBA leaks
   out = out
@@ -706,17 +810,24 @@ function sanitizeRunnerBlurbConsistency(
     .replace(/\s+/g, ' ')
     .replace(/\s+\./g, '.')
     .trim();
-  return ensureSubjectOpener(out, runner.name);
+  return capitalizeFirst(ensureSubjectOpener(out, runner.name));
 }
 
 const BARE_SUBJECT_VERB_RE =
-  /^(?:Is|Was|Are|Were|Has|Have|Had|Will|Would|Can|Could|May|Might|Should|Must|Comes|Come|Came|Brings|Bring|Brought|Looks|Look|Looked|Drops|Drop|Dropped|Rises|Rise|Gets|Get|Got|Makes|Make|Made|Steps|Step|Stepped|Returns|Return|Returned|Resumes|Resume|Resumed|Finds|Find|Meets|Meet|Faces|Face|Goes|Go|Stays|Stay|Races|Race|Chases|Chase|Tackles|Tackle|Profiles|Appears|Continues|Needs|Need|Showed|Shows|Finished|Finishes|Won|Wins|Placed|Places|Ran|Runs|Hit|Hits|Settled|Settles|Trialled|Trials|Backs|Backed|Maps|Looms|Holds|Shaped|Shapes|Improved|Improves|Boasts|Takes|Enjoys|Draws|Sits|Loves|Relishes|Presents|Rates|Sets|Strips|Appeals|Ridden|Prepared|Eased)\b/;
+  /^(?:Is|Was|Are|Were|Has|Have|Had|Will|Would|Can|Could|May|Might|Should|Must|Comes|Come|Came|Brings|Bring|Brought|Looks|Look|Looked|Drops|Drop|Dropped|Rises|Rise|Gets|Get|Got|Makes|Make|Made|Steps|Step|Stepped|Returns|Return|Returned|Resumes|Resume|Resumed|Finds|Find|Meets|Meet|Faces|Face|Goes|Go|Stays|Stay|Races|Race|Chases|Chase|Tackles|Tackle|Profiles|Appears|Continues|Needs|Need|Showed|Shows|Finished|Finishes|Won|Wins|Placed|Places|Ran|Runs|Hit|Hits|Settled|Settles|Trialled|Trials|Backs|Backed|Maps|Looms|Holds|Shaped|Shapes|Improved|Improves|Boasts|Takes|Enjoys|Draws|Sits|Loves|Relishes|Presents|Rates|Sets|Strips|Appeals|Ridden|Prepared|Eased|Firmed|Trimmed|Nudged|Drifted|Ticked|Softened|Saw|Scored|Owns|Turns|Met)\b/;
 
 function ensureSubjectOpener(text: string, runnerName?: string): string {
   const t = text.trim();
   const nm = (runnerName || '').trim();
-  if (!t || !nm || !BARE_SUBJECT_VERB_RE.test(t)) return t;
-  if (/^(?:Ridden|Prepared|Backed|Eased)\b/.test(t)) {
+  if (!t || !nm) return capitalizeFirst(t);
+  if (/^(?:Mixed|Patchy)\s+recent\s+(?:form|profile)\b/i.test(t)) {
+    return `${nm} brings ${t.charAt(0).toLowerCase()}${t.slice(1)}`;
+  }
+  if (/^Well\s+(?:supported|backed)\b/.test(t)) {
+    return `${nm} is ${t.charAt(0).toLowerCase()}${t.slice(1)}`;
+  }
+  if (!BARE_SUBJECT_VERB_RE.test(t)) return capitalizeFirst(t);
+  if (/^(?:Ridden|Prepared|Backed|Eased|Met)\b/.test(t)) {
     return `${nm} is ${t.charAt(0).toLowerCase()}${t.slice(1)}`;
   }
   return `${nm} ${t.charAt(0).toLowerCase()}${t.slice(1)}`;
@@ -745,11 +856,12 @@ export function buildRunnerSelectionBlurb(
       ? cleanForm
       : cleanAi || cleanForm;
 
-  const formSentence = buildFormClassSentence(audit);
+  const blurbSeed = hashString(`${runner.runner_number}|${runner.name}`);
+  const formSentence = buildFormClassSentence(audit, blurbSeed);
   const paceSentence = buildPaceDrawSentence(runner, audit, opts.trackCondition);
   const fitnessSentence = buildFitnessTrialSentence(runner, audit);
   const connectionsSentence = buildConnectionsSentence(runner, audit);
-  const marketMediaSentences = buildMarketAndMediaSentences(runner, audit);
+  const marketMediaSentences = buildMarketAndMediaSentences(runner, audit, blurbSeed);
 
   // If we have a clean editorial base: restore runner subject when stripping the header left a bare predicate/verb
   // and enrich short blurbs (< 180 chars)
@@ -1039,8 +1151,16 @@ function buildFactAnglesFromRunner(runner: ScoredRunner, trackCondition?: string
     if (!m) return null;
     const s = Number(m[1]);
     const w = Number(m[2]);
-    const p = w + Number(m[3]) + Number(m[4]);
-    return { s, w, p };
+    const sec = Number(m[3]);
+    const thd = Number(m[4]);
+    const p = w + sec + thd;
+    return { s, w, sec, thd, p };
+  };
+  const formatSplitDetail = (w: number, sec: number, thd: number): string => {
+    if (sec > 0 && thd > 0) return `${plural(w, 'win')} and ${plural(sec + thd, 'placing')}`;
+    if (sec > 0) return `${plural(w, 'win')} and ${plural(sec, 'second')}`;
+    if (thd > 0) return `${plural(w, 'win')} and ${plural(thd, 'third')}`;
+    return plural(w, 'win');
   };
   const condLow = (trackCondition || '').toLowerCase();
   if (fs) {
@@ -1048,7 +1168,7 @@ function buildFactAnglesFromRunner(runner: ScoredRunner, trackCondition?: string
     if (td && td.s >= 2 && (td.w >= 1 || td.p / td.s >= 0.6)) {
       facts.push({
         key: 'fact_trk_dist',
-        text: `Boasts ${td.w} ${td.w === 1 ? 'win' : 'wins'} and ${td.p - td.w} ${td.p - td.w === 1 ? 'placing' : 'placings'} from ${td.s} starts at the track and trip`,
+        text: `Boasts ${formatSplitDetail(td.w, td.sec, td.thd)} from ${td.s} starts at the track and trip`,
       });
     }
     const wetSplit = condLow.includes('heavy')
@@ -1060,14 +1180,18 @@ function buildFactAnglesFromRunner(runner: ScoredRunner, trackCondition?: string
       const groundWord = condLow.includes('heavy') ? 'Heavy' : 'Soft';
       facts.push({
         key: 'fact_wet_split',
-        text: `Handles ${groundWord} ground with ${wetSplit.w} ${wetSplit.w === 1 ? 'win' : 'wins'} and ${wetSplit.p - wetSplit.w} ${wetSplit.p - wetSplit.w === 1 ? 'placing' : 'placings'} from ${wetSplit.s} starts`,
+        text: `Handles ${groundWord} ground with ${formatSplitDetail(wetSplit.w, wetSplit.sec, wetSplit.thd)} from ${wetSplit.s} starts`,
       });
     }
     const distSplit = parseSplit(fs.distance);
     if (distSplit && distSplit.s >= 2 && distSplit.w >= 1) {
+      const distDetail = formatSplitDetail(distSplit.w, distSplit.sec, distSplit.thd);
+      const isStrongTrip = distSplit.w >= 2 || distSplit.w / distSplit.s >= 0.35;
       facts.push({
         key: 'fact_dist_split',
-        text: `Proven at the trip with ${distSplit.w} ${distSplit.w === 1 ? 'win' : 'wins'} from ${distSplit.s} attempts`,
+        text: isStrongTrip
+          ? `Proven at the trip with ${distDetail} from ${distSplit.s} attempts`
+          : `Has ${distDetail} from ${distSplit.s} at the trip`,
       });
     }
   }
@@ -1115,10 +1239,11 @@ function buildRunnerCandidateAngles(
   }
 
   // 2. Distinct factor-based angles (ordered by runner's strongest populated angles)
-  const marketMedia = buildMarketAndMediaSentences(runner, audit);
+  const angleSeed = (opts.raceSeed || 0) + (opts.slotIndex || 0) * 3;
+  const marketMedia = buildMarketAndMediaSentences(runner, audit, angleSeed);
   marketMedia.forEach((m, idx) => push(idx === 0 ? 'market_fluc' : `media_${idx}`, m));
 
-  const formClass = buildFormClassSentence(audit);
+  const formClass = buildFormClassSentence(audit, angleSeed);
   if (formClass) push('class_track_distance', formClass);
 
   const pace = buildPaceDrawSentence(runner, audit, trackCondition);
@@ -1224,9 +1349,8 @@ function summarizeExpectedPace(runners: ScoredRunner[], race?: Pick<RaceDoc, 'ra
   });
   const dist = race?.distance || 0;
   const distLbl = dist > 0 ? `${dist}m` : 'trip';
-  const seed = hashString(
-    `${race?.race_id || `${race?.meeting_slug || 'race'}-${race?.race_number || 0}`}|${active.length}|${pureLeaders.length}|${onPace.length}|${dist}`
-  );
+  const meetingHash = hashString(race?.meeting_slug || race?.race_id || 'meeting');
+  const raceIdx = Number(race?.race_number) || 1;
 
   if (onPace.length >= 4 || pureLeaders.length >= 3) {
     const pool = [
@@ -1234,8 +1358,9 @@ function summarizeExpectedPace(runners: ScoredRunner[], race?: Pick<RaceDoc, 'ra
       `A brisk early tempo looks likely with plenty of on-pace speed engaged across this ${active.length}-horse field.`,
       `With ${onPace.length} runners pushing forward early, race shape should give stalkers and swoopers a fair shot.`,
       `Strong early speed is mapped up front, which should ensure every runner gets its chance.`,
+      `A lively tempo over the ${distLbl} should reward horses able to settle off the speed and finish strongly.`,
     ];
-    return pool[seed % pool.length];
+    return pool[(meetingHash + raceIdx * 2) % pool.length];
   }
   if (onPace.length >= 2) {
     const pool = [
@@ -1244,23 +1369,29 @@ function summarizeExpectedPace(runners: ScoredRunner[], race?: Pick<RaceDoc, 'ra
       `Pace looks evenly spread up front, favouring runners able to hold a prominent spot without working overtime.`,
       `A true tempo is on the cards over the ${distLbl} with ${onPace.length} natural on-pace runners engaged.`,
       `Expect a clean, genuine gallop early with enough speed to string the field out.`,
+      `With ${onPace.length} horses wanting to roll forward, finding cover early could prove decisive.`,
+      `Honest speed up front should turn this ${distLbl} into a fair test of stamina and turn of foot.`,
     ];
-    return pool[seed % pool.length];
+    return pool[(meetingHash + raceIdx * 3) % pool.length];
   }
   if (onPace.length === 1) {
     const pool = [
       `A controlled tempo looks on the cards with only one clear on-speed runner mapped up front.`,
       `Early pace looks moderate over the ${distLbl}, giving the lone pace runner every chance to dictate.`,
       `With just one natural leader engaged, tactical positioning through the middle stages will be vital.`,
+      `Expect a tactical gallop early with minimal pressure on the sole mapped leader.`,
+      `Moderate early speed places a premium on holding a forward spot from the jump.`,
     ];
-    return pool[seed % pool.length];
+    return pool[(meetingHash + raceIdx * 2) % pool.length];
   }
   const pool = [
     `The speed map looks wide open with no standout leader, putting early tactical decisions in focus.`,
     `An even speed profile over the ${distLbl} leaves the front-running role up for grabs.`,
     `Without a clear-cut leader mapped, riders who take the initiative early could hold a key edge.`,
+    `Early tempo is a query with no confirmed front-runner, so barrier manners could prove decisive.`,
+    `Tactics out of the gates will shape this ${distLbl} with no obvious pacemaker engaged.`,
   ];
-  return pool[seed % pool.length];
+  return pool[(meetingHash + raceIdx * 2) % pool.length];
 }
 
 const DANGER_TAUTOLOGY_RE =
@@ -1277,7 +1408,7 @@ function isGenericDangerFiller(text: string): boolean {
 }
 
 const VERB_LEAD_RE =
-  /^(?:(?:is|has|was|does|did|wo|ca|could|should|would)n['’]t|(?:was|has|had|is|are|can|will|should|could|may|might|looks|comes|goes|gets|earns|gives|takes|makes|holds|keeps|shows|brings|continues|remains|loves|likes|handles|enjoys|appreciates|suits|boasts|carries|returns|steps|strips|faces|meets|drops|rises|peaks|improves|rates|rolls|maps|kicks|resumes|arrives|draws|sits|settles|races|runs|ran|won|placed|finished|flashed|surged|fought|worked|trialled|eased))\b/i;
+  /^(?:(?:is|has|was|does|did|wo|ca|could|should|would)n['’]t|(?:was|has|had|is|are|can|will|should|could|may|might|looks|comes|goes|gets|earns|gives|takes|makes|holds|keeps|shows|brings|continues|remains|loves|likes|handles|enjoys|appreciates|suits|boasts|carries|returns|steps|strips|faces|meets|drops|rises|peaks|improves|rates|rolls|maps|kicks|resumes|arrives|draws|sits|settles|races|runs|ran|won|placed|finished|flashed|surged|fought|worked|trialled|eased|firmed|trimmed|nudged|drifted|ticked|softened|saw|scored|owns|turns|rarely))\b/i;
 
 const SELF_CONTAINED_TOP_PICK_PREDICATE_RE =
   /^(?:gets\s+(?:the\s+nod|top\s+billing)|earns\s+(?:the\s+nod|top\s+billing)|takes\s+top\s+billing|looks\s+(?:the\s+)?one\s+to\s+beat|is\s+(?:the\s+)?one\s+to\s+beat|rates\s+(?:the\s+)?one\s+to\s+beat|stands\s+out|sets\s+the\s+standard|hard\s+to\s+beat)\b/i;
@@ -1386,23 +1517,23 @@ const SLOT_2_LEADS = [
 const SLOT_3_LEADS = [
   'Give genuine claims to',
   'Worth watching closely is',
-  'Include',
-  'Another with upside is',
-  'Don’t overlook',
-  'Can figure strongly:',
-  'Enters calculations:',
-  'Has claims too:',
+  'Respect the chances of',
+  'Another with real upside is',
+  'Do not overlook',
+  'Right in calculations is',
+  'Also well in contention is',
+  'Strong place claims rest with',
 ] as const;
 
 const SLOT_4_LEADS = [
   'Completing the quartet is',
   'For wider exotics, consider',
-  'Could sneak into the finish:',
+  'Filling the final spot is',
   'An intriguing outsider is',
-  'Adds depth to the quartet:',
-  'Worth including in multiples:',
-  'Capable of running a race at odds:',
-  'Has knockout appeal:',
+  'Adding depth to the quartet is',
+  'At longer odds, watch',
+  'With knockout appeal at odds is',
+  'Worth a look for multiples is',
 ] as const;
 
 function formatTopPickSentence(runner: ScoredRunner, angle: string, raceSeed: number = 0): string {
@@ -1470,9 +1601,8 @@ function buildVariedRaceOpener(race: RaceDoc, meeting: MeetingDoc, activeCount: 
       ? `${race.distance}m staying test`
       : `${race.distance}m contest`;
   const classPrefix = classTag ? `${classTag} ` : '';
-  const seed = hashString(
-    `${race.race_id || `${meeting.meeting_slug}-${race.race_number}`}|${race.distance}|${activeCount}|${classTag}`
-  );
+  const meetingHash = hashString(meeting.meeting_slug || race.meeting_slug || race.race_id || 'meeting');
+  const raceIdx = Number(race.race_number) || 1;
 
   const extremeBits: string[] = [];
   if (isHeavy) extremeBits.push(`a testing ${cond} surface`);
@@ -1489,13 +1619,17 @@ function buildVariedRaceOpener(race: RaceDoc, meeting: MeetingDoc, activeCount: 
           `Handling the ${cond} surface is half the battle across this ${activeCount}-horse ${classPrefix}${distWord}.`,
           `Expect a real test of grit over ${race.distance}m with ${extremeBits.join(' and ')}.`,
           `Wet-track form counts for plenty in this ${activeCount}-runner ${classPrefix}${distWord} on ${cond} ground.`,
+          `Soft-to-heavy specialists hold an obvious edge across this ${race.distance}m ${classPrefix}${distWord}.`,
+          `Testing underfoot conditions should separate the proven swimmers in this ${activeCount}-horse ${classPrefix}${distWord}.`,
         ]
       : [
           `Conditions will play a big role over ${race.distance}m with ${extremeBits.join(' and ')}.`,
           `A stiff breeze across the ${race.distance}m trip adds a tactical wrinkle to this ${classPrefix}${distWord}.`,
           `Managing the wind could prove decisive across this ${activeCount}-horse ${classPrefix}${distWord}.`,
+          `Gusty conditions over ${race.distance}m make cover and patience extra valuable in this ${classPrefix}${distWord}.`,
+          `Riders who find shelter from the breeze should hold an edge in this ${activeCount}-runner ${classPrefix}${distWord}.`,
         ];
-    return heavyTemplates[seed % heavyTemplates.length];
+    return heavyTemplates[(meetingHash + raceIdx * 3) % heavyTemplates.length];
   }
 
   const templates = [
@@ -1507,9 +1641,14 @@ function buildVariedRaceOpener(race: RaceDoc, meeting: MeetingDoc, activeCount: 
     `Key chances line up cleanly in this ${classPrefix}${distWord} of ${activeCount} starters.`,
     `A competitive ${classPrefix}${distWord} where race shape and timing should decide the finish.`,
     `Not much separates the leading hopes in this ${activeCount}-horse ${classPrefix}${distWord}.`,
+    `Expect a keen tactical battle across this ${activeCount}-starter ${classPrefix}${distWord}.`,
+    `Several proven performers clash in this ${classPrefix}${distWord} over ${race.distance}m.`,
+    `A tricky ${activeCount}-horse ${classPrefix}${distWord} with contrasting form references lining up.`,
+    `Race rhythm and barrier draws look pivotal in this ${activeCount}-runner ${classPrefix}${distWord}.`,
   ];
 
-  return templates[seed % templates.length];
+  // Coprime stride (gcd(5, 12) = 1) guarantees 12 consecutive races in a meeting never repeat an opener
+  return templates[(meetingHash + raceIdx * 5) % templates.length];
 }
 
 /**
@@ -1543,10 +1682,10 @@ export function buildUnifiedRacePreview(
   // 2. Pace / tempo expectation (varied & data-driven; no bolded runner names here so Top 4 stand out cleanly once each)
   sentences.push(summarizeExpectedPace(race.scored_runners || [], race));
 
-  // 3-6. Race-wide de-duplicated complete form angles across #1-#4 with race_id-seeded cliché-free framing
-  const raceSeed = hashString(
-    `${race.race_id || `${meeting.meeting_slug}-${race.race_number}`}|${race.race_number}|${race.distance}`
-  );
+  // 3-6. Race-wide de-duplicated complete form angles across #1-#4 with coprime race-index stride (no back-to-back repeats)
+  const meetingHash = hashString(meeting.meeting_slug || race.meeting_slug || race.race_id || 'meeting');
+  const raceIdx = Number(race.race_number) || 1;
+  const raceSeed = meetingHash + raceIdx * 3;
   const distinctAngles = selectDistinctTopFourAngles(topFour.slice(0, 4), cond, raceSeed);
   const p1 = topFour[0];
   if (p1) {
@@ -1554,17 +1693,17 @@ export function buildUnifiedRacePreview(
   }
   const p2 = topFour[1];
   if (p2) {
-    const lead2 = SLOT_2_LEADS[(raceSeed + 1) % SLOT_2_LEADS.length];
+    const lead2 = SLOT_2_LEADS[(meetingHash + raceIdx * 3 + 1) % SLOT_2_LEADS.length];
     sentences.push(formatRunnerClause(lead2, p2, distinctAngles[1] || ''));
   }
   const p3 = topFour[2];
   if (p3) {
-    const lead3 = SLOT_3_LEADS[(raceSeed + 3) % SLOT_3_LEADS.length];
+    const lead3 = SLOT_3_LEADS[(meetingHash + raceIdx * 5 + 2) % SLOT_3_LEADS.length];
     sentences.push(formatRunnerClause(lead3, p3, distinctAngles[2] || ''));
   }
   const p4 = topFour[3];
   if (p4) {
-    const lead4 = SLOT_4_LEADS[(raceSeed + 5) % SLOT_4_LEADS.length];
+    const lead4 = SLOT_4_LEADS[(meetingHash + raceIdx * 7 + 3) % SLOT_4_LEADS.length];
     sentences.push(formatRunnerClause(lead4, p4, distinctAngles[3] || ''));
   }
 

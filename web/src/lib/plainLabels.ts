@@ -398,13 +398,32 @@ export function expandTrackCodesInProse(text?: string | null): string {
 }
 
 /**
+ * Fixes broken `.title()` apostrophe casing on horse/person names (e.g. "They'Reallsisters" -> "They'reallsisters",
+ * "Don'T" -> "Don't", "King'S" -> "King's", "I'M" -> "I'm") while preserving single-letter Irish/French
+ * prefixes ("O'Donnell", "D'Argento", "L'Amour", "M'Lady").
+ */
+export function normalizeApostropheCasing(raw?: string | null): string {
+  const s = (raw || '').trim();
+  if (!s || (!s.includes("'") && !s.includes('’'))) return s;
+  return s
+    .replace(
+      /([A-Za-z]{2,})(['’])([A-Z][a-z]*)/g,
+      (_, prefix: string, apos: string, rest: string) => `${prefix}${apos}${rest.toLowerCase()}`
+    )
+    .replace(
+      /\b(I['’])(M|Ll|Ve|D)\b/g,
+      (_, prefix: string, rest: string) => `${prefix}${rest.toLowerCase()}`
+    );
+}
+
+/**
  * Normalizes Australian jockey/trainer person names that arrive with broken `.title()` casing
  * from Ladbrokes (e.g. "Shaun O'donnell" -> "Shaun O'Donnell", "Jye Mcneil" -> "Jye McNeil",
  * "Kerrin Mcevoy" -> "Kerrin McEvoy", "Cian Macredmond" -> "Cian MacRedmond") while preserving
  * already-correct names like "MacArthur" or non-person strings.
  */
 export function normalizePersonName(raw?: string | null): string {
-  const s = (raw || '').trim();
+  const s = normalizeApostropheCasing(raw);
   if (!s) return '';
   return s
     .replace(/\b(O['’])([a-z])/g, (_, prefix: string, ch: string) => `${prefix}${ch.toUpperCase()}`)
@@ -1119,6 +1138,31 @@ export function getRunnerIntermediateFlucSteps(
     });
   }
   return intermediate.length > maxTicks ? intermediate.slice(-maxTicks) : intermediate;
+}
+
+/**
+ * Returns the last `maxTicks` post-OPEN fluc ticks INCLUSIVE of the final live price
+ * whenever the runner has genuine multi-step flucs (`prices.length >= 3`), so the final move
+ * (e.g. a drift back from $10.00 -> $11.00 on `OPEN $10.00`, `MARKET $11.00`) is never visually clipped.
+ */
+export function getRunnerDisplayFlucSteps(
+  runner: ScoredRunner,
+  maxTicks: number = 3
+): FlucStep[] {
+  const chain = buildDedupedFlucChain(runner);
+  if (!chain || chain.prices.length < 3) return [];
+  const { prices } = chain;
+  const postOpen: FlucStep[] = [];
+  for (let i = 1; i < prices.length; i++) {
+    const prevPrice = prices[i - 1];
+    const price = prices[i];
+    postOpen.push({
+      price,
+      prevPrice,
+      direction: classifyFlucStepDirection(price, prevPrice),
+    });
+  }
+  return postOpen.length > maxTicks ? postOpen.slice(-maxTicks) : postOpen;
 }
 
 /**

@@ -6447,6 +6447,87 @@ def test_ra_class_tokens_super_3y_mdn_wa_bleed_and_preview_key_guard(monkeypatch
     assert res_nokey["patches_written"] == 0
 
 
+def test_screenshot_polish_gender_consistent_validator_plat_and_apostrophe_casing():
+    from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
+    from pipeline.src.sources.ladbrokes import normalize_apostrophe_casing, normalize_person_name
+    from pipeline.src.sources.racing_australia import parse_ra_class_fields
+
+    # 1. Gender-pronoun parity validation in preview validator
+    top4 = [
+        {"runner_number": 1, "name": "Goldenstatewarrior", "sex": "G", "last_twenty_starts": "1x081"},
+        {"runner_number": 2, "name": "Lady Sovereign", "sex": "F", "last_twenty_starts": "1231"},
+        {"runner_number": 3, "name": "Coastal Jet", "sex": "G", "last_twenty_starts": "2142"},
+        {"runner_number": 4, "name": "Iron Vale", "sex": "M", "last_twenty_starts": "3214"},
+    ]
+    # Wrong pronoun (he/his for Filly #2) -> REJECT
+    bad_gender_f = (
+        "#1 Goldenstatewarrior arrives off a sharp 2800m victory at Flemington. "
+        "#2 Lady Sovereign carries his peak fitness into this test from gate two. "
+        "#3 Coastal Jet maps neatly on speed, while #4 Iron Vale has proven wet-track form."
+    )
+    reasons_gf = GeminiBatchAnalyzer.get_race_preview_rejection_reasons(bad_gender_f, top4)
+    assert any(r.startswith("gender_pronoun_mismatch:#2(F)") for r in reasons_gf)
+    assert GeminiBatchAnalyzer.validate_race_preview_against_top4(bad_gender_f, top4) is False
+
+    # Wrong pronoun (she for Gelding #1) -> REJECT
+    bad_gender_g = (
+        "#1 Goldenstatewarrior arrives off a strong win and she maps well from gate four. "
+        "#2 Lady Sovereign brings genuine upside from an inside draw. "
+        "#3 Coastal Jet maps neatly on speed, while #4 Iron Vale has proven wet-track form."
+    )
+    reasons_gg = GeminiBatchAnalyzer.get_race_preview_rejection_reasons(bad_gender_g, top4)
+    assert any(r.startswith("gender_pronoun_mismatch:#1(G)") for r in reasons_gg)
+
+    # Female jockey reference ("her ride") on a Gelding #1 -> VALID (not horse pronoun!)
+    ok_jockey_ref = (
+        "#1 Goldenstatewarrior arrives off a sharp Flemington win and suits her ride nicely from gate four. "
+        "#2 Lady Sovereign carries her peak fitness into this test from gate two. "
+        "#3 Coastal Jet maps neatly on speed, while #4 Iron Vale brings proven wet-track form."
+    )
+    assert GeminiBatchAnalyzer.get_race_preview_rejection_reasons(ok_jockey_ref, top4) == []
+
+    # 2. False "consistent" rejection when last 4 runs contain outside-top-4 finishes (e.g. '1x081')
+    bad_consistent = (
+        "#1 Goldenstatewarrior brings consistent form into the 2800m feature from gate four. "
+        "#2 Lady Sovereign brings sharp trials into this test from gate two. "
+        "#3 Coastal Jet maps neatly on speed, while #4 Iron Vale brings proven wet-track form."
+    )
+    reasons_cons = GeminiBatchAnalyzer.get_race_preview_rejection_reasons(bad_consistent, top4)
+    assert "false_consistent_claim:#1" in reasons_cons
+    assert GeminiBatchAnalyzer.validate_race_preview_against_top4(bad_consistent, top4) is False
+
+    # Genuine consistent top-4 form ('1231' on #2) is allowed
+    ok_consistent = (
+        "#1 Goldenstatewarrior arrives off a sharp Flemington victory from gate four. "
+        "#2 Lady Sovereign brings consistent top-three form into this test from gate two. "
+        "#3 Coastal Jet maps neatly on speed, while #4 Iron Vale brings proven wet-track form."
+    )
+    assert GeminiBatchAnalyzer.get_race_preview_rejection_reasons(ok_consistent, top4) == []
+
+    # Prompt explicitly guards against unverified historic feature-race claims
+    p_txt = GeminiBatchAnalyzer._build_post_pricing_preview_prompt("Flemington", [])
+    assert "historic/named feature race" in p_txt
+    assert "outside the top 4" in p_txt
+
+    # 3. Abbreviated PLAT normalization ("Westspeed Plat" & "3YO Plat")
+    wp = parse_ra_class_fields("Westspeed Plat")
+    assert wp["class_code"] == "WESTSPEED PLAT" and wp["class_label"] == "WESTSPEED PLAT"
+    wp_0m = parse_ra_class_fields("Westspeed Plat 0MWLY")
+    assert wp_0m["class_code"] == "0MWLY" and "WESTSPEED" in wp_0m["qualifiers"]
+    p3 = parse_ra_class_fields("3YO Plat")
+    assert p3["class_code"] == "PLATE" and p3["age_restriction"] == "3YO"
+
+    # 4. Backend apostrophe title-casing fix
+    assert normalize_apostrophe_casing("They'Reallsisters") == "They'reallsisters"
+    assert normalize_apostrophe_casing("King'S Ransom") == "King's Ransom"
+    assert normalize_apostrophe_casing("Don'T Doubt") == "Don't Doubt"
+    assert normalize_apostrophe_casing("I'M A Winner") == "I'm A Winner"
+    assert normalize_apostrophe_casing("O'Donnell") == "O'Donnell"
+    assert normalize_apostrophe_casing("D'Argento") == "D'Argento"
+    assert normalize_apostrophe_casing("M'Lady") == "M'Lady"
+    assert normalize_person_name("Shaun O'donnell") == "Shaun O'Donnell"
+
+
 
 
 

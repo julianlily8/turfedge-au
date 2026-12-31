@@ -8,8 +8,8 @@ import {
   formatFormString,
   formatJumpTimeSydney,
   formatSkipLabel,
+  getRunnerDisplayFlucSteps,
   getRunnerFlucSteps,
-  getRunnerIntermediateFlucSteps,
   getRunnerSingleTag,
   normalizePersonName,
 } from '../lib/plainLabels';
@@ -376,7 +376,7 @@ export function DesktopRaceView({
                 race.final_sp_by_runner?.[runner.runner_number as unknown as string];
               const spVal = isResulted && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
               const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 5 });
-              const intermediateFlucs3 = getRunnerIntermediateFlucSteps(runner, 3);
+              const intermediateFlucs3 = getRunnerDisplayFlucSteps(runner, 3);
               const intermediateFlucs2 = intermediateFlucs3.slice(-2);
               const isUnderMinFloor =
                 (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||

@@ -597,5 +597,13 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
     expect(mobileClassCell?.value).toBe('0-55');
     expect(mobileClassCell?.info).toContain('Max-rating band');
     expect(mobileClassCell?.info).toContain('BM55');
+
+    // 4. LR / Listed & Westspeed Plat tooltip parity
+    const lrDisp = formatRecentStartClassDisplay({ type: 'race', date: '2026-12-20', track: 'FLEM', class_label: 'LR' });
+    const listedDisp = formatRecentStartClassDisplay({ type: 'race', date: '2026-12-20', track: 'FLEM', class_code: 'Listed' });
+    const wpDisp = formatRecentStartClassDisplay({ type: 'race', date: '2026-11-21', track: 'ASCT', class_code: 'WESTSPEED PLAT' });
+    expect(lrDisp?.tooltip).toContain('Listed (LR)');
+    expect(listedDisp?.tooltip).toContain('Listed (LR)');
+    expect(wpDisp?.tooltip).toContain('Westspeed Platinum');
   });
 });
