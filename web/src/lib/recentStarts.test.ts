@@ -1,7 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import {
   buildRecentStartsCaption,
+  daysBetweenIso,
+  formatSpellLabel,
   formatStartMargin,
+  formatStartMarginDisplay,
   groupStartsByPrep,
   mapLegacyTrialsToRecentStarts,
   MAX_RECENT_STARTS,
@@ -49,7 +52,7 @@ describe('groupStartsByPrep', () => {
     expect(res.daysSinceLastRace).toBe(112);
     expect(res.preps).toHaveLength(2);
     expect(res.preps[0].label).toBe('Current Prep');
-    expect(res.preps[0].topSpellBanner).toBe('1st-up — Spelled ~112 days · 16 wks since last race');
+    expect(res.preps[0].topSpellBanner).toBe('1st-up — Spelled 112 days · ~16 wks since last race');
     expect(res.preps[0].starts.map((s) => s.date)).toEqual(['2026-12-16', '2026-12-03']);
     expect(res.preps[1].label).toBe('Last Prep');
     expect(res.preps[1].starts.map((s) => s.date)).toEqual(['2026-09-05', '2026-08-22']);
@@ -73,7 +76,7 @@ describe('groupStartsByPrep', () => {
       'race:2026-11-22',
       'jumpout:2026-11-04',
     ]);
-    expect(res.preps[0].spellBeforeBanner).toBe('Spelled ~161 days · 23 wks');
+    expect(res.preps[0].spellBeforeBanner).toBe('Spelled 161 days · ~23 wks');
     expect(res.preps[1].label).toBe('Last Prep');
     expect(res.preps[1].starts.map((s) => s.date)).toEqual(['2026-06-14']);
   });
@@ -90,8 +93,8 @@ describe('groupStartsByPrep', () => {
     ];
     const res = groupStartsByPrep(starts, '2026-12-26');
     expect(res.preps.map((p) => p.label)).toEqual(['Current Prep', 'Last Prep', '2 Preps Ago']);
-    expect(res.preps[0].spellBeforeBanner).toBe('Spelled ~70 days · 10 wks');
-    expect(res.preps[1].spellBeforeBanner).toBe('Spelled ~84 days · 12 wks');
+    expect(res.preps[0].spellBeforeBanner).toBe('Spelled 70 days · ~10 wks');
+    expect(res.preps[1].spellBeforeBanner).toBe('Spelled 84 days · ~12 wks');
   });
 
   it('caps combined entries at 10 and strictly excludes raceDate or post-race lookahead rows', () => {
@@ -235,10 +238,10 @@ describe('groupStartsByPrep', () => {
     expect(grouped.preps).toHaveLength(3);
     expect(grouped.preps[0].label).toBe('Current Prep');
     expect(grouped.preps[0].starts.map((s) => s.date)).toEqual(['2026-12-10', '2026-11-16']);
-    expect(grouped.preps[0].spellBeforeBanner).toBe('Spelled ~154 days · 22 wks');
+    expect(grouped.preps[0].spellBeforeBanner).toBe('Spelled 154 days · ~22 wks');
     expect(grouped.preps[1].label).toBe('Earlier Trials');
     expect(grouped.preps[1].starts.map((s) => s.date)).toEqual(['2026-06-15', '2026-06-02']);
-    expect(grouped.preps[1].spellBeforeBanner).toBe('Spelled ~113 days · 16 wks');
+    expect(grouped.preps[1].spellBeforeBanner).toBe('Spelled 113 days · ~16 wks');
     expect(grouped.preps[2].label).toBe('Earlier Trials');
     expect(grouped.preps[2].starts.map((s) => s.date)).toEqual(['2026-02-09']);
   });
@@ -254,6 +257,15 @@ describe('groupStartsByPrep', () => {
     });
     expect(grouped.status).toBe('debutant_with_trials');
     expect(grouped.preps).toHaveLength(2);
-    expect(grouped.preps[0].spellBeforeBanner).toBe('Spelled ~133 days · 19 wks');
+    expect(grouped.preps[0].spellBeforeBanner).toBe('Spelled 133 days · ~19 wks');
+
+    // Batch E.1 & E.3: exact spell days (tilde only on rounded weeks), DST safety, and win vs beaten margin clarity
+    expect(formatSpellLabel(53)).toBe('Spelled 53 days · ~8 wks');
+    expect(formatSpellLabel(86)).toBe('Spelled 86 days · ~12 wks');
+    expect(daysBetweenIso('2026-10-01', '2026-10-10')).toBe(9); // crosses AU DST spring-forward cleanly
+    expect(formatStartMarginDisplay(0.6, 1)).toBe('Won 0.6L');
+    expect(formatStartMarginDisplay(0.6, 1, { verbose: true })).toBe('Won by 0.6L');
+    expect(formatStartMarginDisplay(3.8, 2)).toBe('3.8L');
+    expect(formatStartMarginDisplay(3.8, 2, { verbose: true })).toBe('Beaten 3.8L');
   });
 });

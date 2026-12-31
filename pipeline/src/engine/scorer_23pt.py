@@ -2387,7 +2387,7 @@ def score_race_23pt(
                 d_str = str(item.get("date") or "").strip()[:10]
                 if not d_str or (race_date and d_str >= race_date):
                     continue
-                clean_item = {k: v for k, v in item.items() if v is not None and v != ""}
+                clean_item = {k: v for k, v in item.items() if v is not None and v != "" and v != []}
                 if clean_item.get("type") in ("race", "trial", "jumpout") and clean_item.get("track"):
                     clean_rh.append(clean_item)
             clean_rh.sort(key=lambda x: str(x.get("date") or ""), reverse=True)

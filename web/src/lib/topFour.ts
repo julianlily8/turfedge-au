@@ -968,18 +968,125 @@ interface AngleCandidate {
   text: string;
 }
 
-function buildStewardsAngle(audit: AuditFactor[]): string | null {
+function buildStewardsAngle(audit: AuditFactor[], seed: number = 0): string | null {
   const st = audit.find((f) => f.key === 'stewards_comments');
   if (!st || !(st.populated ?? st.has_data) || st.score < 6.0) return null;
   const r = (st.reason || '').replace(/^Stewards\s+(?:forgive\/excuse|note):\s*/i, '').trim();
   if (r.length < 18 || /no data|clean stewards/i.test(r)) return null;
-  return `Has a valid forgive run from last start (${r.replace(/\.+$/, '')})`;
+  const body = r.replace(/\.+$/, '');
+  const stems = [
+    `Met trouble last outing (${body})`,
+    `Worth forgiving last start (${body})`,
+    `Had excuses last time out (${body})`,
+  ];
+  return stems[Math.abs(seed) % stems.length];
+}
+
+function buildFactAnglesFromRunner(runner: ScoredRunner, trackCondition?: string): AngleCandidate[] {
+  const facts: AngleCandidate[] = [];
+  const hist = Array.isArray(runner.recent_history)
+    ? runner.recent_history.filter((h) => h && h.type === 'race')
+    : [];
+  const last = hist[0];
+  const lastWasHeavyDefeat = Boolean(
+    last &&
+      ((typeof last.finish_pos === 'number' &&
+        last.finish_pos > 1 &&
+        typeof last.margin_l === 'number' &&
+        last.margin_l >= 6.0) ||
+        (typeof last.finish_pos === 'number' &&
+          typeof last.field_size === 'number' &&
+          last.field_size >= 4 &&
+          last.finish_pos > 3 &&
+          last.finish_pos > last.field_size / 2))
+  );
+
+  // 1. Concrete last-start win or close finish (never praise a horse beaten out of sight!)
+  if (last && typeof last.finish_pos === 'number' && !lastWasHeavyDefeat) {
+    const venue = expandTrackCode(last.track) || last.track;
+    const distBit = last.distance_m ? ` over ${last.distance_m}m` : '';
+    const clsBit = last.class_code || last.class_label ? ` in ${last.class_code || last.class_label} grade` : '';
+    if (last.finish_pos === 1) {
+      const mBit =
+        typeof last.margin_l === 'number' && last.margin_l > 0
+          ? ` by ${last.margin_l.toFixed(1)}L`
+          : '';
+      facts.push({
+        key: 'fact_last_start_win',
+        text: `Arrives off a ${venue} victory${distBit}${mBit}${clsBit}`,
+      });
+    } else if (
+      last.finish_pos <= 4 &&
+      (typeof last.margin_l !== 'number' || last.margin_l <= 2.8)
+    ) {
+      const ord =
+        last.finish_pos === 2 ? '2nd' : last.finish_pos === 3 ? '3rd' : '4th';
+      const mBit =
+        typeof last.margin_l === 'number' && last.margin_l > 0
+          ? ` within ${last.margin_l.toFixed(1)}L`
+          : '';
+      facts.push({
+        key: 'fact_last_start_close',
+        text: `Finished a close ${ord} at ${venue}${distBit}${mBit} last time out`,
+      });
+    }
+  }
+
+  // 2. Proven wet / track / distance record from form_stats
+  const fs = runner.form_stats;
+  const parseSplit = (raw?: string) => {
+    const m = (raw || '').trim().match(/^(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)$/);
+    if (!m) return null;
+    const s = Number(m[1]);
+    const w = Number(m[2]);
+    const p = w + Number(m[3]) + Number(m[4]);
+    return { s, w, p };
+  };
+  const condLow = (trackCondition || '').toLowerCase();
+  if (fs) {
+    const td = parseSplit(fs.track_distance);
+    if (td && td.s >= 2 && (td.w >= 1 || td.p / td.s >= 0.6)) {
+      facts.push({
+        key: 'fact_trk_dist',
+        text: `Boasts ${td.w} ${td.w === 1 ? 'win' : 'wins'} and ${td.p - td.w} ${td.p - td.w === 1 ? 'placing' : 'placings'} from ${td.s} starts at the track and trip`,
+      });
+    }
+    const wetSplit = condLow.includes('heavy')
+      ? parseSplit(fs.heavy)
+      : condLow.includes('soft')
+      ? parseSplit(fs.soft)
+      : null;
+    if (wetSplit && wetSplit.s >= 2 && (wetSplit.w >= 1 || wetSplit.p / wetSplit.s >= 0.5)) {
+      const groundWord = condLow.includes('heavy') ? 'Heavy' : 'Soft';
+      facts.push({
+        key: 'fact_wet_split',
+        text: `Handles ${groundWord} ground with ${wetSplit.w} ${wetSplit.w === 1 ? 'win' : 'wins'} and ${wetSplit.p - wetSplit.w} ${wetSplit.p - wetSplit.w === 1 ? 'placing' : 'placings'} from ${wetSplit.s} starts`,
+      });
+    }
+    const distSplit = parseSplit(fs.distance);
+    if (distSplit && distSplit.s >= 2 && distSplit.w >= 1) {
+      facts.push({
+        key: 'fact_dist_split',
+        text: `Proven at the trip with ${distSplit.w} ${distSplit.w === 1 ? 'win' : 'wins'} from ${distSplit.s} attempts`,
+      });
+    }
+  }
+
+  // 3. Meaningful apprentice claim relief (>= 1.5kg)
+  if (typeof runner.apprentice_claim_kg === 'number' && runner.apprentice_claim_kg >= 1.5 && runner.weight_carried > 0) {
+    facts.push({
+      key: 'fact_claim_relief',
+      text: `Drops to ${runner.weight_carried.toFixed(1)}kg courtesy of a ${runner.apprentice_claim_kg}kg claim`,
+    });
+  }
+
+  return facts;
 }
 
 function buildRunnerCandidateAngles(
   runner: ScoredRunner,
   trackCondition?: string,
-  opts: { avoidDangerTautology?: boolean; slotIndex?: number } = {}
+  opts: { avoidDangerTautology?: boolean; slotIndex?: number; raceSeed?: number } = {}
 ): AngleCandidate[] {
   const audit: AuditFactor[] =
     runner.locked_audit_23pt && runner.locked_audit_23pt.length > 0
@@ -994,6 +1101,9 @@ function buildRunnerCandidateAngles(
     if (opts.avoidDangerTautology && isGenericDangerFiller(clean)) return;
     candidates.push({ key, text: clean });
   };
+
+  // 0. Concrete stored-field fact clauses (last-start win/close margin, splits, claim relief)
+  buildFactAnglesFromRunner(runner, trackCondition).forEach((fc) => push(fc.key, fc.text));
 
   // 1. Cleaned editorial sentences (each complete sentence as its own candidate)
   const cleanForm = cleanEditorialBlurb(runner.form_comment, runner.name);
@@ -1020,7 +1130,7 @@ function buildRunnerCandidateAngles(
   const connections = buildConnectionsSentence(runner, audit);
   if (connections) push('connections', connections);
 
-  const stewards = buildStewardsAngle(audit);
+  const stewards = buildStewardsAngle(audit, (opts.raceSeed || 0) + (opts.slotIndex || 0));
   if (stewards) push('stewards_comments', stewards);
 
   // 3. Structurally distinct deterministic fallback pool (guarantees 4 unique angles even in synthetic worst-case races)
@@ -1048,8 +1158,8 @@ function buildRunnerCandidateAngles(
     { key: 'fallback_market_shape', text: `Holds a live chance at ${runner.live_win > 1 ? `$${runner.live_win.toFixed(2)}` : 'value odds'} with ${jockTxt} aboard` },
   ];
 
-  // Rotate fallback order by slot index so #1..#4 never pick the same fallback stem
-  const shift = (opts.slotIndex || 0) % fallbackPool.length;
+  // Rotate fallback order by slot index + raceSeed so adjacent races & #1..#4 never echo
+  const shift = ((opts.slotIndex || 0) + (opts.raceSeed || 0)) % fallbackPool.length;
   for (let i = 0; i < fallbackPool.length; i++) {
     candidates.push(fallbackPool[(i + shift) % fallbackPool.length]);
   }
@@ -1064,7 +1174,8 @@ function buildRunnerCandidateAngles(
  */
 function selectDistinctTopFourAngles(
   topFour: ScoredRunner[],
-  trackCondition?: string
+  trackCondition?: string,
+  raceSeed: number = 0
 ): string[] {
   const usedKeys = new Set<string>();
   const usedStems = new Set<string>();
@@ -1075,6 +1186,7 @@ function selectDistinctTopFourAngles(
     const candidates = buildRunnerCandidateAngles(runner, trackCondition, {
       avoidDangerTautology: idx > 0,
       slotIndex: idx,
+      raceSeed,
     });
 
     // Pass 1: strictly unused factor/fallback key (editorial is horse-specific, guarded by stem/token echo) AND zero echo
@@ -1230,11 +1342,11 @@ function formatRunnerClause(
   );
   const lower = cleanAngle ? `${cleanAngle.charAt(0).toLowerCase()}${cleanAngle.slice(1)}` : '';
   if (!lower) return `${leadPhrase} #${runner.runner_number} ${runner.name}.`;
-  // Avoid redundant "Main danger is #7 X, who is the obvious danger after..."
+  // Strip redundant "is the obvious/main danger after..." filler cleanly regardless of leadPhrase wording
   const redundantDanger = cleanAngle.match(
     /^(?:is|looks|rates)\s+(?:the\s+)?(?:obvious|main|primary|clear|immediate|biggest|chief)\s+(?:danger|threat|challenger)\s*(?:,?\s*(?:after|with|following|off|given|on)\b.+)$/i
   );
-  if (redundantDanger && /danger/i.test(leadPhrase)) {
+  if (redundantDanger) {
     const tail = cleanAngle.replace(
       /^(?:is|looks|rates)\s+(?:the\s+)?(?:obvious|main|primary|clear|immediate|biggest|chief)\s+(?:danger|threat|challenger)\s*,?\s*/i,
       ''
@@ -1249,16 +1361,61 @@ function formatRunnerClause(
   return `${leadPhrase} #${runner.runner_number} ${runner.name}. ${followup}`;
 }
 
-function formatTopPickSentence(runner: ScoredRunner, angle: string): string {
+const TOP_PICK_VERBS = [
+  'heads the selections',
+  'leads the way',
+  'rates on top',
+  'shapes up best',
+  'holds the edge',
+  'anchors the top four',
+  'stands out on recent figures',
+  'looks best placed',
+] as const;
+
+const SLOT_2_LEADS = [
+  'Chasing closely is',
+  'Pushing hard for the win is',
+  'Right behind in the form is',
+  'Expect a bold showing from',
+  'Not far away is',
+  'Well in contention is',
+  'A serious threat is',
+  'Pressing closely is',
+] as const;
+
+const SLOT_3_LEADS = [
+  'Give genuine claims to',
+  'Worth watching closely is',
+  'Include',
+  'Another with upside is',
+  'Don’t overlook',
+  'Can figure strongly:',
+  'Enters calculations:',
+  'Has claims too:',
+] as const;
+
+const SLOT_4_LEADS = [
+  'Completing the quartet is',
+  'For wider exotics, consider',
+  'Could sneak into the finish:',
+  'An intriguing outsider is',
+  'Adds depth to the quartet:',
+  'Worth including in multiples:',
+  'Capable of running a race at odds:',
+  'Has knockout appeal:',
+] as const;
+
+function formatTopPickSentence(runner: ScoredRunner, angle: string, raceSeed: number = 0): string {
   const cleanAngle = normalizeRunnerGenderPronouns(
     stripLeadingConnectorPunct(angle).replace(/^easy in early betting\b/i, 'Eased in early betting'),
     runner.sex
   );
-  if (!cleanAngle) return `#${runner.runner_number} ${runner.name} gets the nod on top.`;
+  const leadVerb = TOP_PICK_VERBS[Math.abs(raceSeed) % TOP_PICK_VERBS.length];
+  if (!cleanAngle) return `#${runner.runner_number} ${runner.name} ${leadVerb}.`;
 
   const lower = `${cleanAngle.charAt(0).toLowerCase()}${cleanAngle.slice(1)}`;
 
-  // Avoid double predicates ("#5 Rastafari gets the nod on top and gets the nod..." / "...and gets top billing...")
+  // Avoid double predicates when angle already opens with a strong top-pick predicate
   if (SELF_CONTAINED_TOP_PICK_PREDICATE_RE.test(cleanAngle)) {
     if (/^hard\s+to\s+beat\b/i.test(cleanAngle)) {
       return `#${runner.runner_number} ${runner.name} looks ${lower}.`;
@@ -1266,18 +1423,20 @@ function formatTopPickSentence(runner: ScoredRunner, angle: string): string {
     return `#${runner.runner_number} ${runner.name} ${lower}.`;
   }
 
-  // "Is a genuine mare..." -> "#7 Bohemian Angel gets the nod on top as a genuine mare..." (no em-dash!)
   const isArticleMatch = cleanAngle.match(/^is\s+(a|an|the)\s+(.+)$/i);
   if (isArticleMatch) {
-    return `#${runner.runner_number} ${runner.name} gets the nod on top as ${isArticleMatch[1].toLowerCase()} ${isArticleMatch[2]}.`;
+    return `#${runner.runner_number} ${runner.name} ${leadVerb} as ${isArticleMatch[1].toLowerCase()} ${isArticleMatch[2]}.`;
   }
 
-  // Bare-verb fragment ("Looks...", "Arrives...", "Continues...", "Remains...", "Makes...", "Maps...") -> join naturally with "and ..."
+  // Lead directly with strong fact-verb clauses ("Arrives off a...", "Boasts...", "Handles...", "Maps to...")
   if (VERB_LEAD_RE.test(cleanAngle)) {
-    return `#${runner.runner_number} ${runner.name} gets the nod on top and ${lower}.`;
+    if (raceSeed % 2 === 0) {
+      return `#${runner.runner_number} ${runner.name} ${lower}.`;
+    }
+    return `#${runner.runner_number} ${runner.name} ${leadVerb} and ${lower}.`;
   }
 
-  return `#${runner.runner_number} ${runner.name} gets the nod on top. ${formatStandaloneFollowup(runner, cleanAngle)}`;
+  return `#${runner.runner_number} ${runner.name} ${leadVerb}. ${formatStandaloneFollowup(runner, cleanAngle)}`;
 }
 
 function extractRaceClassTag(raceName?: string): string {
@@ -1384,23 +1543,29 @@ export function buildUnifiedRacePreview(
   // 2. Pace / tempo expectation (varied & data-driven; no bolded runner names here so Top 4 stand out cleanly once each)
   sentences.push(summarizeExpectedPace(race.scored_runners || [], race));
 
-  // 3-6. Race-wide de-duplicated complete form angles across #1-#4 (zero duplicate stems, zero mid-clause cutoffs)
-  const distinctAngles = selectDistinctTopFourAngles(topFour.slice(0, 4), cond);
+  // 3-6. Race-wide de-duplicated complete form angles across #1-#4 with race_id-seeded cliché-free framing
+  const raceSeed = hashString(
+    `${race.race_id || `${meeting.meeting_slug}-${race.race_number}`}|${race.race_number}|${race.distance}`
+  );
+  const distinctAngles = selectDistinctTopFourAngles(topFour.slice(0, 4), cond, raceSeed);
   const p1 = topFour[0];
   if (p1) {
-    sentences.push(formatTopPickSentence(p1, distinctAngles[0] || ''));
+    sentences.push(formatTopPickSentence(p1, distinctAngles[0] || '', raceSeed));
   }
   const p2 = topFour[1];
   if (p2) {
-    sentences.push(formatRunnerClause('Main danger is', p2, distinctAngles[1] || ''));
+    const lead2 = SLOT_2_LEADS[(raceSeed + 1) % SLOT_2_LEADS.length];
+    sentences.push(formatRunnerClause(lead2, p2, distinctAngles[1] || ''));
   }
   const p3 = topFour[2];
   if (p3) {
-    sentences.push(formatRunnerClause('Next best is', p3, distinctAngles[2] || ''));
+    const lead3 = SLOT_3_LEADS[(raceSeed + 3) % SLOT_3_LEADS.length];
+    sentences.push(formatRunnerClause(lead3, p3, distinctAngles[2] || ''));
   }
   const p4 = topFour[3];
   if (p4) {
-    sentences.push(formatRunnerClause('Keep safe', p4, distinctAngles[3] || ''));
+    const lead4 = SLOT_4_LEADS[(raceSeed + 5) % SLOT_4_LEADS.length];
+    sentences.push(formatRunnerClause(lead4, p4, distinctAngles[3] || ''));
   }
 
   return sentences.join(' ');

@@ -4359,9 +4359,9 @@ def test_sanitize_race_preview_and_gemini_optional_field(monkeypatch):
                 {
                     "race_id": "ef-r1",
                     "race_preview": (
-                        "Honest speed looks assured with #11 Duomo getting the gun trail off pace as the one to beat. "
-                        "Main danger is #12 Hello Dolly Diva, who launches late if the tempo holds. "
-                        "Next best #2 Moonan Quartz from gate one, while #4 Astern Effort stays in exotic contention."
+                        "Honest speed looks assured with #11 Duomo getting the gun trail off pace on the back of a sharp trial win. "
+                        "#12 Hello Dolly Diva launches late if the tempo holds after closing hard at her last start. "
+                        "#2 Moonan Quartz gets every favour from gate one, while #4 Astern Effort brings winning track form to the exotics."
                     ),
                 },
                 {
@@ -4533,7 +4533,7 @@ def test_boxing_day_audit_and_prompt_3b_fixes():
     # Zero-lookahead dropped 2026-12-26 row; 2 pre-race entries remain
     assert len(rh) == 2
     assert rh[0]["type"] == "jumpout" and rh[0]["track"] == "CRAN" and "margin_l" not in rh[0]
-    assert rh[1]["type"] == "race" and rh[1]["track_condition"] == "Soft5" and rh[1]["class_label"] == "0 - 62" and rh[1]["margin_l"] == 1.2
+    assert rh[1]["type"] == "race" and rh[1]["track_condition"] == "Soft5" and rh[1]["class_label"] == "0-62" and rh[1]["class_code"] == "0-62" and rh[1]["margin_l"] == 1.2
     assert all(v is not None for item in rh for v in item.values())
 
     # Score runner with JumpOut (no 0.0L margin & uses 'jumpout' wording instead of 'barrier trial')
@@ -4657,7 +4657,8 @@ def test_race_preview_rejects_literal_tab_placeholder():
     )
     assert "#11 Duomo" in prompt
     assert "#tab Horse Name" not in prompt
-    assert "same descriptor/angle stem" in prompt
+    assert "ZERO STOCK CLICH" in prompt
+    assert "Vary your opening verb" in prompt
 
 
 def test_ra_starting_price_parser_and_stale_trial_and_deduction_fluc():
@@ -5598,11 +5599,11 @@ def test_batch2_post_pricing_preview_validator_and_singular_grammar():
         {"runner_number": 9, "name": "Iron Vale"},
     ]
 
-    # Exact 1->2->3->4 order, #1-only "one to beat", zero duplicates, zero non-Top-4 -> VALID
+    # Exact 1->2->3->4 order, cliché-free factual prose, zero duplicates, zero non-Top-4 -> VALID
     valid_txt = (
-        "#3 Hay Street is the one to beat after a smart trial. "
-        "Main danger is #7 Silver Crest off an inside draw. "
-        "Next best #1 Coastal Jet, while #9 Iron Vale can run into the exotics."
+        "#3 Hay Street looks ready to fire after a smart trial win over the track. "
+        "#7 Silver Crest maps neatly off an inside draw with a proven record at this trip. "
+        "#1 Coastal Jet arrives third-up ready to peak, while #9 Iron Vale can figure in the exotics."
     )
     assert GeminiBatchAnalyzer.validate_race_preview_against_top4(valid_txt, top4) is True
 
@@ -5953,7 +5954,7 @@ def test_backfill_full_form_skip_existing_and_incremental_checkpoints(monkeypatc
                     "colour": "b",
                     "ra_horsecode": "111",
                     "form_stats": {"career": "5:2-1-0"},
-                    "recent_history": [{"type": "race", "date": "2026-12-01", "track": "FLEM"}],
+                    "recent_history": [{"type": "race", "date": "2026-12-01", "track": "FLEM", "class_code": "BM70", "class_raw": "BM70"}],
                 }
             ],
         },
@@ -6128,6 +6129,322 @@ def test_gemini_http_timeout_afc_disabled_and_deterministic_fallback(monkeypatch
     assert batch_meta["used_gemini"] is False
     assert batch_meta["races_updated"] == 0
     assert race_stub["scored_runners"][0]["composite_score"] == 68.0
+
+
+def test_batch_a_preview_rejection_logging_cliche_ban_and_ladbrokes_blog_gate(caplog, monkeypatch):
+    import logging
+    from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
+    from pipeline.src.http_client import PoliteHttpClient
+    from pipeline.src.sources.nsw_freefields import NswFreeFieldsSource
+
+    top4 = [
+        {"runner_number": 5, "name": "Alpha", "is_scratched": False, "composite_score": 70.0},
+        {"runner_number": 2, "name": "Beta", "is_scratched": False, "composite_score": 65.0},
+        {"runner_number": 8, "name": "Gamma", "is_scratched": False, "composite_score": 60.0},
+        {"runner_number": 1, "name": "Delta", "is_scratched": False, "composite_score": 55.0},
+    ]
+
+    # Banned clichés must produce structured rejection reasons
+    cliche_text = "#5 Alpha sets the standard off a sharp trial. #2 Beta is the main danger, #8 Gamma is next best and #1 Delta rounds out the quartet."
+    reasons = GeminiBatchAnalyzer.get_race_preview_rejection_reasons(cliche_text, top4)
+    assert any(r.startswith("banned_cliche:sets the standard") for r in reasons)
+    assert any(r.startswith("banned_cliche:main danger") for r in reasons)
+    assert any(r.startswith("banned_cliche:next best") for r in reasons)
+    assert any(r.startswith("banned_cliche:rounds out") for r in reasons)
+    assert GeminiBatchAnalyzer.validate_race_preview_against_top4(cliche_text, top4) is False
+
+    # Clean cliché-free factual preview passes, and cross-meeting duplicate opener is rejected
+    clean1 = "#5 Alpha arrives off a sharp 1200m win at Flemington and maps right on speed. #2 Beta drops 2kg with a claim, #8 Gamma handles Soft ground cleanly, and #1 Delta brings strong track splits."
+    used_openers = set()
+    assert GeminiBatchAnalyzer.get_race_preview_rejection_reasons(clean1, top4, used_meeting_openers=used_openers) == []
+    # Simulate generate_post_pricing_previews logging warning on rejected preview and tracking used_openers across chunks
+    analyzer = GeminiBatchAnalyzer(api_key="dummy-key")
+    monkeypatch.setattr(analyzer, "_create_client", lambda *a, **kw: object())
+    monkeypatch.setattr(
+        analyzer,
+        "_call_gemini_with_retry",
+        lambda client, types, prompt: {
+            "previews": [
+                {"race_id": "r1", "race_preview": clean1},
+                {"race_id": "r2", "race_preview": cliche_text},
+            ]
+        },
+    )
+    races = [
+        {"race_id": "r1", "race_number": 1, "name": "R1", "distance": 1200, "track_condition": "Good4", "scored_runners": top4},
+        {"race_id": "r2", "race_number": 2, "name": "R2", "distance": 1400, "track_condition": "Good4", "scored_runners": top4},
+    ]
+    with caplog.at_level(logging.WARNING):
+        meta = analyzer.generate_post_pricing_previews("Flemington", races)
+    assert meta["previews_valid"] == 1
+    assert meta["previews_rejected"] == 1
+    assert meta["rejection_reasons"].get("banned_cliche", 0) >= 1
+    assert races[0]["race_preview"] == clean1
+    assert races[1]["race_preview"] is None
+    assert any("Rejected Gemini race_preview [Flemington R2]" in rec.message for rec in caplog.records)
+
+    # Batch A.2: Ladbrokes blog scraping skipped by default when ENABLE_LADBROKES_BLOG_SCRAPE is unset
+    monkeypatch.delenv("ENABLE_LADBROKES_BLOG_SCRAPE", raising=False)
+    called_http = []
+    http = PoliteHttpClient(min_delay_seconds=0.0)
+    monkeypatch.setattr(http, "get_text", lambda *a, **kw: called_http.append(a) or "")
+    nsw = NswFreeFieldsSource(http)
+    assert nsw.fetch_ladbrokes_daily_blog_html("2026-12-31") == ""
+    assert called_http == []
+
+
+def test_batch_b_structured_ra_class_age_sex_qualifiers_and_trl_trials():
+    from datetime import date
+    from pipeline.src.sources.racing_australia import _parse_ra_start_row, parse_ra_class_fields, parse_ra_form_html
+
+    # 1. All 9 required class / age / sex / qualifier cases
+    c1 = parse_ra_class_fields("QTIS 3YO HCP")
+    assert c1["class_code"] == "HCP" and c1["age_restriction"] == "3YO" and "QTIS" in c1["qualifiers"] and c1["class_label"] == "3YO HCP"
+
+    c2 = parse_ra_class_fields("3Y HCP")
+    assert c2["class_code"] == "HCP" and c2["age_restriction"] == "3YO" and c2["class_label"] == "3YO HCP"
+
+    c3 = parse_ra_class_fields("BM55")
+    assert c3["class_code"] == "BM55" and c3["age_restriction"] == "" and c3["class_label"] == "BM55"
+
+    # 0 - 55 MUST normalize to 0-55 and NEVER collapse into BM55!
+    c4 = parse_ra_class_fields("0 - 55")
+    assert c4["class_code"] == "0-55" and c4["class_label"] == "0-55" and "BM" not in c4["class_code"]
+
+    c5 = parse_ra_class_fields("Rusty Spanner Sprint")
+    assert c5["class_code"] == "" and c5["class_label"] == ""
+
+    c6 = parse_ra_class_fields("SUPER MDN")
+    assert c6["class_code"] == "SUPER MDN" and c6["class_label"] == "SUPER MDN"
+
+    # Hidden bug fix: F&M / C&G MUST NOT swallow BM64 / CL1!
+    c7 = parse_ra_class_fields("F&M BM64")
+    assert c7["class_code"] == "BM64" and c7["sex_restriction"] == "F&M" and c7["class_label"] == "F&M BM64"
+
+    c8 = parse_ra_class_fields("C&G CL1")
+    assert c8["class_code"] == "CL1" and c8["sex_restriction"] == "C&G" and c8["class_label"] == "C&G CL1"
+
+    c9 = parse_ra_class_fields("MID BM64")
+    assert c9["class_code"] == "BM64" and "MID" in c9["qualifiers"] and c9["class_label"] == "MID BM64"
+
+    c10 = parse_ra_class_fields("3Y-Qlty")
+    assert c10["class_code"] == "QLTY" and c10["age_restriction"] == "3YO" and c10["class_label"] == "3YO QLTY"
+
+    # 2. Row-level extraction on real RA HTML rows (including 3UP-TRL -> trial & Rusty Spanner Sprint -> missing_class_label_count)
+    cutoff = date(2026, 12, 31)
+    is_tr, _, rh_efm = _parse_ra_start_row("2 of 10", "E FM 06May26 1800m Soft5 QTIS 3YO HCP $40,000 J. Orman 57kg Barrier 4 1st Rival 58kg 1:51.20, 0.5L $4.20", cutoff)
+    assert is_tr is False
+    assert rh_efm["class_code"] == "HCP" and rh_efm["age_restriction"] == "3YO" and rh_efm["class_label"] == "3YO HCP"
+
+    is_tr_trl, _, rh_trl = _parse_ra_start_row("2 of 8", "CAUH 01Oct26 1000m Good4 3UP-TRL $000 Jye McNeil 0kg Barrier 0 1st Dihheri 0kg, 2nd Vim Vitae 0kg 1:00.45, 2.62L", cutoff)
+    assert is_tr_trl is True and rh_trl["type"] == "trial"
+
+    sample_html = """
+    <span class="raceNum">Race 1</span>
+    <table class="horse-form-table">
+      <span class="horse-number">1</span><span class="horse-name">Test Runner</span>
+      <a href="HorseFullForm.aspx?horsecode=H123">Form</a>
+      <b>Record:</b> 5: 2-1-0
+      <table class="horse-last-start">
+        <tr class="OddRow"><td class="Pos">1 of 10</td><td class="remain">MWBK 27Nov26 1000m Good4 Rusty Spanner Sprint $29,000 A. Morgan 58kg Barrier 2 2nd RunnerB 56kg 0:56.80, 0.6L $3.20</td></tr>
+        <tr class="EvenRow"><td class="Pos">3 of 12</td><td class="remain">TWBA 12Dec26 1300m Good4 0 - 55 $22,500 B. Loy 57.5kg Barrier 5 1st WinnerA 58kg 1:19.10, 1.2L $5.50</td></tr>
+      </table>
+    </table>
+    """
+    parsed = parse_ra_form_html(sample_html, "2026-12-31")
+    assert parsed["missing_class_label_count"] == 1
+    assert parsed["missing_class_label_samples"][0]["class_raw"] == "Rusty Spanner Sprint"
+    rh_rows = parsed["by_name"]["testrunner"]["recent_history"]
+    mwbk_row = next(x for x in rh_rows if x["track"] == "MWBK")
+    twba_row = next(x for x in rh_rows if x["track"] == "TWBA")
+    assert mwbk_row["class_raw"] == "Rusty Spanner Sprint"
+    assert "class_code" not in mwbk_row
+    assert twba_row["class_code"] == "0-55" and twba_row["class_label"] == "0-55"
+
+
+def test_class_drop_indicator_suppressed_on_heavy_defeat():
+    from pipeline.src.engine.gemini_batch import (
+        GeminiBatchAnalyzer,
+        _build_runner_preview_fact_card,
+        _filter_runner_form_indicators,
+        _is_heavy_last_start_defeat,
+    )
+
+    heavy_margin_runner = {
+        "runner_number": 1,
+        "name": "Beaten Far",
+        "barrier": 3,
+        "jockey": "J. Doe",
+        "trainer": "T. Smith",
+        "weight_carried": 57.0,
+        "form_indicators": [{"name": "Class Drop"}, {"name": "Track Winner"}],
+        "recent_history": [
+            {"type": "race", "date": "2026-12-20", "track": "FLEM", "finish_pos": 5, "field_size": 12, "margin_l": 7.4}
+        ],
+    }
+    bottom_half_runner = {
+        "runner_number": 2,
+        "name": "Bottom Half",
+        "barrier": 5,
+        "jockey": "A. Rider",
+        "trainer": "B. Yard",
+        "weight_carried": 56.0,
+        "form_indicators": [{"name": "Class Drop"}, {"name": "Distance Winner"}],
+        "recent_history": [
+            {"type": "race", "date": "2026-12-20", "track": "CAUL", "finish_pos": 7, "field_size": 10, "margin_l": 4.2}
+        ],
+    }
+    close_runner = {
+        "runner_number": 3,
+        "name": "Close Drop",
+        "barrier": 1,
+        "jockey": "C. Rider",
+        "trainer": "D. Yard",
+        "weight_carried": 58.0,
+        "form_indicators": [{"name": "Class Drop"}, {"name": "Track Winner"}],
+        "recent_history": [
+            {"type": "race", "date": "2026-12-20", "track": "RAND", "finish_pos": 3, "field_size": 10, "margin_l": 1.1}
+        ],
+    }
+
+    assert _is_heavy_last_start_defeat(heavy_margin_runner) is True
+    assert _is_heavy_last_start_defeat(bottom_half_runner) is True
+    assert _is_heavy_last_start_defeat(close_runner) is False
+
+    assert _filter_runner_form_indicators(heavy_margin_runner) == ["Track Winner"]
+    assert _filter_runner_form_indicators(bottom_half_runner) == ["Distance Winner"]
+    assert _filter_runner_form_indicators(close_runner) == ["Class Drop", "Track Winner"]
+
+    # Post-pricing preview fact card suppresses Class Drop for heavy/bottom-half defeats
+    c1 = _build_runner_preview_fact_card(heavy_margin_runner, 1)
+    c2 = _build_runner_preview_fact_card(bottom_half_runner, 2)
+    c3 = _build_runner_preview_fact_card(close_runner, 3)
+    assert c1["do_not_praise_class_drop"] is True and c1.get("form_indicators") == ["Track Winner"]
+    assert c2["do_not_praise_class_drop"] is True and c2.get("form_indicators") == ["Distance Winner"]
+    assert c3["do_not_praise_class_drop"] is False and c3.get("form_indicators") == ["Class Drop", "Track Winner"]
+
+    # _build_meeting_prompt suppresses Class Drop on heavy/bottom-half defeats while retaining it on close runs
+    analyzer = GeminiBatchAnalyzer(api_key="")
+    prompt = analyzer._build_meeting_prompt(
+        meeting_name="Flemington",
+        weather={},
+        meeting_bias={},
+        races=[
+            {
+                "race_id": "flem-r1",
+                "race_number": 1,
+                "name": "R1",
+                "distance": 1400,
+                "track_condition": "Good4",
+                "rail_position": "True",
+                "scored_runners": [heavy_margin_runner, bottom_half_runner, close_runner],
+            }
+        ],
+    )
+    assert '"name": "Beaten Far"' in prompt
+    assert '"form_indicators": ["Track Winner"]' in prompt
+    assert '"form_indicators": ["Distance Winner"]' in prompt
+    assert '"form_indicators": ["Class Drop", "Track Winner"]' in prompt
+
+
+def test_ra_class_tokens_super_3y_mdn_wa_bleed_and_preview_key_guard(monkeypatch):
+    from datetime import date
+    from pipeline.src.sources.racing_australia import _parse_ra_start_row, parse_ra_class_fields
+    from pipeline.scripts.refresh_race_previews import run_refresh_race_previews
+
+    # 1. SUPER 3Y MDN regression (#3 Visionary, CANT 2026-12-11)
+    s1 = parse_ra_class_fields("SUPER 3Y MDN")
+    assert s1["class_code"] == "SUPER MDN" and s1["age_restriction"] == "3YO" and s1["class_label"] == "3YO SUPER MDN"
+    s2 = parse_ra_class_fields("SUPER 3Y MDN-SW")
+    assert s2["class_code"] == "SUPER MDN" and s2["age_restriction"] == "3YO" and s2["class_label"] == "3YO SUPER MDN"
+
+    # 2. Condition-bleed stripping + NT/country/picnic/WA variants
+    b1 = parse_ra_class_fields("Good BMNT 74")
+    assert b1["class_raw_clean"] == "BMNT 74" and b1["class_code"] == "BM74" and "NT" in b1["qualifiers"]
+    b2 = parse_ra_class_fields("Good BMNT 73")
+    assert b2["class_raw_clean"] == "BMNT 73" and b2["class_code"] == "BM73" and "NT" in b2["qualifiers"]
+    b3 = parse_ra_class_fields("Soft B45")
+    assert b3["class_raw_clean"] == "B45" and b3["class_code"] == "BM45"
+    b4 = parse_ra_class_fields("Good MOORA CUP 64+")
+    assert b4["class_raw_clean"] == "MOORA CUP 64+" and b4["class_code"] == "RTG64+"
+    b5 = parse_ra_class_fields("Good PIC CL3T")
+    assert b5["class_raw_clean"] == "PIC CL3T" and b5["class_code"] == "PIC CL3T"
+
+    # Full row-level check: bare "Good" captured as track_condition and stripped from class_raw
+    cutoff = date(2026, 12, 31)
+    is_tr, _, rh_nt = _parse_ra_start_row(
+        "1 of 8",
+        "DARW 12Sep26 1200m Good BMNT 74 $22,000 J. Todd 58kg Barrier 2 2nd Rival 56kg 1:09.10, 0.8L $3.50",
+        cutoff,
+    )
+    assert is_tr is False
+    assert rh_nt["track_condition"] == "Good"
+    assert rh_nt["class_raw"] == "BMNT 74" and rh_nt["class_code"] == "BM74"
+
+    # 3. WA high-volume tokens
+    w1 = parse_ra_class_fields("0MWLY")
+    assert w1["class_code"] == "0MWLY" and w1["class_label"] == "0MWLY"
+    w2 = parse_ra_class_fields("3YO 0MWLY")
+    assert w2["class_code"] == "0MWLY" and w2["age_restriction"] == "3YO" and w2["class_label"] == "3YO 0MWLY"
+    w3 = parse_ra_class_fields("2YO & 3YO 0MWLY")
+    assert w3["class_code"] == "0MWLY" and w3["age_restriction"] == "2&3YO" and w3["class_label"] == "2&3YO 0MWLY"
+    w4 = parse_ra_class_fields("WESTSPEED 0MWLY")
+    assert w4["class_code"] == "0MWLY" and "WESTSPEED" in w4["qualifiers"]
+    w5 = parse_ra_class_fields("3YO PLATE")
+    assert w5["class_code"] == "PLATE" and w5["age_restriction"] == "3YO" and w5["class_label"] == "3YO PLATE"
+    w6 = parse_ra_class_fields("3YO Plate")
+    assert w6["class_code"] == "PLATE" and w6["age_restriction"] == "3YO"
+    w7 = parse_ra_class_fields("64+")
+    assert w7["class_code"] == "RTG64+"
+    w8 = parse_ra_class_fields("WESTSPEED FINAL")
+    assert "WESTSPEED" in w8["qualifiers"] and "FINAL" in w8["qualifiers"] and w8["class_code"] == ""
+
+    # 4. Glued / variant class & qualifier tags
+    g1 = parse_ra_class_fields("BM66Apprentices")
+    assert g1["class_code"] == "BM66" and "APP" in g1["qualifiers"]
+    g2 = parse_ra_class_fields("H'WAY CL3SW")
+    assert g2["class_code"] == "CL3-SW" and "HWY" in g2["qualifiers"] and g2["class_label"] == "HWY CL3-SW"
+    g3 = parse_ra_class_fields("HIGHWAY CL3SW")
+    assert g3["class_code"] == "CL3-SW" and "HWY" in g3["qualifiers"] and g3["class_label"] == "HWY CL3-SW"
+    g4 = parse_ra_class_fields("MM 2YO RL")
+    assert g4["class_code"] == "RL" and g4["class_code"] != "Listed" and g4["age_restriction"] == "2YO" and "MM" in g4["qualifiers"]
+    g5 = parse_ra_class_fields("RATING 75")
+    assert g5["class_code"] == "Rating 75"
+    g6 = parse_ra_class_fields("PIC-TRPY1")
+    assert g6["class_code"] == "PIC TRPY1"
+    g7 = parse_ra_class_fields("PIC-TRPY3")
+    assert g7["class_code"] == "PIC TRPY3"
+    g8 = parse_ra_class_fields("RESTRICTED QTIS")
+    assert g8["class_code"] == "RST QTIS"
+    g9 = parse_ra_class_fields("MM3&4YO")
+    assert g9["age_restriction"] == "3&4YO" and "MM" in g9["qualifiers"]
+
+    # 5. Verified non-fabricated fallbacks stay cleanly in class_raw (class_code == "")
+    for raw_name in (
+        "COFFS CUP MBM99",
+        "BATH CUP MBM78",
+        "SNAKEGULLY MB80",
+        "N'DERA CUP M83",
+        "NAROOMA CUP B86",
+        "2YCG OSC",
+        "2YF OSC",
+        "2Y 0SC",
+        "MONA LISA PREL",
+        "HURRICANE",
+        "LADBROKES STKS",
+        "CAST Cup",
+        "DONALD CUP",
+        "KIRKHAM",
+        "FOUR PILLARS",
+    ):
+        res_fb = parse_ra_class_fields(raw_name)
+        assert res_fb["class_code"] == "", f"Should not fabricate class_code for {raw_name!r}, got {res_fb}"
+
+    # 6. refresh_race_previews missing GEMINI_API_KEY guard (returns explicit status & never silent 0/0)
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    res_nokey = run_refresh_race_previews(start="2026-12-31", end="2026-12-31", apply_mode=False, clear_only=False)
+    assert res_nokey["status"] == "skipped_missing_gemini_api_key"
+    assert res_nokey["patches_written"] == 0
 
 
 

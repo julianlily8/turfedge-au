@@ -1,9 +1,91 @@
-import type { RunnerFormStats, ScoredRunner, StatBucket } from './types';
+import type { RecentStart, RunnerFormStats, ScoredRunner, StatBucket } from './types';
 
 export interface CleanSpeedmap {
   label: string;
   pct: number | null;
+  /** Normalized 0..1 track position (0 = Backmarker 1, 1 = Leader 9) for pixel-exact calc() edge alignment */
+  normT: number | null;
   hasData: boolean;
+}
+
+export interface RecentStartClassDisplay {
+  /** Compact pill text shown inline (e.g. '3YO HCP', 'F&M BM64', '0-55', or truncated class_raw fallback) */
+  pillText: string;
+  /** Full descriptive label for expanded detail cell */
+  detailText: string;
+  /** Helpful tooltip explaining BM vs 0-XX rating band, qualifiers, or full custom race name */
+  tooltip?: string;
+  /** True when rendered from unclassified `class_raw` fallback */
+  isRawFallback: boolean;
+}
+
+/**
+ * Formats structured class/age/sex/qualifier fields (and normalizes legacy `class_label` rows)
+ * consistently across Desktop & Mobile Recent Starts.
+ * Never collapses `0-55` into `BM55` — explains the distinction cleanly via tooltip.
+ */
+export function formatRecentStartClassDisplay(st: RecentStart): RecentStartClassDisplay | null {
+  const cleanSpaceBand = (s: string) => s.replace(/\b0\s*-\s*(\d{2})\b/g, '0-$1').replace(/\s+/g, ' ').trim();
+  const code = cleanSpaceBand(st.class_code || '');
+  const age = (st.age_restriction || '').trim();
+  const sex = (st.sex_restriction || '').trim();
+  const quals = Array.isArray(st.qualifiers) ? st.qualifiers.filter(Boolean) : [];
+  const rawName = (st.class_raw || '').trim();
+  const legacy = cleanSpaceBand(st.class_label || '');
+
+  let pillText = '';
+  let detailText = '';
+  let isRawFallback = false;
+
+  if (code) {
+    const regionQ = quals.find((q) => q === 'MID' || q === 'PROV' || q === 'CTRY' || q === 'HWY');
+    const parts = [regionQ, age, sex, code].filter(Boolean);
+    pillText = parts.join(' ');
+    const extraQuals = quals.filter((q) => q !== regionQ);
+    detailText = extraQuals.length > 0 ? `${pillText} (${extraQuals.join(', ')})` : pillText;
+  } else if (legacy) {
+    pillText = legacy;
+    detailText = legacy;
+  } else if (rawName) {
+    isRawFallback = true;
+    pillText = rawName.length > 18 ? `${rawName.slice(0, 17).trimEnd()}…` : rawName;
+    detailText = rawName;
+  } else {
+    return null;
+  }
+
+  const tooltipBits: string[] = [];
+  if (isRawFallback && rawName) {
+    tooltipBits.push(`Named race: ${rawName}`);
+  } else if (rawName && rawName.toLowerCase() !== pillText.toLowerCase()) {
+    tooltipBits.push(`Official condition: ${rawName}`);
+  }
+  const bandMatch = pillText.match(/\b0-(\d{2})\b/);
+  const bmMatch = pillText.match(/\bBM(\d{2,3})\b/i);
+  if (bandMatch) {
+    tooltipBits.push(
+      `0-${bandMatch[1]}: Max-rating band (horses rated ${bandMatch[1]} or below) — distinct from BM${bandMatch[1]} which has no upper cap.`
+    );
+  } else if (bmMatch) {
+    tooltipBits.push(
+      `BM${bmMatch[1]}: Benchmark ${bmMatch[1]} handicap (higher-rated horses may still enter with extra weight — unlike 0-${bmMatch[1]} max-rating bands).`
+    );
+  } else if (/\bRL\b/.test(pillText)) {
+    tooltipBits.push(
+      'RL: Restricted Listed race (distinct from open Listed / LR black-type races).'
+    );
+  } else if (/\b0MWLY\b/i.test(pillText)) {
+    tooltipBits.push(
+      '0MWLY: No Metropolitan Wins in the Last Year (WA restricted-class race).'
+    );
+  }
+
+  return {
+    pillText,
+    detailText,
+    tooltip: tooltipBits.length > 0 ? tooltipBits.join(' · ') : undefined,
+    isRawFallback,
+  };
 }
 
 export type RacePaceLabel = 'Fast' | 'Moderate' | 'Slow' | '—';
@@ -233,7 +315,7 @@ export function cleanSpeedmapData(
   const raw = (label || '').trim();
   const low = raw.toLowerCase();
   if (!raw || low.includes('invalid') || low === 'unknown' || low === 'none' || low === 'tba') {
-    return { label: 'No settling data', pct: null, hasData: false };
+    return { label: 'No settling data', pct: null, normT: null, hasData: false };
   }
 
   let score: number | null =
@@ -252,17 +334,84 @@ export function cleanSpeedmapData(
   }
 
   if (score === null) {
-    return { label: 'No settling data', pct: null, hasData: false };
+    return { label: 'No settling data', pct: null, normT: null, hasData: false };
   }
 
-  // Full-corpus settling_lengths spans 1..9 (0 values at 10). Map [1, 9] onto inset [6%, 94%]
-  // so Leader (8-9) reaches LEAD cleanly and Backmarker (1) never clips the left border.
+  // Full-corpus settling_lengths spans 1..9 (0 values at 10).
+  // `normT` in [0, 1] powers pixel-exact `calc(6px + (100% - 12px) * normT)` alignment across mobile & desktop.
   const clamped = Math.max(1, Math.min(9, score));
-  const pct = 6 + ((clamped - 1) / 8) * 88;
-  return { label: raw, pct, hasData: true };
+  const normT = (clamped - 1) / 8;
+  const pct = 6 + normT * 88;
+  return { label: raw, pct, normT, hasData: true };
 }
 
-export function computeRacePace(activeRunners: ScoredRunner[]): RacePaceLabel {
+/**
+ * Computes runner speedmap positions for a race and softly separates identical quantized dots
+ * (e.g. 4 runners tied at `settling_lengths=5.0`) ONLY when backed by real recent `pos_800m`/`pos_400m`
+ * in-running telemetry. Never invents order for runners lacking real in-running data.
+ */
+export function computeRaceSpeedmapPositions(activeRunners: ScoredRunner[]): Map<number, CleanSpeedmap> {
+  const result = new Map<number, CleanSpeedmap>();
+  const buckets = new Map<string, ScoredRunner[]>();
+
+  for (const r of activeRunners) {
+    const base = cleanSpeedmapData(r.speedmap_label, r.settling_lengths);
+    result.set(r.runner_number, base);
+    if (base.hasData && base.normT !== null && typeof r.settling_lengths === 'number' && r.settling_lengths > 0) {
+      const key = r.settling_lengths.toFixed(1);
+      const arr = buckets.get(key) || [];
+      arr.push(r);
+      buckets.set(key, arr);
+    }
+  }
+
+  const avgEarlyFrac = (runner: ScoredRunner): number | null => {
+    const hist = Array.isArray(runner.recent_history) ? runner.recent_history : [];
+    const fracs: number[] = [];
+    for (const h of hist) {
+      if (h.type !== 'race') continue;
+      const p = h.pos_800m ?? h.pos_400m;
+      const fs = h.field_size;
+      if (typeof p === 'number' && p > 0) {
+        const denom = typeof fs === 'number' && fs >= p ? fs : Math.max(p, 10);
+        fracs.push((p - 1) / Math.max(1, denom - 1));
+      }
+      if (fracs.length >= 3) break;
+    }
+    if (fracs.length === 0) return null;
+    return fracs.reduce((a, b) => a + b, 0) / fracs.length;
+  };
+
+  for (const tied of buckets.values()) {
+    if (tied.length < 2) continue;
+    const withData = tied
+      .map((r) => ({ runner: r, frac: avgEarlyFrac(r) }))
+      .filter((x): x is { runner: ScoredRunner; frac: number } => x.frac !== null);
+    if (withData.length < 2) continue;
+
+    // Lower avgEarlyFrac = closer to lead -> slightly further right (higher normT)
+    const minF = Math.min(...withData.map((x) => x.frac));
+    const maxF = Math.max(...withData.map((x) => x.frac));
+    if (maxF - minF < 0.05) continue;
+
+    for (const { runner, frac } of withData) {
+      const cur = result.get(runner.runner_number);
+      if (!cur || cur.normT === null) continue;
+      // Bounded nudge within [-0.032, +0.032] (strictly < 1/4 of a single 1..9 Ladbrokes integer step)
+      const centered = 0.5 - (frac - minF) / (maxF - minF); // +0.5 = earliest settler, -0.5 = latest
+      const nudgedT = Math.max(0, Math.min(1, cur.normT + centered * 0.064));
+      result.set(runner.runner_number, {
+        ...cur,
+        normT: nudgedT,
+        pct: 6 + nudgedT * 88,
+      });
+    }
+  }
+
+  return result;
+}
+
+export function computeRacePace(activeRunners: ScoredRunner[], distanceM?: number): RacePaceLabel {
   const mapped = activeRunners
     .filter((r) => !r.is_scratched)
     .map((r) => ({
@@ -289,6 +438,12 @@ export function computeRacePace(activeRunners: ScoredRunner[]): RacePaceLabel {
   }
 
   const frontCount = leaders + onPace;
+  // Staying races (>= 2000m) naturally run slower early than sprints unless 3+ leaders or 5+ forward horses push
+  if (typeof distanceM === 'number' && distanceM >= 2000) {
+    if (frontCount >= 5 || (leaders >= 3 && frontCount >= 4)) return 'Fast';
+    if (frontCount >= 2 || (leaders >= 1 && offPace >= 2)) return 'Moderate';
+    return 'Slow';
+  }
   if (frontCount >= 4 || (leaders >= 2 && frontCount >= 3)) return 'Fast';
   if (frontCount >= 2 || (leaders >= 1 && offPace >= 1) || (frontCount >= 1 && offPace >= 2)) return 'Moderate';
   return 'Slow';

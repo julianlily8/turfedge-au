@@ -1,0 +1,73 @@
+name: Refresh Race Previews (Preview-Only)
+
+on:
+  workflow_dispatch:
+    inputs:
+      start_date:
+        description: "Start date (YYYY-MM-DD)"
+        required: true
+        default: "2026-12-31"
+      end_date:
+        description: "End date (YYYY-MM-DD)"
+        required: true
+        default: "2026-12-31"
+      clear_only:
+        description: "Clear race_preview to null instead of calling Gemini (lets frontend fact-composer render)"
+        required: false
+        type: boolean
+        default: false
+      mode:
+        description: "Execution mode (dry_run prints diffs with 0 Firestore writes; apply writes race_preview patches)"
+        required: true
+        type: choice
+        default: "dry_run"
+        options:
+          - dry_run
+          - apply
+
+concurrency:
+  group: turfedge-refresh-previews
+  cancel-in-progress: false
+
+jobs:
+  refresh_race_previews:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pipeline/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r pipeline/requirements.txt
+
+      - name: Run preview-only race_preview refresh
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          START="${{ github.event.inputs.start_date || '2026-12-31' }}"
+          END="${{ github.event.inputs.end_date || '2026-12-31' }}"
+          CLEAR_ONLY="${{ github.event.inputs.clear_only || 'false' }}"
+          MODE="${{ github.event.inputs.mode || 'dry_run' }}"
+
+          EXTRA_FLAGS=""
+          if [ "$MODE" = "apply" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --apply"
+          else
+            EXTRA_FLAGS="$EXTRA_FLAGS --dry-run"
+          fi
+          if [ "$CLEAR_ONLY" = "true" ]; then
+            EXTRA_FLAGS="$EXTRA_FLAGS --clear-only"
+          fi
+
+          echo "Running refresh_race_previews: start=$START end=$END flags=$EXTRA_FLAGS"
+          PYTHONPATH=. python -m pipeline.scripts.refresh_race_previews \
+            --start "$START" \
+            --end "$END" \
+            $EXTRA_FLAGS

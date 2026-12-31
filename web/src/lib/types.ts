@@ -43,6 +43,11 @@ export interface RecentStart {
   distance_m?: number;
   track_condition?: string;
   class_label?: string;
+  class_code?: string;
+  class_raw?: string;
+  age_restriction?: string;
+  sex_restriction?: string;
+  qualifiers?: string[];
   finish_pos?: number;
   field_size?: number;
   margin_l?: number;

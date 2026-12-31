@@ -350,7 +350,13 @@ export function DesktopRaceView({
                 Flucs
               </span>
               <span className="w-[64px] text-center xl:w-[68px]">Market</span>
-              <span className="w-[64px] text-center xl:w-[68px]">Rated</span>
+              <span className="inline-flex w-[64px] items-center justify-center gap-0.5 text-center xl:w-[68px]">
+                <span>Rated</span>
+                <InfoPopover
+                  label="Why Rated odds differ from Market"
+                  content="Rated odds are 100%-book fair prices; Market includes bookmaker margin (typically 115–130%)."
+                />
+              </span>
             </div>
           </div>
 

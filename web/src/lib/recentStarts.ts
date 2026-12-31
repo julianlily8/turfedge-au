@@ -54,8 +54,8 @@ export function formatSpellLabel(days: number | null, prefix?: string): string {
   if (days === null || days <= 0) {
     return prefix ? `${prefix} — Spell` : 'Spell';
   }
-  const weeksPart = days >= 28 ? ` · ${Math.round(days / 7)} wks` : '';
-  const core = `Spelled ~${days} days${weeksPart}`;
+  const weeksPart = days >= 28 ? ` · ~${Math.round(days / 7)} wks` : '';
+  const core = `Spelled ${days} days${weeksPart}`;
   return prefix ? `${prefix} — ${core}` : core;
 }
 
@@ -137,6 +137,24 @@ export function formatStartMargin(marginL?: number | null, finishPos?: number | 
     return null;
   }
   return `${marginL.toFixed(1)}L`;
+}
+
+/**
+ * Distinguishes winning margin (`1/10` -> `Won 0.6L` / `Won by 0.6L`) from beaten margin
+ * (`2/12` -> `3.8L` / `Beaten 3.8L`) cleanly without cluttering compact mobile rows.
+ */
+export function formatStartMarginDisplay(
+  marginL?: number | null,
+  finishPos?: number | null,
+  opts: { verbose?: boolean } = {}
+): string | null {
+  const base = formatStartMargin(marginL, finishPos);
+  if (!base) return null;
+  if (finishPos === 1) {
+    if (marginL === 0) return opts.verbose ? 'Won (dead heat / nose)' : 'Won';
+    return opts.verbose ? `Won by ${base}` : `Won ${base}`;
+  }
+  return opts.verbose ? `Beaten ${base}` : base;
 }
 
 function formatTrialJumpoutCount(starts: RecentStart[]): string {

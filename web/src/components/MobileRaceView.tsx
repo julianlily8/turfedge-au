@@ -292,10 +292,19 @@ export function MobileRaceView({
     return (
       <div className="space-y-2.5">
         {/* Compact 4-way Sort Bar */}
-        <div className="flex items-center justify-between gap-2">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-            Runners ({activeRunners.length}
-            {scratchedRunners.length > 0 ? ` · ${scratchedRunners.length} Scr` : ''})
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
+          <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+            <span>
+              Runners ({activeRunners.length}
+              {scratchedRunners.length > 0 ? ` · ${scratchedRunners.length} Scr` : ''})
+            </span>
+            <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold normal-case tracking-normal text-[var(--ink-muted)]">
+              <span>Rated</span>
+              <InfoPopover
+                label="Why Rated odds differ from Market"
+                content="Rated odds are 100%-book fair prices; Market includes bookmaker margin (typically 115–130%)."
+              />
+            </span>
           </span>
           <div className="inline-flex rounded-md border border-[var(--hairline)] bg-[var(--surface)] p-0.5 text-[11px] font-semibold">
             {MOBILE_SORT_OPTIONS.map((opt) => (

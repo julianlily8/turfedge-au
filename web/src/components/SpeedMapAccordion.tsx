@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
-import { cleanSpeedmapData, computeRacePace } from '../lib/formCardHelpers';
+import { cleanSpeedmapData, computeRacePace, computeRaceSpeedmapPositions } from '../lib/formCardHelpers';
 import { formatTrackCondition } from '../lib/plainLabels';
 import { buildScratchedRunnersSummary, getFavouriteNumbers } from '../lib/raceViewHelpers';
 import { InfoPopover } from './InfoPopover';
@@ -45,7 +45,14 @@ export function SpeedMapAccordion({
   const scratchedRunners = scratchedSummary.runners;
 
   const favSummary = useMemo(() => getFavouriteNumbers(activeByBarrier), [activeByBarrier]);
-  const paceLabel = useMemo(() => computeRacePace(activeByBarrier), [activeByBarrier]);
+  const paceLabel = useMemo(
+    () => computeRacePace(activeByBarrier, race.distance),
+    [activeByBarrier, race.distance]
+  );
+  const speedmapByNum = useMemo(
+    () => computeRaceSpeedmapPositions(activeByBarrier),
+    [activeByBarrier]
+  );
 
   if (activeByBarrier.length === 0) return null;
 
@@ -111,16 +118,24 @@ export function SpeedMapAccordion({
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
               <span className="w-[54px] text-center md:w-[60px]">Market</span>
-              <span className="w-[54px] text-center md:w-[60px]">Rated</span>
+              <span className="inline-flex w-[54px] items-center justify-center gap-0.5 text-center md:w-[60px]">
+                <span>Rated</span>
+                <InfoPopover
+                  label="Why Rated odds differ from Market"
+                  content="Rated odds are 100%-book fair prices; Market includes bookmaker margin (typically 115–130%), so individual Rated prices often appear longer than corporate Market quotes."
+                />
+              </span>
             </div>
           </div>
 
           {/* Active Runners in Barrier Order */}
           <div className="divide-y divide-[var(--hairline)]">
             {activeByBarrier.map((runner) => {
-              const sm = cleanSpeedmapData(runner.speedmap_label, runner.settling_lengths);
+              const sm =
+                speedmapByNum.get(runner.runner_number) ??
+                cleanSpeedmapData(runner.speedmap_label, runner.settling_lengths);
               const isFav = favSummary.numbers.has(runner.runner_number);
-              const barText = runner.barrier > 0 ? String(runner.barrier).padStart(2, '0') : '—';
+              const barText = runner.barrier > 0 ? String(runner.barrier) : '—';
 
               return (
                 <div
@@ -186,9 +201,9 @@ export function SpeedMapAccordion({
                     </div>
                   </div>
 
-                  {/* Horizontal Settling Position Bar */}
+                  {/* Horizontal Settling Position Bar (pixel-exact calc() edge alignment on mobile & desktop) */}
                   <div className="pl-8 md:w-[220px] md:shrink-0 md:pl-0">
-                    {sm.hasData && sm.pct !== null ? (
+                    {sm.hasData && sm.normT !== null ? (
                       <div className="relative h-2 w-full rounded-full border border-[var(--hairline)] bg-[var(--surface-band)]">
                         {[25, 50, 75].map((t) => (
                           <span
@@ -198,11 +213,11 @@ export function SpeedMapAccordion({
                           />
                         ))}
                         <div
-                          style={{ width: `${Math.max(6, sm.pct)}%` }}
+                          style={{ width: `calc(6px + (100% - 12px) * ${sm.normT})` }}
                           className="h-full rounded-full bg-[#0D3B4C]/35 dark:bg-[#58A9C2]/40"
                         />
                         <span
-                          style={{ left: `${sm.pct}%` }}
+                          style={{ left: `calc(6px + (100% - 12px) * ${sm.normT})` }}
                           className="absolute top-1/2 h-3 w-3 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-[#E05A2B] shadow-sm"
                         />
                       </div>

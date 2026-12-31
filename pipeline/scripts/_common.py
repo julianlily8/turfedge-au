@@ -77,9 +77,14 @@ def load_collections(
         if not store.db:
             raise RuntimeError("FIREBASE_SERVICE_ACCOUNT is required for --apply mode.")
         if snapshot_json and os.path.exists(snapshot_json):
-            with open(snapshot_json, "r", encoding="utf-8") as f:
-                snap = json.load(f)
-            return snap["meetings"], snap["races"], snap["settlements"], store
+            if str(snapshot_json).endswith(".gz"):
+                with gzip.open(snapshot_json, "rt", encoding="utf-8") as f:
+                    snap = json.load(f)
+            else:
+                with open(snapshot_json, "r", encoding="utf-8") as f:
+                    snap = json.load(f)
+            cols = snap.get("collections") if isinstance(snap.get("collections"), dict) else snap
+            return list(cols.get("meetings") or []), list(cols.get("races") or []), list(cols.get("settlements") or []), store
 
         def _stream_all(col: str) -> List[Dict[str, Any]]:
             out: List[Dict[str, Any]] = []
@@ -92,9 +97,14 @@ def load_collections(
         return _stream_all("meetings"), _stream_all("races"), _stream_all("settlements"), store
 
     if snapshot_json and os.path.exists(snapshot_json):
-        with open(snapshot_json, "r", encoding="utf-8") as f:
-            snap = json.load(f)
-        return snap["meetings"], snap["races"], snap["settlements"], None
+        if str(snapshot_json).endswith(".gz"):
+            with gzip.open(snapshot_json, "rt", encoding="utf-8") as f:
+                snap = json.load(f)
+        else:
+            with open(snapshot_json, "r", encoding="utf-8") as f:
+                snap = json.load(f)
+        cols = snap.get("collections") if isinstance(snap.get("collections"), dict) else snap
+        return list(cols.get("meetings") or []), list(cols.get("races") or []), list(cols.get("settlements") or []), None
 
     return (
         fetch_collection_rest("meetings"),

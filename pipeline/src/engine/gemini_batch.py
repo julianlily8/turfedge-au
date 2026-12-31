@@ -137,6 +137,188 @@ def sanitize_race_preview(raw: Any, max_chars: int = 650) -> Optional[str]:
         return None
 
 
+_BANNED_PREVIEW_CLICHES: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("sets the standard", re.compile(r"\bsets\s+the\s+standard\b", re.I)),
+    ("main danger", re.compile(r"\bmain\s+danger\b", re.I)),
+    ("next best", re.compile(r"\bnext\s+best\b", re.I)),
+    ("keep safe", re.compile(r"\bkeep\s+safe\b", re.I)),
+    ("rounds out", re.compile(r"\brounds\s+out\b", re.I)),
+    ("one to beat", re.compile(r"\bone\s+to\s+beat\b", re.I)),
+    ("hard to beat", re.compile(r"\bhard(?:est)?\s+to\s+beat\b", re.I)),
+    ("in the mix", re.compile(r"\bin\s+the\s+mix\b", re.I)),
+    ("clearly on top", re.compile(r"\bclearly\s+on\s+top\b", re.I)),
+    ("value play", re.compile(r"\bvalue\s+play\b", re.I)),
+    ("is the top pick", re.compile(r"\b(?:is|as)\s+the\s+top\s+pick\b", re.I)),
+    ("gets the nod on top", re.compile(r"\bgets\s+the\s+nod\s+on\s+top\b", re.I)),
+    ("takes top billing", re.compile(r"\b(?:takes|earns|gets)\s+top\s+billing\b", re.I)),
+)
+
+
+def _extract_preview_opener_stem(preview_text: str) -> str:
+    """
+    Extract a normalized 3-word opening stem (ignoring leading `#N HorseName` token)
+    so cross-race meeting diversity rejects consecutive races using identical opener scaffolding.
+    """
+    txt = re.sub(r"\s+", " ", (preview_text or "").strip())
+    if not txt:
+        return ""
+    first_sent = re.split(r"(?<=[.!?])\s+", txt, maxsplit=1)[0]
+    # Strip leading `#N Horse Name` (up to 4 title/word tokens after `#N`)
+    without_horse = re.sub(r"^#\d{1,2}\s+(?:[A-Za-z0-9'\-]+\s+){1,4}?(?=(?:is|has|was|looks|brings|comes|arrives|steps|drops|rises|maps|draws|gets|earns|holds|rates|leads|heads|anchors|shapes|won|ran|placed|resumes|returns|carries|enjoys|loves|suits|takes|makes|can|should|will)\b)", "", first_sent, flags=re.I)
+    tokens = re.findall(r"[a-z]+", without_horse.lower())
+    return " ".join(tokens[:3])
+
+
+_CLASS_DROP_INDICATOR_RE = re.compile(r"\bclass\s*drop\b", re.I)
+
+
+def _is_heavy_last_start_defeat(runner: Dict[str, Any]) -> bool:
+    """
+    Return True when the runner's most recent race start was a heavy defeat
+    (margin_l >= 6.0L or bottom-half finish outside the placings).
+    """
+    hist = [
+        h for h in (runner.get("recent_history") or [])
+        if isinstance(h, dict) and h.get("type") == "race"
+    ]
+    last_race = hist[0] if hist else None
+    if last_race is None:
+        pp = [p for p in (runner.get("past_performances") or []) if isinstance(p, dict)]
+        last_race = pp[0] if pp else None
+    if not last_race:
+        return False
+
+    fp = last_race.get("finish_pos")
+    if fp is None:
+        fp = last_race.get("position")
+    fs = last_race.get("field_size")
+    if fs is None:
+        fs = last_race.get("starters")
+    mg = last_race.get("margin_l")
+    if mg is None:
+        mg = last_race.get("margin")
+
+    if isinstance(fp, int) and fp > 1 and isinstance(mg, (int, float)) and mg >= 6.0:
+        return True
+    if isinstance(fp, int) and isinstance(fs, int) and fs >= 4 and fp > 3 and fp > (fs / 2.0):
+        return True
+    return False
+
+
+def _filter_runner_form_indicators(runner: Dict[str, Any]) -> List[str]:
+    """Extract Ladbrokes form_indicators, suppressing 'Class Drop' after a heavy last-start defeat."""
+    suppress_class_drop = _is_heavy_last_start_defeat(runner)
+    out: List[str] = []
+    for fi in (runner.get("form_indicators") or []):
+        name = fi.get("name") if isinstance(fi, dict) else (fi if isinstance(fi, str) else None)
+        if not name:
+            continue
+        cleaned = str(name).strip()
+        if not cleaned:
+            continue
+        if suppress_class_drop and _CLASS_DROP_INDICATOR_RE.search(cleaned):
+            continue
+        out.append(cleaned)
+    return out
+
+
+def _build_runner_preview_fact_card(runner: Dict[str, Any], pick_rank: int) -> Dict[str, Any]:
+    """
+    Build a concise, strictly factual per-runner card from stored Firestore fields for
+    post-pricing Top 4 preview writing (zero fabricated stats or ungrounded commentary).
+    """
+    hist = [
+        h for h in (runner.get("recent_history") or [])
+        if isinstance(h, dict) and h.get("type") == "race"
+    ]
+    last_race = hist[0] if hist else None
+    last_start_summary: Optional[Dict[str, Any]] = None
+    last_beaten_heavy = _is_heavy_last_start_defeat(runner)
+    if last_race:
+        last_start_summary = {
+            k: last_race[k]
+            for k in (
+                "date",
+                "track",
+                "distance_m",
+                "track_condition",
+                "class_label",
+                "class_code",
+                "finish_pos",
+                "field_size",
+                "margin_l",
+                "race_time",
+                "last_600m",
+                "pos_800m",
+                "pos_400m",
+                "starting_price",
+                "weight_kg",
+                "claim_kg",
+            )
+            if last_race.get(k) not in (None, "")
+        }
+
+    fluc = runner.get("market_fluc") if isinstance(runner.get("market_fluc"), dict) else None
+    fluc_fact = None
+    if fluc and not fluc.get("is_price_capped"):
+        mv = fluc.get("real_move_pct", fluc.get("fluc_pct"))
+        if isinstance(mv, (int, float)) and abs(mv) >= 8.0:
+            fluc_fact = {
+                "direction": fluc.get("direction"),
+                "open_adj": fluc.get("opening_win_adj", fluc.get("opening_win")),
+                "live": fluc.get("live_win"),
+                "real_move_pct": mv,
+            }
+
+    audit = runner.get("locked_audit_23pt") or runner.get("audit_23pt") or []
+    verified_media: List[str] = []
+    for a in audit:
+        if not isinstance(a, dict):
+            continue
+        if a.get("key") in ("youtube_transcripts", "turf_press_intel"):
+            if (a.get("populated") or a.get("has_data")) and abs(float(a.get("score") or 5.0) - 5.0) >= 0.4:
+                rsn = str(a.get("reason") or "").strip()
+                if rsn and "not singled out" not in rsn.lower() and "no data" not in rsn.lower():
+                    verified_media.append(rsn[:140])
+
+    fstats = runner.get("form_stats") if isinstance(runner.get("form_stats"), dict) else {}
+    compact_splits = {
+        k: fstats[k]
+        for k in ("career", "track", "distance", "track_distance", "good", "soft", "heavy", "first_up", "second_up")
+        if fstats.get(k)
+    }
+
+    card: Dict[str, Any] = {
+        "pick_rank": pick_rank,
+        "token": f"#{runner['runner_number']} {runner['name']}",
+        "sex": runner.get("sex") or "",
+        "barrier": runner.get("barrier"),
+        "weight_carried": runner.get("weight_carried"),
+        "apprentice_claim_kg": runner.get("apprentice_claim_kg") or 0,
+        "speedmap": runner.get("speedmap_label") or "",
+        "days_since_last_run": runner.get("days_since_last_run"),
+        "is_debutant": bool(runner.get("is_debutant")),
+        "last_twenty": runner.get("last_twenty_starts") or "",
+        "do_not_praise_class_drop": last_beaten_heavy,
+    }
+    if last_start_summary:
+        card["last_start"] = last_start_summary
+    if compact_splits:
+        card["splits"] = compact_splits
+    if fluc_fact:
+        card["market_move"] = fluc_fact
+    if verified_media:
+        card["verified_media"] = verified_media[:2]
+    filtered_indicators = _filter_runner_form_indicators(runner)
+    if filtered_indicators:
+        card["form_indicators"] = filtered_indicators
+    if runner.get("form_comment"):
+        card["form_comment"] = str(runner["form_comment"])[:220]
+    if runner.get("ai_note"):
+        card["ai_note"] = str(runner["ai_note"])[:180]
+    return card
+
+
 class GeminiBatchAnalyzer:
     """
     Meeting-level batched Gemini API analyzer using gemini-3.1-flash-lite.
@@ -233,7 +415,7 @@ class GeminiBatchAnalyzer:
                         "form_comment": r.get("form_comment") or None,
                         "race_preview_note": r.get("race_preview_note") or None,
                         "blog_notes": r.get("blog_notes") or [],
-                        "form_indicators": [fi.get("name") for fi in (r.get("form_indicators") or []) if isinstance(fi, dict)],
+                        "form_indicators": _filter_runner_form_indicators(r),
                         "stewards_notes": r.get("stewards_notes") or [],
                         "vet_notes": r.get("vet_notes") or [],
                         "vet_clean_notes": r.get("vet_clean_notes") or [],
@@ -361,37 +543,62 @@ class GeminiBatchAnalyzer:
 
         return {"used_gemini": updated_count > 0, "model": used_model if updated_count else None, "races_updated": updated_count}
 
-    @staticmethod
-    def validate_race_preview_against_top4(
+    @classmethod
+    def get_race_preview_rejection_reasons(
+        cls,
         preview_text: str,
         top4_runners: List[Dict[str, Any]],
-    ) -> bool:
+        *,
+        used_meeting_openers: Optional[set] = None,
+        enforce_no_cliches: bool = True,
+    ) -> List[str]:
         """
-        Strict post-pricing validator for `race_preview`:
-        1. Must mention EVERY locked Top 4 `#N` horse.
-        2. Must NOT mention any 5th+ or scratched `#M` horse.
-        3. Must present Top 4 in exact `1 -> 2 -> 3 -> 4` order of appearance.
-        4. Must NOT mention any Top 4 horse more than once.
-        5. Must NOT attach "one to beat" / "top pick" / "sets the standard" / "horse to beat"
-           to any non-#1 horse.
+        Return structured rejection reason codes for a candidate `race_preview` (empty list = VALID).
+        Checks:
+          1. Length >= 40, no `#tab`, no `**` markdown bolding, no modelling jargon.
+          2. Mentions EVERY locked Top 4 `#N` horse exactly once in strict `1 -> 2 -> 3 -> 4` order.
+          3. Mentions ZERO 5th+ or scratched `#M` horses.
+          4. Never attaches top-pick framing to any non-#1 horse.
+          5. Rejects banned stock clichés (`sets the standard`, `main danger`, `next best`, `keep safe`, etc.).
+          6. Rejects duplicated opening stems across the same meeting (including across chunks).
         """
+        reasons: List[str] = []
         txt = re.sub(r"\s+", " ", (preview_text or "").strip())
-        if len(txt) < 40 or "#tab" in txt.lower() or "**" in txt:
-            return False
+        if len(txt) < 40:
+            reasons.append("too_short")
+        if "#tab" in txt.lower():
+            reasons.append("literal_tab_token")
+        if "**" in txt:
+            reasons.append("markdown_bold")
+        if _JARGON_BLOCK_RE.search(txt):
+            reasons.append("modelling_jargon")
+
         top4_nums = [int(r["runner_number"]) for r in top4_runners[:4] if int(r.get("runner_number") or 0) > 0]
         if len(top4_nums) < 2:
-            return False
+            reasons.append("too_few_top4_runners")
+            return reasons
+
         mentioned = [int(m.group(1)) for m in re.finditer(r"#(\d{1,2})\b", txt)]
         if not mentioned:
-            return False
+            reasons.append("no_runner_mentions")
+            return reasons
+
         top4_set = set(top4_nums)
-        # No non-Top-4 / scratched `#M`
-        if any(n not in top4_set for n in mentioned):
-            return False
-        # No duplicate mentions and exact 1 -> 2 -> 3 -> 4 order
-        if len(mentioned) != len(top4_nums) or mentioned != top4_nums:
-            return False
-        # Never attach "one to beat / top pick / sets the standard / horse to beat" to a non-#1 horse
+        extras = sorted({n for n in mentioned if n not in top4_set})
+        if extras:
+            reasons.append(f"extra_non_top4_numbers:{extras}")
+
+        missing = [n for n in top4_nums if n not in mentioned]
+        if missing:
+            reasons.append(f"missing_top4_numbers:{missing}")
+
+        dups = sorted({n for n in mentioned if mentioned.count(n) > 1})
+        if dups:
+            reasons.append(f"duplicate_runner_mentions:{dups}")
+
+        if not extras and not missing and not dups and mentioned != top4_nums:
+            reasons.append(f"wrong_top4_order:{mentioned}!={top4_nums}")
+
         top1_num = top4_nums[0]
         top_pick_cue = re.compile(
             r"\b(?:one\s+to\s+beat|horse\s+to\s+beat|top\s+pick|sets\s+the\s+standard|clear\s+standout|hardest\s+to\s+beat)\b",
@@ -401,23 +608,63 @@ class GeminiBatchAnalyzer:
             if top_pick_cue.search(sent):
                 sent_nums = [int(m.group(1)) for m in re.finditer(r"#(\d{1,2})\b", sent)]
                 if sent_nums and top1_num not in sent_nums:
-                    return False
-        return True
+                    reasons.append(f"top_pick_cue_on_non_top1:{sent_nums}")
+                    break
+
+        if enforce_no_cliches:
+            for label, pat in _BANNED_PREVIEW_CLICHES:
+                if pat.search(txt):
+                    reasons.append(f"banned_cliche:{label}")
+
+        if used_meeting_openers is not None:
+            opener_stem = _extract_preview_opener_stem(txt)
+            if opener_stem and opener_stem in used_meeting_openers:
+                reasons.append(f"duplicate_meeting_opener:{opener_stem}")
+
+        return reasons
+
+    @classmethod
+    def validate_race_preview_against_top4(
+        cls,
+        preview_text: str,
+        top4_runners: List[Dict[str, Any]],
+        *,
+        used_meeting_openers: Optional[set] = None,
+        enforce_no_cliches: bool = True,
+    ) -> bool:
+        """Backwards-compatible boolean wrapper around `get_race_preview_rejection_reasons`."""
+        return len(
+            cls.get_race_preview_rejection_reasons(
+                preview_text,
+                top4_runners,
+                used_meeting_openers=used_meeting_openers,
+                enforce_no_cliches=enforce_no_cliches,
+            )
+        ) == 0
 
     @staticmethod
     def _build_post_pricing_preview_prompt(
         meeting_name: str,
         compact_payload: List[Dict[str, Any]],
+        *,
+        used_meeting_openers: Optional[List[str]] = None,
     ) -> str:
+        avoid_openers_line = ""
+        if used_meeting_openers:
+            avoid_openers_line = (
+                f"6. ALREADY USED OPENING PHRASES EARLIER ON THIS {meeting_name.upper()} CARD (DO NOT REUSE): "
+                f"{', '.join(used_meeting_openers[:12])}.\n"
+            )
         return (
-            f"You are an Australian thoroughbred racing form writer preparing Top 4 previews for {meeting_name}.\n"
+            f"You are an experienced Australian thoroughbred form analyst writing race-by-race Top 4 previews for {meeting_name}.\n"
             "MANDATORY HARD RULES:\n"
-            "1. Each race provides `locked_top4_in_order` (Rank 1 -> Rank 2 -> Rank 3 -> Rank 4). You MUST discuss ALL 4 horses in EXACT 1 -> 2 -> 3 -> 4 order.\n"
-            "2. ALWAYS write each horse using its exact `token` (e.g. `#11 Duomo`). NEVER write `#tab`, NEVER repeat the same horse `#N` twice, and NEVER name ANY horse outside `locked_top4_in_order` (no 5th+ or scratched horses!).\n"
-            "3. ONLY Rank 1 may be framed as the leading chance / 'one to beat' / 'top pick' / 'sets the standard'. Frame Rank 2 as main danger, Rank 3 as next best, Rank 4 as value/roughie chance. Vary the wording — never repeat the same descriptor/angle stem across multiple runners.\n"
-            "4. Write 3-5 crisp, natural plain-English sentences per race (NO markdown asterisks `**`, NO em-dash fragment stitching like 'Main danger is #X — made...', NO modelling jargon like 'Rating X/100', 'Bayes', 'EV', 'no-vig', or 'rated $X').\n"
-            "5. HONEST FORM & GENDER RULE: NEVER call a horse with patchy recent form 'consistent', and ALWAYS match runner sex/gender (G/C/H = he/his/debutant; F/M = she/her/debutante).\n"
-            '6. Return valid JSON ONLY: {"previews": [{"race_id": "string", "race_preview": "..."}]}\n\n'
+            "1. Each race provides `locked_top4_in_order` (Rank 1 -> Rank 2 -> Rank 3 -> Rank 4) with factual form cards (`last_start`, `splits`, `barrier`, `weight_carried`, `apprentice_claim_kg`, `speedmap`, `market_move`, `verified_media`). Discuss ALL 4 horses in EXACT 1 -> 2 -> 3 -> 4 order.\n"
+            "2. ALWAYS write each horse using its exact `token` (e.g. `#11 Duomo`). NEVER write `#tab`, NEVER repeat any `#N` horse twice, and NEVER mention any horse outside `locked_top4_in_order`.\n"
+            "3. ZERO STOCK CLICHÉS (HARD BAN): NEVER use 'sets the standard', 'main danger', 'next best', 'keep safe', 'rounds out', 'one to beat', 'hard to beat', 'hardest to beat', 'in the mix', 'clearly on top', 'value play', 'is the top pick', 'gets the nod on top', or 'takes top billing'.\n"
+            "4. GROUND EVERY CLAIM IN THE PROVIDED FACT CARD: Cite real last-start wins/close margins, track/distance/wet splits, weight/claim relief, map/barrier setup, prep stage, or genuine firming moves. Vary your opening verb and sentence structure on EVERY race across the card. If `do_not_praise_class_drop` is true, NEVER praise a class drop for a horse beaten out of sight.\n"
+            "5. Write 3-4 crisp, natural Australian racing sentences per race (NO markdown `**`, NO em-dash fragment stitching, NO modelling jargon like 'Rating X/100', 'Bayes', 'EV', 'no-vig', or 'rated $X'). Match horse gender strictly (`G/C/H` = he/his/debutant; `F/M` = she/her/debutante).\n"
+            f"{avoid_openers_line}"
+            '7. Return valid JSON ONLY: {"previews": [{"race_id": "string", "race_preview": "..."}]}\n\n'
             f"RACES: {json.dumps(compact_payload)}"
         )
 
@@ -429,19 +676,22 @@ class GeminiBatchAnalyzer:
         """
         Generate natural Australian racing `race_preview` prose strictly AFTER `price_and_generate_bets()`
         has locked each race's final Top 4 (`#1 -> #2 -> #3 -> #4`). Any preview failing
-        `validate_race_preview_against_top4` is discarded (`None`) so the deterministic renderer takes over.
+        `get_race_preview_rejection_reasons` is logged with exact reason(s) and discarded (`None`)
+        so the deterministic renderer takes over.
         """
         if not self.is_configured or not races or self._daily_quota_exhausted:
-            return {"used_gemini": False, "previews_valid": 0, "previews_rejected": 0}
+            return {"used_gemini": False, "previews_valid": 0, "previews_rejected": 0, "rejection_reasons": {}}
         try:
             from google import genai
             from google.genai import types
         except ImportError:
-            return {"used_gemini": False, "previews_valid": 0, "previews_rejected": 0}
+            return {"used_gemini": False, "previews_valid": 0, "previews_rejected": 0, "rejection_reasons": {}}
 
         client = self._create_client(genai, types, timeout_ms=self.request_timeout_ms)
         valid_cnt = 0
         rejected_cnt = 0
+        rejection_summary: Dict[str, int] = {}
+        used_meeting_openers: set = set()
         chunk_size = 6
 
         for i in range(0, len(races), chunk_size):
@@ -465,15 +715,7 @@ class GeminiBatchAnalyzer:
                         "distance": race.get("distance"),
                         "track_condition": race.get("track_condition"),
                         "locked_top4_in_order": [
-                            {
-                                "pick_rank": idx + 1,
-                                "token": f"#{r['runner_number']} {r['name']}",
-                                "barrier": r.get("barrier"),
-                                "speedmap": r.get("speedmap_label") or "",
-                                "last_twenty": r.get("last_twenty_starts") or "",
-                                "form_comment": (r.get("form_comment") or "")[:220],
-                                "ai_note": (r.get("ai_note") or "")[:180],
-                            }
+                            _build_runner_preview_fact_card(r, idx + 1)
                             for idx, r in enumerate(top4)
                         ],
                     }
@@ -481,7 +723,11 @@ class GeminiBatchAnalyzer:
             if not compact_payload:
                 continue
 
-            prompt = self._build_post_pricing_preview_prompt(meeting_name, compact_payload)
+            prompt = self._build_post_pricing_preview_prompt(
+                meeting_name,
+                compact_payload,
+                used_meeting_openers=sorted(used_meeting_openers),
+            )
             parsed = self._call_gemini_with_retry(client, types, prompt)
             if not parsed or not isinstance(parsed, dict):
                 continue
@@ -493,15 +739,42 @@ class GeminiBatchAnalyzer:
             for race in chunk:
                 rid = str(race.get("race_id") or "")
                 cand = by_rid.get(rid, "")
-                if cand and self.validate_race_preview_against_top4(cand, top4_by_rid.get(rid, [])):
+                top4 = top4_by_rid.get(rid, [])
+                if not cand:
+                    race["race_preview"] = None
+                    continue
+                reasons = self.get_race_preview_rejection_reasons(
+                    cand,
+                    top4,
+                    used_meeting_openers=used_meeting_openers,
+                    enforce_no_cliches=True,
+                )
+                if not reasons:
                     race["race_preview"] = cand
+                    opener_stem = _extract_preview_opener_stem(cand)
+                    if opener_stem:
+                        used_meeting_openers.add(opener_stem)
                     valid_cnt += 1
                 else:
                     race["race_preview"] = None
-                    if cand:
-                        rejected_cnt += 1
+                    rejected_cnt += 1
+                    for r_code in reasons:
+                        key = r_code.split(":", 1)[0]
+                        rejection_summary[key] = rejection_summary.get(key, 0) + 1
+                    logger.warning(
+                        "Rejected Gemini race_preview [%s R%s] reasons=%s snippet=%r",
+                        meeting_name,
+                        race.get("race_number"),
+                        reasons,
+                        cand[:160],
+                    )
 
-        return {"used_gemini": (valid_cnt > 0 or rejected_cnt > 0), "previews_valid": valid_cnt, "previews_rejected": rejected_cnt}
+        return {
+            "used_gemini": (valid_cnt > 0 or rejected_cnt > 0),
+            "previews_valid": valid_cnt,
+            "previews_rejected": rejected_cnt,
+            "rejection_reasons": rejection_summary,
+        }
 
     def extract_youtube_runner_sentiments(
         self,

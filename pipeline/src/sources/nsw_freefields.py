@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import html as html_lib
 import logging
+import os
 import re
 from datetime import datetime, timedelta
 from typing import Any, Dict, List, Optional, Tuple
@@ -372,8 +373,22 @@ class NswFreeFieldsSource:
 
         return False, {}
 
-    def fetch_ladbrokes_daily_blog_html(self, target_date_str: str) -> str:
-        """Fetch the Ladbrokes daily racing tips article matching target_date_str (graceful fallback)."""
+    def fetch_ladbrokes_daily_blog_html(self, target_date_str: str, *, force: bool = False) -> str:
+        """
+        Fetch the Ladbrokes daily racing tips article matching target_date_str.
+        Because `ladbrokes.com.au/blog/racing-tips/` sits behind Cloudflare WAF (200 on AU residential IPs,
+        403 on GitHub Actions US datacenter runners, and `/feed/` 301-redirects back to the index), this
+        optional enrichment is gated behind `ENABLE_LADBROKES_BLOG_SCRAPE=true` (default disabled in CI)
+        so scheduled morning runs stop emitting noisy 403 warnings.
+        """
+        enabled = force or os.environ.get("ENABLE_LADBROKES_BLOG_SCRAPE", "").strip().lower() in ("1", "true", "yes")
+        if not enabled:
+            logger.info(
+                "Ladbrokes Blog Racing Tips skipped for %s (disabled by default due to Cloudflare WAF 403 on CI IPs; set ENABLE_LADBROKES_BLOG_SCRAPE=true to enable).",
+                target_date_str,
+            )
+            return ""
+
         dt = datetime.strptime(target_date_str, "%Y-%m-%d")
         day_num = dt.day
         month_name = dt.strftime("%B").lower()
@@ -397,5 +412,8 @@ class NswFreeFieldsSource:
             logger.info("Ladbrokes Daily Tips Blog matched for %s: %s (%d bytes)", target_date_str, article_url, len(art_html))
             return art_html
         except Exception as exc:
-            logger.warning("Ladbrokes Blog Racing Tips unavailable for %s: %s", target_date_str, exc)
+            if "403" in str(exc):
+                logger.info("Ladbrokes Blog Racing Tips blocked by Cloudflare WAF (403) for %s; continuing cleanly.", target_date_str)
+            else:
+                logger.warning("Ladbrokes Blog Racing Tips unavailable for %s: %s", target_date_str, exc)
             return ""

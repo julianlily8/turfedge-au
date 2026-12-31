@@ -24,6 +24,11 @@ ALLOWED_RECENT_START_KEYS: Tuple[str, ...] = (
     "distance_m",
     "track_condition",
     "class_label",
+    "class_code",
+    "class_raw",
+    "age_restriction",
+    "sex_restriction",
+    "qualifiers",
     "finish_pos",
     "field_size",
     "margin_l",
@@ -84,7 +89,7 @@ def sanitize_enriched_recent_history(rows: Any, race_date: str, max_items: int =
         item: Dict[str, Any] = {}
         for k in ALLOWED_RECENT_START_KEYS:
             v = raw.get(k)
-            if v is None or v == "":
+            if v is None or v == "" or v == []:
                 continue
             item[k] = v
         sig = (item.get("type"), item.get("date"), item.get("track"), item.get("distance_m"))
@@ -173,6 +178,18 @@ def _meeting_already_enriched(
         ra_cov = sum(1 for sr in active if sr.get("form_stats") and sr.get("ra_horsecode")) / len(active)
         if ra_cov < 0.8:
             return False
+        # Also verify structured class fields (class_code / class_raw) exist on race rows so
+        # `--skip-existing` backfills meetings ingested prior to structured class splitting.
+        race_rows = [
+            h
+            for sr in active
+            for h in (sr.get("recent_history") or [])
+            if isinstance(h, dict) and h.get("type") == "race"
+        ]
+        if race_rows:
+            cls_cov = sum(1 for h in race_rows if h.get("class_code") or h.get("class_raw")) / len(race_rows)
+            if cls_cov < 0.8:
+                return False
     if need_ladbrokes:
         col_cov = sum(1 for sr in active if sr.get("colour")) / len(active)
         if col_cov < 0.8:

@@ -303,7 +303,7 @@ export function FullFormCard({
             {sm.label}
           </span>
         </div>
-        {sm.hasData && sm.pct !== null ? (
+        {sm.hasData && sm.normT !== null ? (
           <div className="mt-2.5">
             <div className="relative h-2.5 w-full rounded-full border border-[var(--hairline)] bg-[var(--surface-band)]">
               {[20, 40, 60, 80].map((tick) => (
@@ -314,11 +314,11 @@ export function FullFormCard({
                 />
               ))}
               <div
-                style={{ width: `${sm.pct}%` }}
+                style={{ width: `calc(7px + (100% - 14px) * ${sm.normT})` }}
                 className="h-full rounded-full bg-gradient-to-r from-[#0D3B4C]/35 to-[#E05A2B]/70"
               />
               <span
-                style={{ left: `${sm.pct}%` }}
+                style={{ left: `calc(7px + (100% - 14px) * ${sm.normT})` }}
                 className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-[#E05A2B] shadow-sm"
               />
             </div>

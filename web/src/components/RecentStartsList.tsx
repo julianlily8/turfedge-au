@@ -3,12 +3,18 @@ import { ChevronDown, ChevronUp, ExternalLink } from 'lucide-react';
 import type { RecentStart, ScoredRunner } from '../lib/types';
 import {
   buildRecentStartsCaption,
-  formatStartMargin,
+  formatStartMarginDisplay,
   groupStartsByPrep,
   mapLegacyTrialsToRecentStarts,
 } from '../lib/recentStarts';
-import { formatFormString, normalizePersonName } from '../lib/plainLabels';
-import { buildRaLongFormUrl, expandVenueCode, formatOrdinalPosition } from '../lib/formCardHelpers';
+import { formatFormString, formatTrackCondition, normalizePersonName } from '../lib/plainLabels';
+import {
+  buildRaLongFormUrl,
+  expandVenueCode,
+  formatOrdinalPosition,
+  formatRecentStartClassDisplay,
+} from '../lib/formCardHelpers';
+import { InfoPopover } from './InfoPopover';
 
 interface RecentStartsListProps {
   runner: ScoredRunner;
@@ -25,6 +31,7 @@ interface RecentStartsListProps {
 interface DetailCell {
   label: string;
   value: string;
+  info?: string;
 }
 
 function formatInRunning(st: RecentStart): string | null {
@@ -54,7 +61,7 @@ export function buildExpandedDetailRows(st: RecentStart): {
   mobileRight: DetailCell[];
   footerNote: string | null;
 } {
-  const marginVal = formatStartMargin(st.margin_l, st.finish_pos);
+  const marginVal = formatStartMarginDisplay(st.margin_l, st.finish_pos, { verbose: true });
   const jockeyBase = st.jockey ? normalizePersonName(st.jockey) : '';
   const jockeyVal = jockeyBase
     ? st.claim_kg && st.claim_kg > 0
@@ -65,7 +72,8 @@ export function buildExpandedDetailRows(st: RecentStart): {
   const barrierVal = st.barrier !== undefined && st.barrier > 0 ? String(st.barrier) : null;
   const spVal = st.starting_price !== undefined && st.starting_price > 1 ? `$${st.starting_price.toFixed(2)}` : null;
 
-  const classVal = st.class_label?.trim() || null;
+  const clsDisplay = formatRecentStartClassDisplay(st);
+  const classVal = clsDisplay?.detailText || null;
   const timeVal = st.race_time?.trim() || null;
   const inRunningVal = formatInRunning(st);
   const last600Val = st.last_600m?.trim() || null;
@@ -84,7 +92,7 @@ export function buildExpandedDetailRows(st: RecentStart): {
   if (spVal) row1.push({ label: 'SP', value: spVal });
 
   const row2: DetailCell[] = [];
-  if (classVal) row2.push({ label: 'Class', value: classVal });
+  if (classVal) row2.push({ label: 'Class', value: classVal, info: clsDisplay?.tooltip });
   if (timeVal) row2.push({ label: 'Time', value: timeVal });
   if (last600Val) {
     row2.push({ label: 'Last 600m', value: last600Val });
@@ -234,7 +242,9 @@ export function RecentStartsList({
                             ? `${st.type === 'jumpout' ? 'J' : 'T'} ${st.finish_pos}${st.field_size ? `/${st.field_size}` : ''}`
                             : `${formatOrdinalPosition(st.finish_pos)}${st.field_size ? `/${st.field_size}` : ''}`
                           : null;
-                      const marginText = formatStartMargin(st.margin_l, st.finish_pos);
+                      const marginText = formatStartMarginDisplay(st.margin_l, st.finish_pos);
+                      const trackCondText = st.track_condition ? formatTrackCondition(st.track_condition) : null;
+                      const clsDisplay = !isTrial ? formatRecentStartClassDisplay(st) : null;
                       const spShort =
                         st.starting_price !== undefined && st.starting_price > 1
                           ? `$${st.starting_price.toFixed(2)}`
@@ -294,14 +304,30 @@ export function RecentStartsList({
                             {st.distance_m !== undefined && (
                               <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.distance_m}m</span>
                             )}
-                            {st.track_condition && (
+                            {trackCondText && (
                               <span className="hidden shrink-0 text-[11px] text-[var(--ink-muted)] sm:inline">
-                                {st.track_condition}
+                                {trackCondText}
                               </span>
                             )}
-                            {st.class_label && (
-                              <span className="hidden shrink-0 rounded bg-[var(--surface-band)] px-1 py-0.5 text-[10px] font-medium text-[var(--ink-muted)] md:inline-block">
-                                {st.class_label}
+                            {clsDisplay && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5">
+                                <span
+                                  data-testid="recent-start-class-pill"
+                                  title={clsDisplay.tooltip}
+                                  className={`inline-block max-w-[130px] truncate rounded px-1 py-0.5 text-[10px] font-medium sm:max-w-none ${
+                                    clsDisplay.isRawFallback
+                                      ? 'border border-dashed border-[var(--hairline)] bg-[var(--surface)] italic text-[var(--ink-muted)]'
+                                      : 'bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                                  }`}
+                                >
+                                  {clsDisplay.pillText}
+                                </span>
+                                {!(expandableDetails && hasDetailCells) && clsDisplay.tooltip && (
+                                  <InfoPopover
+                                    label="Class condition explained"
+                                    content={clsDisplay.tooltip}
+                                  />
+                                )}
                               </span>
                             )}
                             {!expandableDetails && singleLineDesktop && extraBits.length > 0 && (
@@ -322,7 +348,15 @@ export function RecentStartsList({
                               </span>
                             )}
                             {marginText && (
-                              <span className="text-[11px] text-[var(--ink-muted)]">{marginText}</span>
+                              <span
+                                className={`text-[11px] ${
+                                  st.finish_pos === 1
+                                    ? 'font-semibold text-[var(--pos)]'
+                                    : 'text-[var(--ink-muted)]'
+                                }`}
+                              >
+                                {marginText}
+                              </span>
                             )}
                             {expandableDetails && spShort && (
                               <span className="w-[44px] text-right text-[11px] font-semibold text-[var(--ink)]">
@@ -404,8 +438,14 @@ export function RecentStartsList({
                                   <div className="grid grid-cols-5 gap-x-3 gap-y-1">
                                     {details.row2.map((cell) => (
                                       <div key={cell.label} className="min-w-0">
-                                        <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                                          {cell.label}
+                                        <div className="inline-flex items-center gap-1 text-[9.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                                          <span>{cell.label}</span>
+                                          {cell.info && (
+                                            <InfoPopover
+                                              label="Class condition explained"
+                                              content={cell.info}
+                                            />
+                                          )}
                                         </div>
                                         <div className="mt-0.5 truncate text-[11.5px] font-semibold text-[var(--ink)]">
                                           {cell.value}
@@ -438,8 +478,14 @@ export function RecentStartsList({
                                 <div className="space-y-1.5">
                                   {details.mobileRight.map((cell) => (
                                     <div key={cell.label} className="min-w-0">
-                                      <div className="text-[9.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                                        {cell.label}
+                                      <div className="inline-flex items-center gap-1 text-[9.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                                        <span>{cell.label}</span>
+                                        {cell.info && (
+                                          <InfoPopover
+                                            label="Class condition explained"
+                                            content={cell.info}
+                                          />
+                                        )}
                                       </div>
                                       <div className="truncate text-[11px] font-semibold text-[var(--ink)]">
                                         {cell.value}
@@ -447,6 +493,11 @@ export function RecentStartsList({
                                     </div>
                                   ))}
                                 </div>
+                                {details.footerNote && (
+                                  <div className="col-span-2 border-t border-[var(--hairline)]/60 pt-1.5 text-[10px] font-medium text-[var(--ink-muted)]">
+                                    {details.footerNote}
+                                  </div>
+                                )}
                               </div>
                             </div>
                           )}

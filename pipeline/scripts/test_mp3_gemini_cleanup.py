@@ -54,8 +54,15 @@ def main() -> None:
 
     if api_key and dl and dl_bytes > 0:
         from google import genai
+        from google.genai import types
 
-        client = genai.Client(api_key=api_key)
+        client = genai.Client(
+            api_key=api_key,
+            http_options=types.HttpOptions(
+                timeout=120_000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+            ),
+        )
         remote_before = list(client.files.list())
         result["remote_files_before"] = len(remote_before)
 

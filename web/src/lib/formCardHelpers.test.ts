@@ -6,6 +6,8 @@ import {
   cleanSpeedmapData,
   computeCareerSummary,
   computeRacePace,
+  computeRaceSpeedmapPositions,
+  formatRecentStartClassDisplay,
   formatStatBucket,
   getActiveConditionStatKey,
   inferPrepRunNumber,
@@ -13,8 +15,9 @@ import {
 import { FullFormCard } from '../components/FullFormCard';
 import { SpeedMapAccordion } from '../components/SpeedMapAccordion';
 import { DesktopRaceView } from '../components/DesktopRaceView';
+import { MobileRaceView } from '../components/MobileRaceView';
 import { RunnerAuditDrawer } from '../components/RunnerAuditDrawer';
-import { buildExpandedDetailRows } from '../components/RecentStartsList';
+import { RecentStartsList, buildExpandedDetailRows } from '../components/RecentStartsList';
 import { computeRaceNoVigEdges } from './modelMetrics';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from './types';
 
@@ -84,20 +87,24 @@ describe('formCardHelpers', () => {
   });
 
   it('maps empty and invalid settling labels strictly to No settling data and excludes them from Pace calculation', () => {
-    expect(cleanSpeedmapData('', null)).toEqual({ label: 'No settling data', pct: null, hasData: false });
+    expect(cleanSpeedmapData('', null)).toEqual({ label: 'No settling data', pct: null, normT: null, hasData: false });
     expect(cleanSpeedmapData('invalid settling lengths', 1)).toEqual({
       label: 'No settling data',
       pct: null,
+      normT: null,
       hasData: false,
     });
     const back = cleanSpeedmapData('Backmarker', 2);
     expect(back.hasData).toBe(true);
     expect(back.label).toBe('Backmarker');
-    // Inset [6%, 94%] scale over 1..9: 6 + ((2 - 1) / 8) * 88 = 17.0%
+    // Inset [6%, 94%] scale over 1..9 + exact [0, 1] normT for pixel-exact calc() edge alignment
     expect(back.pct).toBeCloseTo(17.0, 1);
+    expect(back.normT).toBeCloseTo(0.125, 3);
     expect(cleanSpeedmapData('Backmarker', 1).pct).toBeCloseTo(6.0, 1);
+    expect(cleanSpeedmapData('Backmarker', 1).normT).toBe(0);
     expect(cleanSpeedmapData('Leader', 8).pct).toBeCloseTo(83.0, 1);
     expect(cleanSpeedmapData('Leader', 9).pct).toBeCloseTo(94.0, 1);
+    expect(cleanSpeedmapData('Leader', 9).normT).toBe(1);
 
     // Fewer than 3 mapped active runners -> Pace: —
     const mostlyDebutants = [
@@ -116,14 +123,72 @@ describe('formCardHelpers', () => {
     ];
     expect(computeRacePace(slowField)).toBe('Slow');
 
-    // Mapped fast race (4 front-runners)
+    // Mapped fast race (4 front-runners in sprint vs Moderate in 2800m staying test)
     const fastField = [
       makeRunner({ runner_number: 1, speedmap_label: 'Leader', settling_lengths: 9 }),
       makeRunner({ runner_number: 2, speedmap_label: 'Leader', settling_lengths: 8 }),
       makeRunner({ runner_number: 3, speedmap_label: 'Pace', settling_lengths: 7 }),
       makeRunner({ runner_number: 4, speedmap_label: 'Pace', settling_lengths: 7 }),
     ];
-    expect(computeRacePace(fastField)).toBe('Fast');
+    expect(computeRacePace(fastField, 1200)).toBe('Fast');
+    expect(computeRacePace(fastField, 2800)).toBe('Moderate');
+
+    // Soft tie-breaking separates identical quantized dots ONLY when backed by real pos_800m data
+    const tiedWithData = [
+      makeRunner({
+        runner_number: 14,
+        speedmap_label: 'Midfield',
+        settling_lengths: 5,
+        recent_history: [{ type: 'race', date: '2026-12-10', track: 'FLEM', pos_800m: 3, field_size: 12 }],
+      }),
+      makeRunner({
+        runner_number: 9,
+        speedmap_label: 'Midfield',
+        settling_lengths: 5,
+        recent_history: [{ type: 'race', date: '2026-12-10', track: 'FLEM', pos_800m: 11, field_size: 12 }],
+      }),
+      makeRunner({
+        runner_number: 5,
+        speedmap_label: 'Midfield',
+        settling_lengths: 5,
+        recent_history: [],
+      }),
+    ];
+    const posMap = computeRaceSpeedmapPositions(tiedWithData);
+    expect(posMap.get(14)!.normT!).toBeGreaterThan(posMap.get(9)!.normT!);
+    expect(posMap.get(5)!.normT!).toBeCloseTo(0.5, 4); // No real in-running data -> untouched!
+
+    // Structured class / age / sex / qualifier formatting & BM vs 0-XX tooltip
+    const qtis3yo = formatRecentStartClassDisplay({
+      type: 'race',
+      date: '2026-05-06',
+      track: 'E FM',
+      class_code: 'HCP',
+      age_restriction: '3YO',
+      qualifiers: ['QTIS'],
+      class_raw: 'QTIS 3YO HCP',
+    });
+    expect(qtis3yo?.pillText).toBe('3YO HCP');
+    expect(qtis3yo?.detailText).toBe('3YO HCP (QTIS)');
+
+    const band055 = formatRecentStartClassDisplay({
+      type: 'race',
+      date: '2026-12-12',
+      track: 'TWBA',
+      class_label: '0 - 55',
+    });
+    expect(band055?.pillText).toBe('0-55');
+    expect(band055?.tooltip).toContain('Max-rating band');
+    expect(band055?.tooltip).toContain('distinct from BM55');
+
+    const namedFallback = formatRecentStartClassDisplay({
+      type: 'race',
+      date: '2026-11-27',
+      track: 'MWBK',
+      class_raw: 'Rusty Spanner Sprint',
+    });
+    expect(namedFallback?.isRawFallback).toBe(true);
+    expect(namedFallback?.tooltip).toContain('Rusty Spanner Sprint');
   });
 
   it('builds Bio cleanly with or without colour, infers prep count, and matches active track condition', () => {
@@ -457,5 +522,80 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
     expect(ffHtml).not.toContain('Full Breakdown →');
     expect(ffHtml).toContain('md:col-span-5');
     expect(ffHtml).toContain('Today: 3rd Up');
+  });
+
+  it('renders Rated InfoPopover on MobileRaceView and shows mobile class pill + touch-accessible BM vs 0-XX info in RecentStartsList', () => {
+    const runnerWithBand = makeRunner({
+      runner_number: 4,
+      name: 'Band Runner',
+      recent_history: [
+        {
+          type: 'race',
+          date: '2026-12-12',
+          track: 'TWBA',
+          distance_m: 1300,
+          track_condition: 'Good4',
+          class_code: '0-55',
+          class_label: '0-55',
+          class_raw: '0 - 55',
+          finish_pos: 2,
+          field_size: 10,
+          margin_l: 0.8,
+          jockey: 'B. Loy',
+        },
+      ],
+    });
+    const race = {
+      race_id: 'twba-r1',
+      race_number: 1,
+      name: 'Class 1',
+      date: '2026-12-31',
+      distance: 1300,
+      track_condition: 'Good4',
+      rail_position: 'True',
+      scored_runners: [runnerWithBand],
+      scratched_runners: [],
+    } as unknown as RaceDoc;
+
+    // 1. MobileRaceView includes Rated fair-price InfoPopover
+    const mobileHtml = renderToStaticMarkup(
+      createElement(MobileRaceView, {
+        dates: ['2026-12-31'],
+        selectedDate: '2026-12-31',
+        onDateChange: () => {},
+        meetings: [SAMPLE_MEETING],
+        activeMeeting: SAMPLE_MEETING,
+        onSelectMeeting: () => {},
+        meetingRaces: [race],
+        activeRace: race,
+        onSelectRace: () => {},
+        topFourRunners: [runnerWithBand],
+        noVigEdges: computeRaceNoVigEdges([runnerWithBand]),
+        onSelectRunner: () => {},
+        expandedRunnerNums: new Set<number>(),
+        onToggleRunnerForm: () => {},
+        onToggleExpandAll: () => {},
+      })
+    );
+    expect(mobileHtml).toContain('Why Rated odds differ from Market');
+
+    // 2. RecentStartsList renders class pill on mobile (not hidden sm:inline-block) & exposes touch InfoPopover
+    const rsNonExpandHtml = renderToStaticMarkup(
+      createElement(RecentStartsList, {
+        runner: runnerWithBand,
+        raceDateIso: '2026-12-31',
+        expandableDetails: false,
+      })
+    );
+    expect(rsNonExpandHtml).toContain('data-testid="recent-start-class-pill"');
+    expect(rsNonExpandHtml).not.toContain('hidden sm:inline-block');
+    expect(rsNonExpandHtml).toContain('Class condition explained');
+
+    // 3. Expanded detail cell carries BM vs 0-XX info on both desktop row2 & mobileRight
+    const expanded = buildExpandedDetailRows(runnerWithBand.recent_history![0]);
+    const mobileClassCell = expanded.mobileRight.find((c) => c.label === 'Class');
+    expect(mobileClassCell?.value).toBe('0-55');
+    expect(mobileClassCell?.info).toContain('Max-rating band');
+    expect(mobileClassCell?.info).toContain('BM55');
   });
 });

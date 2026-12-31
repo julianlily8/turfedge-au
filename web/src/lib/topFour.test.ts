@@ -337,7 +337,7 @@ describe('buildRaceContextNote', () => {
     } as unknown as RaceDoc;
 
     const preview = buildUnifiedRacePreview(race, meeting, top4);
-    expect(preview).toContain("Main danger is #7 Zoubaby, who isn't doing much wrong");
+    expect(preview).toContain("#7 Zoubaby, who isn't doing much wrong");
     expect(preview).not.toContain("— isn't");
     expect(preview).not.toContain('(barrier 1, rated $4.00)');
   });
@@ -398,9 +398,10 @@ describe('buildRaceContextNote', () => {
     const preview = buildUnifiedRacePreview(race, meeting, top4);
     expect(preview).not.toContain('for the multiples');
     expect(preview).not.toContain('where settling position and late strength both matter');
-    expect(preview).not.toMatch(/Main danger is #2 Elevating,\s*who looks the immediate danger/i);
-    expect(preview).toContain('Next best is #5 Third Choice');
-    expect(preview).toContain('Keep safe #8 Fourth Choice');
+    expect(preview).not.toMatch(/#2 Elevating,\s*who looks the immediate danger/i);
+    expect(preview).toContain('#5 Third Choice');
+    expect(preview).toContain('#8 Fourth Choice');
+    expect(preview).not.toMatch(/\b(?:main danger|next best|keep safe)\b/i);
 
     // Verify each Top 4 horse is bolded at most ONCE (no double-bolding)
     const segments = splitPreviewBoldSegments(preview, top4);
@@ -475,7 +476,7 @@ describe('buildRaceContextNote', () => {
     expect(goodOpeners.size).toBeGreaterThanOrEqual(4);
 
     const preview = buildUnifiedRacePreview(heavyRaces[0], meeting, top4);
-    expect(preview).toContain('#7 Bohemian Angel gets the nod on top as a genuine mare who beat Sir Myka in a G3');
+    expect(preview).toMatch(/#7 Bohemian Angel [a-z\s]+ as a genuine mare who beat Sir Myka in a G3/i);
     expect(preview).not.toContain('. Is a genuine mare');
     expect(preview).not.toContain('—');
     expect(preview).not.toContain('SIR MYKA');
@@ -483,14 +484,14 @@ describe('buildRaceContextNote', () => {
     expect(preview).toContain('Sunshineinmypocket');
     expect(preview).toContain('BM70');
 
-    // Bare verb ("Looks...") after #1 joins naturally with "and looks..."
+    // Bare verb ("Looks...") after #1 joins naturally without awkward ". Looks"
     const looksTop1 = makeRunner({
       runner_number: 4,
       name: 'Sharp Mover',
       form_comment: 'SHARP MOVER (4) looks well placed down in grade after a strong trial.',
     });
     const looksPreview = buildUnifiedRacePreview(heavyRaces[1], meeting, [looksTop1, top4[1]]);
-    expect(looksPreview).toContain('#4 Sharp Mover gets the nod on top and looks well placed down in grade');
+    expect(looksPreview).toMatch(/#4 Sharp Mover (?:[a-z\s]+ and )?looks well placed down in grade/i);
     expect(looksPreview).not.toContain('. Looks well placed');
   });
 
@@ -608,13 +609,15 @@ describe('buildRaceContextNote', () => {
     expect(runnerClauses.every((c) => c.length > 25)).toBe(true);
     const angleStems = runnerClauses.map((c) =>
       c
-        .replace(/^#\d+\s+[A-Za-z\s]+?(?:gets the nod on top(?:\s+and|\s+as|\.)|,\s*who|\.)\s*/i, '')
+        .replace(/^#\d+\s+[A-Za-z\s]+?(?:(?:heads the selections|leads the way|rates on top|shapes up best|holds the edge|anchors the top four|stands out on recent figures|looks best placed)(?:\s+and|\s+as|\.)|,\s*who|\.)\s*/i, '')
         .toLowerCase()
         .split(/\s+/)
         .slice(0, 4)
         .join(' ')
     );
     expect(new Set(angleStems).size).toBe(4);
+    // Batch D.3: ZERO stock clichés across fallback Top 4 copy!
+    expect(preview).not.toMatch(/\b(?:main danger|next best|keep safe|sets the standard|gets the nod on top|rounds out)\b/i);
   });
 
   it('calibrates form copy honestly (no false "Consistent" on 1W-0P/10 or "Strong record at class/track/distance" on 2W-0P/9) and expands DEAG -> Deagon', () => {
@@ -714,8 +717,8 @@ describe('buildRaceContextNote', () => {
     const r2Preview = buildUnifiedRacePreview(raceR2, meeting, r2Runners);
     expect(r2Preview).not.toMatch(/gets the nod on top and gets the nod/i);
     expect(r2Preview).toContain('#5 Rastafari gets the nod in an open race');
-    expect(r2Preview).not.toMatch(/Main danger is #7 Mighty Halo, who is the obvious danger/i);
-    expect(r2Preview).toContain('Main danger is #7 Mighty Halo after finishing strongly last start');
+    expect(r2Preview).not.toMatch(/#7 Mighty Halo, who is the obvious danger/i);
+    expect(r2Preview).toContain('#7 Mighty Halo after finishing strongly last start');
     expect(r2Preview).not.toMatch(/having beaten\./i);
     expect(r2Preview).not.toContain('here by just over a length');
     expect(r2Preview).not.toMatch(/\bwho easy\b/i);
@@ -897,5 +900,44 @@ describe('buildRaceContextNote', () => {
     expect(pdBlurb).not.toMatch(/\bdebutante\b/i);
     expect(pdBlurb).not.toMatch(/\bis near enough\b/i);
     expect(pdBlurb).toContain('reads well enough');
+
+    // Batch D.3: Data-driven fact clauses & zero clichés across a multi-race meeting
+    const factualTop4 = [
+      makeRunner({
+        runner_number: 1,
+        name: 'Swift Arrow',
+        recent_history: [{ type: 'race', date: '2026-12-20', track: 'FLEM', distance_m: 1400, class_code: 'BM70', finish_pos: 1, field_size: 12, margin_l: 1.5 }],
+      }),
+      makeRunner({
+        runner_number: 2,
+        name: 'Wet Specialist',
+        form_stats: { soft: '4:2-1-0', track_distance: '3:2-0-0' },
+      }),
+      makeRunner({
+        runner_number: 3,
+        name: 'Light Weight',
+        weight_carried: 53.5,
+        apprentice_claim_kg: 3.0,
+      }),
+      makeRunner({
+        runner_number: 4,
+        name: 'Heavy Defeat',
+        recent_history: [{ type: 'race', date: '2026-12-18', track: 'CAUL', distance_m: 1600, finish_pos: 14, field_size: 14, margin_l: 12.5 }],
+      }),
+    ];
+    const mStub = { meeting_slug: 'flemington', display_name: 'Flemington', track_condition: 'Soft6', rail_position: 'True' } as unknown as MeetingDoc;
+    const previews = [1, 2, 3, 4].map((rn) =>
+      buildUnifiedRacePreview(
+        { race_id: `flem-fact-r${rn}`, race_number: rn, name: 'BM70', distance: 1400, track_condition: 'Soft6', scored_runners: factualTop4 } as unknown as RaceDoc,
+        mStub,
+        factualTop4
+      )
+    );
+    for (const p of previews) {
+      expect(p).not.toMatch(/\b(?:main danger|next best|keep safe|sets the standard|gets the nod on top|rounds out)\b/i);
+      expect(p).toContain('Flemington victory');
+      expect(p).not.toContain('14th');
+    }
+    expect(new Set(previews).size).toBeGreaterThanOrEqual(3);
   });
 });
