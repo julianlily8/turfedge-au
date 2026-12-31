@@ -11,6 +11,7 @@ import {
   getRunnerDisplayFlucSteps,
   getRunnerFlucSteps,
   getRunnerSingleTag,
+  normalizeApostropheCasing,
   normalizePersonName,
 } from '../lib/plainLabels';
 import {
@@ -153,7 +154,7 @@ export function DesktopRaceView({
 
         <div className="min-w-0">
           <div className="truncate text-sm font-bold text-[var(--ink)]">
-            {row.runnerNumber}. {row.name}{' '}
+            {row.runnerNumber}. {normalizeApostropheCasing(row.name)}{' '}
             {row.barrier > 0 && (
               <span className="font-normal text-[var(--ink-muted)] tabular-nums">({row.barrier})</span>
             )}
@@ -421,7 +422,7 @@ export function DesktopRaceView({
                         {/* Line 1: Tab No. Name (Barrier) + pills */}
                         <div className="flex flex-wrap items-center gap-1.5">
                           <span className="text-sm font-bold text-[var(--ink)] group-hover:text-[var(--rated-text)]">
-                            {runner.runner_number}. {runner.name}{' '}
+                            {runner.runner_number}. {normalizeApostropheCasing(runner.name)}{' '}
                             <span className="font-normal text-[var(--ink-muted)] tabular-nums">
                               ({runner.barrier})
                             </span>
@@ -642,7 +643,7 @@ export function DesktopRaceView({
                         <button
                           type="button"
                           data-testid={`runner-rated-btn-${runner.runner_number}`}
-                          aria-label={`Open 25-factor Model Breakdown for ${runner.name} (Rated $${runner.rated_price.toFixed(2)})`}
+                          aria-label={`Open 25-factor Model Breakdown for ${normalizeApostropheCasing(runner.name)} (Rated $${runner.rated_price.toFixed(2)})`}
                           onClick={(e) => {
                             e.stopPropagation();
                             onSelectRunner(runner);
@@ -734,7 +735,7 @@ export function DesktopRaceView({
                           />
                           <div className="min-w-0">
                             <div className="truncate text-sm font-medium text-[var(--ink-muted)] line-through">
-                              {runner.runner_number}. {runner.name}
+                              {runner.runner_number}. {normalizeApostropheCasing(runner.name)}
                               {runner.barrier ? ` (${runner.barrier})` : ''}
                             </div>
                             {metaLine && (
@@ -905,7 +906,7 @@ export function DesktopRaceView({
                     />
                     <div className="min-w-0">
                       <div className="truncate text-[13px] font-bold text-[var(--ink)] group-hover:text-[var(--rated-text)]">
-                        {runner.runner_number}. {runner.name}{' '}
+                        {runner.runner_number}. {normalizeApostropheCasing(runner.name)}{' '}
                         <span className="font-normal text-[var(--ink-muted)] tabular-nums">
                           ({runner.barrier})
                         </span>

@@ -1066,5 +1066,62 @@ describe('buildRaceContextNote', () => {
     expect(blurb).toContain("They'reallsisters");
     expect(blurb).not.toContain("They'Reallsisters");
     expect(normalizeUpstreamAllCaps("THEY'REALLSISTERS AND O'DONNELL")).toBe("They'reallsisters and O'Donnell");
+
+    // 3. Micro-polish: zero duplicate distance openers ("1600m contest over 1600m"), editorial "mixed recent form, though is capable of improvement",
+    // no awkward "With knockout appeal at odds is", and no standalone fragment "Well supported in early markets..."
+    const chinoBay = makeRunner({
+      runner_number: 10,
+      name: 'Chino Bay',
+      sex: 'G',
+      form_comment: 'CHINO BAY (10) mixed recent form but capable of improvement at this trip.',
+    });
+    const chinoCleaned = cleanEditorialBlurb(chinoBay.form_comment, chinoBay.name);
+    expect(chinoCleaned).toMatch(/mixed recent form, though is capable of improvement/i);
+    const chinoBlurb = buildRunnerSelectionBlurb(chinoBay);
+    expect(chinoBlurb).toMatch(/mixed recent form, though is capable of improvement/i);
+
+    const thailess = makeRunner({
+      runner_number: 7,
+      name: 'Thailess',
+      sex: 'F',
+      opening_win: 5.0,
+      live_win: 3.6,
+      market_fluc: {
+        opening_win: 5.0,
+        live_win: 3.6,
+        opening_implied_prob: 20.0,
+        live_implied_prob: 27.8,
+        implied_prob_delta_pct: 7.8,
+        real_move_pct: 38.9,
+        fluc_pct: 38.9,
+        direction: 'Firmer',
+      },
+    });
+    const microField = [
+      makeRunner({ runner_number: 1, name: "They'Reallsisters", sex: 'F' }),
+      chinoBay,
+      thailess,
+      makeRunner({ runner_number: 4, name: 'Closing Shot', sex: 'G' }),
+    ];
+    for (let rn = 1; rn <= 12; rn++) {
+      const p1600 = buildUnifiedRacePreview(
+        {
+          race_id: `micro-r${rn}`,
+          meeting_slug: 'flemington',
+          race_number: rn,
+          name: 'BM70',
+          distance: 1600,
+          track_condition: rn % 4 === 0 ? 'Heavy8' : 'Good4',
+          scored_runners: microField,
+        } as unknown as RaceDoc,
+        mStub,
+        microField
+      );
+      expect(p1600).not.toMatch(/1600m[^.]*1600m/i);
+      expect(p1600).not.toContain('With knockout appeal at odds is');
+      expect(p1600).not.toMatch(/\.\s+Well supported in early markets/i);
+      expect(p1600).toContain("#1 They'reallsisters");
+      expect(p1600).not.toContain("They'Reallsisters");
+    }
   });
 });

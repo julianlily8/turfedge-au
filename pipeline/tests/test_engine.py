@@ -6527,6 +6527,27 @@ def test_screenshot_polish_gender_consistent_validator_plat_and_apostrophe_casin
     assert normalize_apostrophe_casing("M'Lady") == "M'Lady"
     assert normalize_person_name("Shaun O'donnell") == "Shaun O'Donnell"
 
+    # 5. Backfill 52891032620 verified easy RA tokens (while keeping unverified named cups in class_raw)
+    cm = parse_ra_class_fields("COUNTRYMILEBM80")
+    assert cm["class_code"] == "BM80" and cm["class_label"] == "BM80"
+    hd = parse_ra_class_fields("HDLE")
+    assert hd["class_code"] == "HDLE" and hd["class_label"] == "HDLE"
+    clb = parse_ra_class_fields("CLB")
+    assert clb["class_code"] == "CLB" and clb["class_label"] == "CLB"
+    gw = parse_ra_class_fields("GATEWAY 4Y0")
+    assert gw["age_restriction"] == "4YO" and gw["class_code"] == ""
+    mm_fm = parse_ra_class_fields("MM F&M")
+    assert "MM" in mm_fm["qualifiers"] and mm_fm["sex_restriction"] == "F&M" and mm_fm["class_code"] == ""
+    mm_34 = parse_ra_class_fields("MM 3&4YO")
+    assert "MM" in mm_34["qualifiers"] and mm_34["age_restriction"] == "3&4YO" and mm_34["class_code"] == ""
+    ws = parse_ra_class_fields("W/SPEED 0MWLY")
+    assert ws["class_code"] == "0MWLY" and "WESTSPEED" in ws["qualifiers"]
+    ws_p = parse_ra_class_fields("W/SPEED PLAT")
+    assert ws_p["class_code"] == "WESTSPEED PLAT"
+    for unverified in ("RUSTYSPANNER 87", "BATH CUP MBM78", "MUDGEE CUP MB80", "2Y 0SC"):
+        uv = parse_ra_class_fields(unverified)
+        assert uv["class_code"] == "", f"Must not fabricate class_code for {unverified!r}, got {uv}"
+
 
 
 

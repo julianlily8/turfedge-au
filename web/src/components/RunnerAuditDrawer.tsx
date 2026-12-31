@@ -12,6 +12,7 @@ import {
   getFormGroupForFactor,
   getPlainFactorLabel,
   getRunnerFlucSteps,
+  normalizeApostropheCasing,
   normalizePersonName,
   type FormGroupName,
 } from '../lib/plainLabels';
@@ -131,7 +132,7 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
       className="fixed inset-0 z-50 flex items-end justify-end bg-[#061116]/60 sm:items-stretch"
       role="dialog"
       aria-modal="true"
-      aria-label={`Form Breakdown for ${runner.name}`}
+      aria-label={`Form Breakdown for ${normalizeApostropheCasing(runner.name)}`}
       onClick={onClose}
     >
       <div
@@ -153,7 +154,7 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
                 {race ? ` · ${race.meeting_name} R${race.race_number}` : ''}
               </div>
               <h3 className="font-display text-xl font-bold leading-tight tracking-wide text-white">
-                {runner.runner_number}. {runner.name}{' '}
+                {runner.runner_number}. {normalizeApostropheCasing(runner.name)}{' '}
                 <span className="font-sans text-xs font-normal text-white/75">({runner.barrier})</span>
               </h3>
               <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-snug text-white/80">

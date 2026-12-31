@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
 import { cleanSpeedmapData, computeRacePace, computeRaceSpeedmapPositions } from '../lib/formCardHelpers';
-import { formatTrackCondition } from '../lib/plainLabels';
+import { formatTrackCondition, normalizeApostropheCasing } from '../lib/plainLabels';
 import { buildScratchedRunnersSummary, getFavouriteNumbers } from '../lib/raceViewHelpers';
 import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
@@ -168,7 +168,7 @@ export function SpeedMapAccordion({
                       />
                       <div className="min-w-0">
                         <div className="truncate text-[13px] font-bold text-[var(--ink)]">
-                          {runner.runner_number}. {runner.name}
+                          {runner.runner_number}. {normalizeApostropheCasing(runner.name)}
                         </div>
                         <div
                           className={`text-[10.5px] font-medium ${
@@ -278,7 +278,7 @@ export function SpeedMapAccordion({
                       scratched
                     />
                     <span className="line-through">
-                      {sr.runner_number}. {sr.name}
+                      {sr.runner_number}. {normalizeApostropheCasing(sr.name)}
                       {sr.barrier ? ` (${sr.barrier})` : ''}
                     </span>
                   </div>

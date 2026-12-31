@@ -1,4 +1,5 @@
 import { useEffect, useId, useState } from 'react';
+import { normalizeApostropheCasing } from '../lib/plainLabels';
 
 export type SilkPattern =
   | 'solid'
@@ -107,6 +108,7 @@ export function JockeySilk({
     setImgFailed(false);
   }, [silkUrl]);
 
+  const displayName = normalizeApostropheCasing(runnerName);
   const trimmedUrl = (silkUrl || '').trim();
   const showRemoteImage = Boolean(trimmedUrl && !imgFailed);
 
@@ -115,12 +117,12 @@ export function JockeySilk({
       <span
         style={{ width: size, height: size }}
         className={`inline-flex shrink-0 items-center justify-center overflow-hidden rounded-md border border-[var(--silk-border)] bg-[var(--silk-bg)] p-0.5 ${className}`}
-        title={runnerName}
+        title={displayName}
         data-silk-mode={scratched ? 'image-scratched' : 'image'}
       >
         <img
           src={trimmedUrl}
-          alt={`${runnerName} silks`}
+          alt={`${displayName} silks`}
           width={size - 4}
           height={size - 4}
           decoding="async"
@@ -137,8 +139,8 @@ export function JockeySilk({
       <span
         style={{ width: size, height: size }}
         className={`inline-flex shrink-0 items-center justify-center rounded-md border border-[var(--silk-border)] bg-[var(--surface-band)] p-0.5 ${className}`}
-        title={runnerName}
-        aria-label={`${runnerName} silk unavailable`}
+        title={displayName}
+        aria-label={`${displayName} silk unavailable`}
         data-silk-mode="neutral-outline"
       >
         <svg
@@ -192,8 +194,8 @@ export function JockeySilk({
     <span
       style={{ width: size, height: size }}
       className={`inline-flex shrink-0 items-center justify-center rounded-md border border-[var(--silk-border)] bg-[var(--silk-bg)] p-0.5 ${className}`}
-      title={runnerName}
-      aria-label={`${runnerName} racing silks`}
+      title={displayName}
+      aria-label={`${displayName} racing silks`}
       data-silk-mode="svg"
     >
       <svg

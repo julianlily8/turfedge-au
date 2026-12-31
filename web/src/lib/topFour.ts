@@ -105,7 +105,7 @@ export function splitPreviewBoldSegments(
   if (!text) return [];
   const tokens = topFourRunners
     .filter((r) => r.name && typeof r.runner_number === 'number')
-    .map((r) => `#${r.runner_number} ${r.name.trim()}`)
+    .map((r) => `#${r.runner_number} ${normalizeApostropheCasing(r.name)}`)
     .sort((a, b) => b.length - a.length);
 
   if (tokens.length === 0) {
@@ -317,10 +317,14 @@ export function cleanEditorialBlurb(raw?: string | null, horseName?: string): st
     s = next;
   }
 
-  // Soften clunky upstream phrasing & fix legacy "Easy in early betting" grammar
+  // Soften clunky upstream phrasing & fix legacy "Easy in early betting" / "mixed recent form but capable of improvement" grammar
   s = s
     .replace(/\bcomes through a sound form reference when beaten\s+([0-9.]+L?)/gi, 'comes off a solid last-start effort, beaten $1')
     .replace(/\bcomes through a sound form reference\b/gi, 'comes off a solid last-start form reference')
+    .replace(
+      /\b(mixed|patchy)\s+recent\s+(form|profile)\s*,?\s*but\s+capable\s+of\s+improvement\b/gi,
+      '$1 recent $2, though is capable of improvement'
+    )
     .replace(/^easy in early betting\b/i, 'Eased in early betting');
 
   // Normalize ALL-CAPS horse names & broken apostrophe title-casing while preserving G1/G2/G3/LR/BM70/NZ/etc.
@@ -391,9 +395,14 @@ function buildFormClassSentence(audit: AuditFactor[], seed: number = 0): string 
     const pool = [
       `Has recorded ${record}.`,
       `Shows ${record} over the recent run of form.`,
-      `Holds ${record}, with best efforts good enough to figure.`,
+      `Brings ${record} into today's assignment.`,
       `Comes in with ${record} and upside on peak figures.`,
       `Has posted ${record} across recent outings.`,
+      `Enters with ${record} on the board.`,
+      `Carries ${record} and looks ready to improve.`,
+      `Lines up with ${record} from recent runs.`,
+      `Steps out holding ${record}.`,
+      `Arrives with ${record} and scope to lift.`,
     ];
     return pool[sIdx % pool.length];
   }
@@ -768,10 +777,15 @@ function sanitizeRunnerBlurbConsistency(
       .replace(/\bvery consistent\b/gi, 'capable on best form');
   }
   // Fix awkward noun-fragment "mixed recent form but capable of improvement" -> grammatical clause
-  out = out.replace(
-    /^(?:mixed|patchy)\s+recent\s+(?:form|profile)\s*,?\s*but\s+/i,
-    'Brings mixed recent form, though '
-  );
+  out = out
+    .replace(
+      /\b(mixed|patchy)\s+recent\s+(form|profile)\s*,?\s*but\s+capable\s+of\s+improvement\b/gi,
+      '$1 recent $2, though is capable of improvement'
+    )
+    .replace(
+      /^(?:mixed|patchy)\s+recent\s+(?:form|profile)\s*,?\s*but\s+/i,
+      'Brings mixed recent form, though '
+    );
   // 2. Guard genuine debutants against "last-start / seasoned / last time out" phrasing
   const isDeb =
     Boolean(runner.is_debutant) ||
@@ -818,7 +832,7 @@ const BARE_SUBJECT_VERB_RE =
 
 function ensureSubjectOpener(text: string, runnerName?: string): string {
   const t = text.trim();
-  const nm = (runnerName || '').trim();
+  const nm = normalizeApostropheCasing(runnerName);
   if (!t || !nm) return capitalizeFirst(t);
   if (/^(?:Mixed|Patchy)\s+recent\s+(?:form|profile)\b/i.test(t)) {
     return `${nm} brings ${t.charAt(0).toLowerCase()}${t.slice(1)}`;
@@ -1239,7 +1253,7 @@ function buildRunnerCandidateAngles(
   }
 
   // 2. Distinct factor-based angles (ordered by runner's strongest populated angles)
-  const angleSeed = (opts.raceSeed || 0) + (opts.slotIndex || 0) * 3;
+  const angleSeed = (opts.raceSeed || 0) + (opts.slotIndex || 0) * 7;
   const marketMedia = buildMarketAndMediaSentences(runner, audit, angleSeed);
   marketMedia.forEach((m, idx) => push(idx === 0 ? 'market_fluc' : `media_${idx}`, m));
 
@@ -1421,7 +1435,7 @@ function subjectPronounForRunner(runner: ScoredRunner): string {
   const sx = String(runner.sex || '').trim().toUpperCase().slice(0, 1);
   if (sx === 'F' || sx === 'M') return 'She';
   if (sx === 'G' || sx === 'C' || sx === 'H' || sx === 'R') return 'He';
-  return runner.name;
+  return normalizeApostropheCasing(runner.name);
 }
 
 function formatStandaloneFollowup(runner: ScoredRunner, cleanAngle: string): string {
@@ -1433,6 +1447,15 @@ function formatStandaloneFollowup(runner: ScoredRunner, cleanAngle: string): str
   // Noun/adjective fragments -> natural complete sentence with proper subject
   if (/^(?:a|an|the)\s+/i.test(trimmed)) {
     return ensureSentenceEnding(`${subj} is ${lowerFirst}`);
+  }
+  if (/^(?:well\s+(?:supported|backed)|backed\s+firmly)\b/i.test(trimmed)) {
+    return ensureSentenceEnding(`${subj} has been ${lowerFirst}`);
+  }
+  if (/^solid\s+market\s+support\b/i.test(trimmed)) {
+    return ensureSentenceEnding(`${subj} has drawn ${lowerFirst}`);
+  }
+  if (/^met\s+with\b/i.test(trimmed)) {
+    return ensureSentenceEnding(`${subj} has ${lowerFirst}`);
   }
   if (/^(?:mixed|patchy|capable|solid|strong|proven|limited|useful|consistent|promising|honest|tidy|sharp|bright|fresh|peak|lightweight|well-weighted|lightly|raced|placed)\b/i.test(trimmed)) {
     if (/^(?:mixed|patchy|limited|solid|strong|useful|consistent|honest)\s+(?:recent\s+)?(?:form|record|profile)/i.test(trimmed)) {
@@ -1460,6 +1483,7 @@ function formatRunnerClause(
   runner: ScoredRunner,
   angle: string
 ): string {
+  const displayName = normalizeApostropheCasing(runner.name);
   // Never attach "one to beat / top pick / sets the standard" to #2/#3/#4!
   const cleanAngle = normalizeRunnerGenderPronouns(
     stripLeadingConnectorPunct(angle)
@@ -1472,7 +1496,7 @@ function formatRunnerClause(
     runner.sex
   );
   const lower = cleanAngle ? `${cleanAngle.charAt(0).toLowerCase()}${cleanAngle.slice(1)}` : '';
-  if (!lower) return `${leadPhrase} #${runner.runner_number} ${runner.name}.`;
+  if (!lower) return `${leadPhrase} #${runner.runner_number} ${displayName}.`;
   // Strip redundant "is the obvious/main danger after..." filler cleanly regardless of leadPhrase wording
   const redundantDanger = cleanAngle.match(
     /^(?:is|looks|rates)\s+(?:the\s+)?(?:obvious|main|primary|clear|immediate|biggest|chief)\s+(?:danger|threat|challenger)\s*(?:,?\s*(?:after|with|following|off|given|on)\b.+)$/i
@@ -1482,14 +1506,23 @@ function formatRunnerClause(
       /^(?:is|looks|rates)\s+(?:the\s+)?(?:obvious|main|primary|clear|immediate|biggest|chief)\s+(?:danger|threat|challenger)\s*,?\s*/i,
       ''
     );
-    return `${leadPhrase} #${runner.runner_number} ${runner.name} ${tail}.`;
+    return `${leadPhrase} #${runner.runner_number} ${displayName} ${tail}.`;
+  }
+  if (/^(?:well\s+(?:supported|backed)|backed\s+firmly)\b/i.test(cleanAngle)) {
+    return `${leadPhrase} #${runner.runner_number} ${displayName}, who has been ${lower}.`;
+  }
+  if (/^solid\s+market\s+support\b/i.test(cleanAngle)) {
+    return `${leadPhrase} #${runner.runner_number} ${displayName}, who has drawn ${lower}.`;
+  }
+  if (/^met\s+with\b/i.test(cleanAngle)) {
+    return `${leadPhrase} #${runner.runner_number} ${displayName}, who has ${lower}.`;
   }
   if (VERB_LEAD_RE.test(cleanAngle)) {
-    return `${leadPhrase} #${runner.runner_number} ${runner.name}, who ${lower}.`;
+    return `${leadPhrase} #${runner.runner_number} ${displayName}, who ${lower}.`;
   }
   // Clean standalone follow-up sentence (ZERO repetitive em-dash fragment stitching!)
   const followup = formatStandaloneFollowup(runner, cleanAngle);
-  return `${leadPhrase} #${runner.runner_number} ${runner.name}. ${followup}`;
+  return `${leadPhrase} #${runner.runner_number} ${displayName}. ${followup}`;
 }
 
 const TOP_PICK_VERBS = [
@@ -1523,6 +1556,10 @@ const SLOT_3_LEADS = [
   'Right in calculations is',
   'Also well in contention is',
   'Strong place claims rest with',
+  'Keep a close eye on',
+  'Holding live claims is',
+  'Next into calculations comes',
+  'Ready to run a bold race is',
 ] as const;
 
 const SLOT_4_LEADS = [
@@ -1532,42 +1569,47 @@ const SLOT_4_LEADS = [
   'An intriguing outsider is',
   'Adding depth to the quartet is',
   'At longer odds, watch',
-  'With knockout appeal at odds is',
+  'A live outsider at odds is',
   'Worth a look for multiples is',
+  'Tucking into the quartet is',
+  'Capable of hitting the frame is',
+  'A sneaky roughie hope is',
+  'Also worth keeping in exotics is',
 ] as const;
 
 function formatTopPickSentence(runner: ScoredRunner, angle: string, raceSeed: number = 0): string {
+  const displayName = normalizeApostropheCasing(runner.name);
   const cleanAngle = normalizeRunnerGenderPronouns(
     stripLeadingConnectorPunct(angle).replace(/^easy in early betting\b/i, 'Eased in early betting'),
     runner.sex
   );
   const leadVerb = TOP_PICK_VERBS[Math.abs(raceSeed) % TOP_PICK_VERBS.length];
-  if (!cleanAngle) return `#${runner.runner_number} ${runner.name} ${leadVerb}.`;
+  if (!cleanAngle) return `#${runner.runner_number} ${displayName} ${leadVerb}.`;
 
   const lower = `${cleanAngle.charAt(0).toLowerCase()}${cleanAngle.slice(1)}`;
 
   // Avoid double predicates when angle already opens with a strong top-pick predicate
   if (SELF_CONTAINED_TOP_PICK_PREDICATE_RE.test(cleanAngle)) {
     if (/^hard\s+to\s+beat\b/i.test(cleanAngle)) {
-      return `#${runner.runner_number} ${runner.name} looks ${lower}.`;
+      return `#${runner.runner_number} ${displayName} looks ${lower}.`;
     }
-    return `#${runner.runner_number} ${runner.name} ${lower}.`;
+    return `#${runner.runner_number} ${displayName} ${lower}.`;
   }
 
   const isArticleMatch = cleanAngle.match(/^is\s+(a|an|the)\s+(.+)$/i);
   if (isArticleMatch) {
-    return `#${runner.runner_number} ${runner.name} ${leadVerb} as ${isArticleMatch[1].toLowerCase()} ${isArticleMatch[2]}.`;
+    return `#${runner.runner_number} ${displayName} ${leadVerb} as ${isArticleMatch[1].toLowerCase()} ${isArticleMatch[2]}.`;
   }
 
   // Lead directly with strong fact-verb clauses ("Arrives off a...", "Boasts...", "Handles...", "Maps to...")
   if (VERB_LEAD_RE.test(cleanAngle)) {
     if (raceSeed % 2 === 0) {
-      return `#${runner.runner_number} ${runner.name} ${lower}.`;
+      return `#${runner.runner_number} ${displayName} ${lower}.`;
     }
-    return `#${runner.runner_number} ${runner.name} ${leadVerb} and ${lower}.`;
+    return `#${runner.runner_number} ${displayName} ${leadVerb} and ${lower}.`;
   }
 
-  return `#${runner.runner_number} ${runner.name} ${leadVerb}. ${formatStandaloneFollowup(runner, cleanAngle)}`;
+  return `#${runner.runner_number} ${displayName} ${leadVerb}. ${formatStandaloneFollowup(runner, cleanAngle)}`;
 }
 
 function extractRaceClassTag(raceName?: string): string {
@@ -1615,18 +1657,18 @@ function buildVariedRaceOpener(race: RaceDoc, meeting: MeetingDoc, activeCount: 
     const heavyTemplates = isHeavy
       ? [
           `Conditions will play a big role over ${race.distance}m with ${extremeBits.join(' and ')}.`,
-          `Testing ${cond} ground over ${race.distance}m puts wet-track credentials front and centre in this ${classPrefix}${distWord}.`,
+          `Testing ${cond} ground puts wet-track credentials front and centre in this ${classPrefix}${distWord}.`,
           `Handling the ${cond} surface is half the battle across this ${activeCount}-horse ${classPrefix}${distWord}.`,
           `Expect a real test of grit over ${race.distance}m with ${extremeBits.join(' and ')}.`,
           `Wet-track form counts for plenty in this ${activeCount}-runner ${classPrefix}${distWord} on ${cond} ground.`,
-          `Soft-to-heavy specialists hold an obvious edge across this ${race.distance}m ${classPrefix}${distWord}.`,
+          `Soft-to-heavy specialists hold an obvious edge across this ${classPrefix}${distWord}.`,
           `Testing underfoot conditions should separate the proven swimmers in this ${activeCount}-horse ${classPrefix}${distWord}.`,
         ]
       : [
           `Conditions will play a big role over ${race.distance}m with ${extremeBits.join(' and ')}.`,
-          `A stiff breeze across the ${race.distance}m trip adds a tactical wrinkle to this ${classPrefix}${distWord}.`,
+          `A stiff breeze adds a tactical wrinkle to this ${classPrefix}${distWord}.`,
           `Managing the wind could prove decisive across this ${activeCount}-horse ${classPrefix}${distWord}.`,
-          `Gusty conditions over ${race.distance}m make cover and patience extra valuable in this ${classPrefix}${distWord}.`,
+          `Gusty conditions make cover and patience extra valuable in this ${classPrefix}${distWord}.`,
           `Riders who find shelter from the breeze should hold an edge in this ${activeCount}-runner ${classPrefix}${distWord}.`,
         ];
     return heavyTemplates[(meetingHash + raceIdx * 3) % heavyTemplates.length];
@@ -1642,7 +1684,7 @@ function buildVariedRaceOpener(race: RaceDoc, meeting: MeetingDoc, activeCount: 
     `A competitive ${classPrefix}${distWord} where race shape and timing should decide the finish.`,
     `Not much separates the leading hopes in this ${activeCount}-horse ${classPrefix}${distWord}.`,
     `Expect a keen tactical battle across this ${activeCount}-starter ${classPrefix}${distWord}.`,
-    `Several proven performers clash in this ${classPrefix}${distWord} over ${race.distance}m.`,
+    `Several proven performers clash in this ${activeCount}-horse ${classPrefix}${distWord}.`,
     `A tricky ${activeCount}-horse ${classPrefix}${distWord} with contrasting form references lining up.`,
     `Race rhythm and barrier draws look pivotal in this ${activeCount}-runner ${classPrefix}${distWord}.`,
   ];

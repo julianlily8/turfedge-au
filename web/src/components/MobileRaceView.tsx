@@ -12,6 +12,7 @@ import {
   formatSkipLabel,
   formatTrackCondition,
   getRunnerFlucSteps,
+  normalizeApostropheCasing,
   normalizePersonName,
 } from '../lib/plainLabels';
 import {
@@ -394,7 +395,7 @@ export function MobileRaceView({
                     <div className="flex flex-wrap items-center gap-1">
                       <span className="inline-flex items-center gap-1 text-[13.5px] font-bold leading-snug text-[var(--ink)]">
                         <span>
-                          {runner.runner_number}. {runner.name}{' '}
+                          {runner.runner_number}. {normalizeApostropheCasing(runner.name)}{' '}
                           <span className="font-normal text-[var(--ink-muted)] tabular-nums">
                             ({runner.barrier})
                           </span>
@@ -483,7 +484,7 @@ export function MobileRaceView({
                     <button
                       type="button"
                       data-testid={`runner-rated-btn-${runner.runner_number}`}
-                      aria-label={`Open 25-factor Model Breakdown for ${runner.name} (Rated $${runner.rated_price.toFixed(2)})`}
+                      aria-label={`Open 25-factor Model Breakdown for ${normalizeApostropheCasing(runner.name)} (Rated $${runner.rated_price.toFixed(2)})`}
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelectRunner(runner);
@@ -653,7 +654,7 @@ export function MobileRaceView({
                       </div>
                       <div className="min-w-0">
                         <span className="block truncate text-xs font-medium text-[var(--ink-muted)] line-through">
-                          {runner.runner_number}. {runner.name}
+                          {runner.runner_number}. {normalizeApostropheCasing(runner.name)}
                           {runner.barrier ? ` (${runner.barrier})` : ''}
                         </span>
                         {jtLine && (
@@ -752,7 +753,7 @@ export function MobileRaceView({
 
         <div className="min-w-0">
           <div className="truncate text-sm font-bold text-[var(--ink)]">
-            {row.runnerNumber}. {row.name}{' '}
+            {row.runnerNumber}. {normalizeApostropheCasing(row.name)}{' '}
             {row.barrier > 0 && (
               <span className="font-normal text-[var(--ink-muted)] tabular-nums">({row.barrier})</span>
             )}
@@ -1090,7 +1091,7 @@ export function MobileRaceView({
                               #{idx + 1}
                             </span>
                             <span className="truncate font-semibold text-[var(--ink)]">
-                              {runner.runner_number}. {runner.name}
+                              {runner.runner_number}. {normalizeApostropheCasing(runner.name)}
                             </span>
                           </div>
                           <span

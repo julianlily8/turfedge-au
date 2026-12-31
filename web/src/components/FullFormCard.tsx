@@ -8,7 +8,7 @@ import {
   getActiveConditionStatKey,
   inferPrepRunNumber,
 } from '../lib/formCardHelpers';
-import { formatRunnerFlucStrip, normalizePersonName } from '../lib/plainLabels';
+import { formatRunnerFlucStrip, normalizeApostropheCasing, normalizePersonName } from '../lib/plainLabels';
 import { buildRunnerSelectionBlurb, getDisplayCompositeScore } from '../lib/topFour';
 import { groupStartsByPrep, mapLegacyTrialsToRecentStarts } from '../lib/recentStarts';
 import { RecentStartsList } from './RecentStartsList';
@@ -130,8 +130,8 @@ export function FullFormCard({
   ];
 
   const gearText = (runner.gear || '').trim();
-  const sireText = (runner.sire || '').trim() || '—';
-  const damText = (runner.dam || '').trim() || '—';
+  const sireText = normalizeApostropheCasing(runner.sire) || '—';
+  const damText = normalizeApostropheCasing(runner.dam) || '—';
   const jockeyText = normalizePersonName(runner.jockey) || 'TBC';
   const trainerText = normalizePersonName(runner.trainer) || '—';
   const trainerLocText = (runner.trainer_location || '').trim() || '—';
@@ -147,7 +147,7 @@ export function FullFormCard({
       {/* Header action bar with quick jump to 25-factor Model Breakdown */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <span className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-          Full Form · #{runner.runner_number} {runner.name}
+          Full Form · #{runner.runner_number} {normalizeApostropheCasing(runner.name)}
         </span>
         <button
           type="button"

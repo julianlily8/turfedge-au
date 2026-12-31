@@ -197,11 +197,11 @@ _CLASS_LABEL_RE = re.compile(
 
 # Independent structured class / age / sex / qualifier extractors (Batch B)
 _MULTI_AGE_RESTR_RE = re.compile(
-    r"(?:(?<![A-Za-z0-9])|(?<=MM))([2-5])\s*(?:YO|Y)?\s*&\s*([2-5])\s*(?:YO|Y)(?![A-Za-z0-9])",
+    r"(?:(?<![A-Za-z0-9])|(?<=MM))([2-5])\s*(?:Y[O0]|Y)?\s*&\s*([2-5])\s*(?:Y[O0]|Y)(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _AGE_RESTR_RE = re.compile(
-    r"(?<![A-Za-z0-9])([2-5])\s*(?:YO|Y|UP)\s*(\+)?(?![A-Za-z0-9])",
+    r"(?<![A-Za-z0-9])([2-5])\s*(?:Y[O0]|Y|UP)\s*(\+)?(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
 _SEX_RESTR_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
@@ -220,7 +220,7 @@ _QUALIFIER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![A-Za-z])(?:HWY|H['’]?WAY|HIGHWAY)(?![A-Za-z])", re.I), "HWY"),
     (re.compile(r"(?<![A-Za-z])QTIS(?![A-Za-z])", re.I), "QTIS"),
     (re.compile(r"(?<![A-Za-z])VOBIS(?![A-Za-z])", re.I), "VOBIS"),
-    (re.compile(r"(?<![A-Za-z])WESTSPEED(?![A-Za-z])", re.I), "WESTSPEED"),
+    (re.compile(r"(?<![A-Za-z])(?:WESTSPEED|W\s*/\s*SPEED)(?![A-Za-z])", re.I), "WESTSPEED"),
     (re.compile(r"(?<![A-Za-z])MM(?![A-Za-z])", re.I), "MM"),
     (re.compile(r"(?<![A-Za-z0-9])BMNT\s*\d{2,3}(?![A-Za-z0-9])", re.I), "NT"),
     (re.compile(r"Apprentices?\b", re.I), "APP"),
@@ -240,10 +240,11 @@ _CLASS_CODE_PATTERNS: Tuple[Tuple[re.Pattern[str], Any], ...] = (
     (re.compile(r"\bSUPER\b.*\b(?:MDN|Maiden)(?:\s*-?\s*SW)?\b", re.I), lambda _m: "SUPER MDN"),
     (re.compile(r"\b(?:MDN|Maiden)\s*-?\s*SW\b", re.I), lambda _m: "MDN-SW"),
     (re.compile(r"\b(?:MDN|Maiden)\b", re.I), lambda _m: "MDN"),
-    # NT Benchmark (e.g. "BMNT 74") & glued apprentice benchmarks (e.g. "BM66Apprentices")
+    # NT Benchmark (e.g. "BMNT 74"), glued benchmarks (e.g. "BM66Apprentices", "COUNTRYMILEBM80")
+    # Strictly exclude MBM\d{2} country-cup shorthand (e.g. "BATH CUP MBM78") via (?<![Mm0-9])
     (re.compile(r"(?<![A-Za-z0-9])BMNT\s*(\d{2,3})(?![A-Za-z0-9])", re.I), lambda m: f"BM{int(m.group(1))}"),
     (
-        re.compile(r"(?<![A-Za-z0-9])BM\s*(\d{2,3})(?:(?![A-Za-z0-9])|(?=Apprentices?\b|App\b))", re.I),
+        re.compile(r"(?<![Mm0-9])BM\s*(\d{2,3})(?:(?![A-Za-z0-9])|(?=Apprentices?\b|App\b))", re.I),
         lambda m: f"BM{int(m.group(1))}",
     ),
     # Distinct max-rating band: keep 0-55 / 0-58 / 0-78 distinct from BM55 (NEVER collapse into BM!)
@@ -265,7 +266,9 @@ _CLASS_CODE_PATTERNS: Tuple[Tuple[re.Pattern[str], Any], ...] = (
     ),
     (re.compile(r"(?<![A-Za-z0-9])(?:CL|Class)\s*([1-6])T(?![A-Za-z0-9])", re.I), lambda m: f"CL{m.group(1)}T"),
     (re.compile(r"(?<![A-Za-z0-9])(?:CL|Class)\s*([1-6])(?![A-Za-z0-9])", re.I), lambda m: f"CL{m.group(1)}"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:CLB|Class\s*B)(?![A-Za-z0-9])", re.I), lambda _m: "CLB"),
     (re.compile(r"(?<![A-Za-z0-9])(?:HWY-)?C([1-6])(?![A-Za-z0-9])", re.I), lambda m: f"CL{m.group(1)}"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:HDLE|HURDLE)(?![A-Za-z0-9])", re.I), lambda _m: "HDLE"),
     # WA 0MWLY (Zero Metro Wins Last Year — MUST precede 0MW)
     (re.compile(r"(?<![A-Za-z0-9])(?:RS)?0MWLY(?![A-Za-z0-9])", re.I), lambda _m: "0MWLY"),
     (re.compile(r"(?<![A-Za-z0-9])WFA(?![A-Za-z0-9])", re.I), lambda _m: "WFA"),
@@ -277,8 +280,8 @@ _CLASS_CODE_PATTERNS: Tuple[Tuple[re.Pattern[str], Any], ...] = (
     (re.compile(r"(?<![A-Za-z0-9])NMW(?![A-Za-z0-9])", re.I), lambda _m: "NMW"),
     (re.compile(r"(?<![A-Za-z0-9])(?:RS)?1MW(?![A-Za-z0-9])", re.I), lambda _m: "1MW"),
     (re.compile(r"(?<![A-Za-z0-9])(?:RS)?2MW(?![A-Za-z0-9])", re.I), lambda _m: "2MW"),
-    # WA Westspeed Platinum abbreviated as "Westspeed Plat" (keep distinct from 2YO/3YO Plate)
-    (re.compile(r"(?<![A-Za-z0-9])WESTSPEED\s+PLAT(?:INUM)?(?![A-Za-z0-9])", re.I), lambda _m: "WESTSPEED PLAT"),
+    # WA Westspeed Platinum abbreviated as "Westspeed Plat" / "W/SPEED PLAT" (keep distinct from 2YO/3YO Plate)
+    (re.compile(r"(?<![A-Za-z0-9])(?:WESTSPEED|W\s*/\s*SPEED)\s+PLAT(?:INUM)?(?![A-Za-z0-9])", re.I), lambda _m: "WESTSPEED PLAT"),
     (re.compile(r"(?<![A-Za-z0-9])(?:PLATE|PLAT)(?![A-Za-z0-9])", re.I), lambda _m: "PLATE"),
     (re.compile(r"(?<![A-Za-z0-9])SW(?![A-Za-z0-9])", re.I), lambda _m: "SW"),
     (re.compile(r"\bRESTRICTED\s+QTIS\b", re.I), lambda _m: "RST QTIS"),

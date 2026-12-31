@@ -605,5 +605,36 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
     expect(lrDisp?.tooltip).toContain('Listed (LR)');
     expect(listedDisp?.tooltip).toContain('Listed (LR)');
     expect(wpDisp?.tooltip).toContain('Westspeed Platinum');
+
+    // 5. Render-time apostrophe casing on SpeedMapAccordion, FullFormCard, and MobileRaceView for legacy stored "They'Reallsisters"
+    const legacyAposRunner = makeRunner({
+      runner_number: 8,
+      name: "They'Reallsisters",
+      sire: "King'S Legacy",
+      dam: "Don'T Doubt",
+      barrier: 3,
+    });
+    const legacyRace = {
+      ...race,
+      scored_runners: [legacyAposRunner],
+      scratched_runners: [{ runner_number: 12, name: "They'Reallsisters", barrier: 9, is_scratched: true }],
+    } as unknown as RaceDoc;
+    const smHtml = renderToStaticMarkup(
+      createElement(SpeedMapAccordion, { race: legacyRace, meeting: SAMPLE_MEETING, defaultOpen: true })
+    );
+    expect(smHtml).toContain("They&#x27;reallsisters");
+    expect(smHtml).not.toContain("They&#x27;Reallsisters");
+    const ffLegacyHtml = renderToStaticMarkup(
+      createElement(FullFormCard, {
+        runner: legacyAposRunner,
+        race: legacyRace,
+        trackCondition: 'Good4',
+        onOpenBreakdown: () => {},
+      })
+    );
+    expect(ffLegacyHtml).toContain("They&#x27;reallsisters");
+    expect(ffLegacyHtml).toContain("King&#x27;s Legacy");
+    expect(ffLegacyHtml).toContain("Don&#x27;t Doubt");
+    expect(ffLegacyHtml).not.toContain("They&#x27;Reallsisters");
   });
 });
