@@ -1,0 +1,213 @@
+"""Fast mocked unit tests for pipeline/scripts/audit_v20_e2e.py (Cycle 23 v2)."""
+
+from __future__ import annotations
+
+from typing import Any, Dict, List
+
+from pipeline.scripts.audit_v20_e2e import (
+    classify_historical_era,
+    compare_harville_vs_discounted,
+    compute_power_stats,
+    devig_additive,
+    devig_power,
+    devig_proportional,
+    devig_shin,
+    run_e2e_audit_from_docs,
+)
+
+
+def test_four_way_devig_sum_to_one_and_flb_ordering() -> None:
+    # Realistic AU overround (~125%): fav $2.00, $3.60, $5.50, $9.00, $15.00, $26.00, $51.00
+    odds = [2.0, 3.6, 5.5, 9.0, 15.0, 26.0, 51.0]
+    p_prop = devig_proportional(odds)
+    p_add = devig_additive(odds)
+    p_pow, k = devig_power(odds)
+    p_shin, z = devig_shin(odds)
+
+    for probs in (p_prop, p_add, p_pow, p_shin):
+        assert abs(sum(probs) - 1.0) < 1e-6
+        assert all(p > 0.0 for p in probs)
+
+    assert k > 1.0
+    assert 0.0 < z < 0.25
+    # Shin and Power assign HIGHER prob to the favourite and LOWER prob to the $51 roughie than Proportional (FLB)
+    assert p_shin[0] > p_prop[0]
+    assert p_pow[0] > p_prop[0]
+    assert p_shin[-1] < p_prop[-1]
+    assert p_pow[-1] < p_prop[-1]
+
+
+def test_harville_vs_discounted_and_power_n400() -> None:
+    active = [
+        {"runner_number": 1, "live_win": 2.0},
+        {"runner_number": 2, "live_win": 4.0},
+        {"runner_number": 3, "live_win": 6.0},
+        {"runner_number": 4, "live_win": 10.0},
+        {"runner_number": 5, "live_win": 15.0},
+        {"runner_number": 6, "live_win": 26.0},
+    ]
+    cmp = compare_harville_vs_discounted(active, [1, 2, 3, 4], gamma=0.80)
+    assert cmp["available"] is True
+    # Discounted Harville (gamma=0.80) raises chalk Trifecta dividend vs pure Harville (favs less likely to place)
+    assert cmp["tri_discounted_div_079"] > cmp["tri_harville_div_079"]
+    assert cmp["f4_discounted_div_076"] > cmp["f4_harville_div_079"]
+
+    pw = compute_power_stats(n_target=400, avg_win_odds=6.10, strike_rate=0.167)
+    assert 11.0 < pw["constant_odds_se_pot_pct"] < 12.0
+    assert 21.5 < pw["constant_odds_ci95_half_pct"] < 23.0
+    assert 31.0 < pw["constant_odds_mde80_two_sided_pot_pct"] < 33.0
+
+
+def test_classify_historical_era_boundaries() -> None:
+    assert classify_historical_era("2026-12-05") == "<2026-12-06 (v1.0_only)"
+    assert classify_historical_era("2026-12-06") == "2026-12-06..2026-12-21 (v1.1_era)"
+    assert classify_historical_era("2026-12-22") == "2026-12-22..2026-12-31 (v1.2_archived)"
+    assert classify_historical_era("2027-01-01") == ">=2027-01-01 (v2.0_live)"
+
+
+def test_run_e2e_audit_from_docs_covers_all_six_blocks_with_zero_writes() -> None:
+    meetings: List[Dict[str, Any]] = [
+        {
+            "date": "2027-01-01",
+            "meeting_slug": "canterbury-park",
+            "rail_position": "True (Pent: 4.90)",
+            "track_condition": "Good 4",
+            "meeting_bias": {"summary": "Track shift (Wet -> Dry) reset at R6; From 3 race(s): Even pace"},
+        },
+        {
+            "date": "2027-01-01",
+            "meeting_slug": "murray-bridge",
+            "rail_position": "True 900m to WP",
+            "track_condition": "Good 4",
+            "meeting_bias": {"summary": "From 8 race(s): Even pace"},
+        },
+    ]
+
+    races: List[Dict[str, Any]] = [
+        {
+            "race_id": "2027-01-01_murray-bridge_r2",
+            "date": "2027-01-01",
+            "meeting_slug": "murray-bridge",
+            "race_number": 2,
+            "model_version": "v2.0",
+            "pre_jump_analyzed": True,
+            "settled": True,
+            "rail_position": "True 900m -W/P",
+            "scratched_numbers": [9],
+            "scratched_runners": [{"runner_number": 9, "deduction_status": "pre_market", "win_deduction_cents": 0}],
+            "final_sp_by_runner": {"1": 2.4, "2": 4.2, "3": 6.5, "4": 9.0, "5": 12.0, "6": 14.0},
+            "results": [{"position": 1, "runner_number": 6}],
+            "win_selection": {"runner_number": 6, "name": "Outside Top4 Pick", "skipped": False},
+            "race_preview": "#1 Fav leads #2 Second, #3 Crashedachevy and #4 Fourth.",
+            "exotics": {
+                "trifecta": {"skipped": True, "skip_reason": "low_div", "estimated_dividend": 28.5},
+                "first4": {"skipped": False, "legs": [[6, 1], [6, 1, 2, 3], [6, 1, 2, 3, 4], [6, 1, 2, 3, 4]], "estimated_dividend": 112.0},
+            },
+            "scored_runners": [
+                {
+                    "runner_number": 1,
+                    "name": "Fav",
+                    "live_win": 2.3,
+                    "composite_score": 61.0,
+                    "probabilities": {"win": 0.36},
+                    "colour": "Bay",
+                    "form_stats": {"career": "5: 2-1-0"},
+                    "recent_history": [{"date": "2026-12-15"}],
+                    "locked_audit_23pt": [
+                        {"key": "jockey_form", "weight": 2.05, "score": 8.1, "reason": "test"},
+                        {"key": "trainer_form", "weight": 5.28, "score": 6.2, "reason": "combo"},
+                    ],
+                },
+                {"runner_number": 2, "name": "Second", "live_win": 4.0, "composite_score": 57.0, "probabilities": {"win": 0.22}, "locked_audit_23pt": []},
+                {
+                    "runner_number": 3,
+                    "name": "Crashedachevy",
+                    "live_win": 6.5,
+                    "composite_score": 60.0,
+                    "probabilities": {"win": 0.14},
+                    "locked_audit_23pt": [{"key": "recent_trials", "weight": 4.69, "score": 8.4, "reason": "Won trial"}],
+                },
+                {"runner_number": 4, "name": "Fourth", "live_win": 9.0, "composite_score": 54.0, "probabilities": {"win": 0.10}, "locked_audit_23pt": []},
+                {"runner_number": 5, "name": "Fifth", "live_win": 12.0, "composite_score": 53.0, "probabilities": {"win": 0.09}, "locked_audit_23pt": []},
+                {"runner_number": 6, "name": "Outside Top4 Pick", "live_win": 14.0, "composite_score": 65.0, "probabilities": {"win": 0.09}, "locked_audit_23pt": []},
+            ],
+        },
+        {
+            "race_id": "2027-01-01_canterbury-park_r8",
+            "date": "2027-01-01",
+            "meeting_slug": "canterbury-park",
+            "race_number": 8,
+            "model_version": "v2.0",
+            "baseline_analyzed": True,
+            "pre_jump_analyzed": False,
+            "settled": True,
+            "rail_position": "True (Pent: 5.32)",
+            "meeting_bias": {"summary": "Track shift (Wet -> Dry) reset at R6; From 1 race(s): Even pace"},
+            "final_sp_by_runner": {"1": 1.35, "2": 5.0},
+            "results": [{"position": 1, "runner_number": 2}],
+            "win_selection": {"runner_number": 2, "name": "Value Runner", "skipped": False},
+            "exotics": {"trifecta": {"skipped": False}, "first4": {"skipped": False}},
+            "scored_runners": [
+                {"runner_number": 1, "name": "OddsOn", "live_win": 1.35, "composite_score": 68.0, "probabilities": {"win": 0.65}, "locked_audit_23pt": []},
+                {"runner_number": 2, "name": "Value Runner", "live_win": 5.0, "composite_score": 62.0, "probabilities": {"win": 0.22}, "locked_audit_23pt": []},
+            ],
+        },
+    ]
+
+    settlements: List[Dict[str, Any]] = [
+        {
+            "settlement_id": "2027-01-01_murray-bridge_r2",
+            "race_id": "2027-01-01_murray-bridge_r2",
+            "kind": "race",
+            "date": "2027-01-01",
+            "meeting_slug": "murray-bridge",
+            "race_number": 2,
+            "model_version": "v2.0",
+            "top_runner_factor_populated": {"adjusted_sectionals": False, "speedmap_pace": True},
+            "win_all": {"runner_number": 6, "stake": 10.0, "won": True, "profit": 130.0},
+            "place": {"stake": 10.0, "won": True, "return": 32.0},
+            "shadow_v1_0": {"win_all": {"runner_number": 1, "stake": 10.0, "won": False, "profit": -10.0}},
+        },
+        {
+            "settlement_id": "2027-01-01_canterbury-park_r8",
+            "race_id": "2027-01-01_canterbury-park_r8",
+            "kind": "race",
+            "date": "2027-01-01",
+            "meeting_slug": "canterbury-park",
+            "race_number": 8,
+            "model_version": "v2.0",
+            "win_all": {"runner_number": 2, "stake": 10.0, "won": True, "profit": 40.0},
+            # Shadow v1.0 skipped (<$1.50) -> triggers A/B dropped race detection!
+            "shadow_v1_0": {"win_all": None, "win_skipped_reason": "odds_on_below_1_50"},
+        },
+        {
+            "settlement_id": "quaddie_2027-01-01_murray-bridge",
+            "kind": "meeting_multis",
+            "date": "2027-01-01",
+            "meeting_slug": "murray-bridge",
+            "quaddie": {"stake": 10.0, "won": False, "return": 0.0},
+            "running_doubles": [{"stake": 10.0, "won": True, "return": 42.0}],
+        },
+    ]
+
+    rep = run_e2e_audit_from_docs(meetings, races, settlements, v20_date="2027-01-01")
+    assert rep["meta"]["firestore_writes"] == 0
+    assert rep["meta"]["read_only"] is True
+    assert rep["1_favourite_counts"]["v20_selections1_is_live_fav"] == 2
+    assert rep["2_devig_and_ev_comparison"]["avg_shin_z"] is not None
+    assert len(rep["3_lambda_sweep_exploratory_in_sample"]) == 5
+    assert all(row["in_sample"] is True for row in rep["3_lambda_sweep_exploratory_in_sample"])
+    assert rep["4_exotics_and_ordering"]["trifecta_status_counts"]["low_div"] == 1
+    assert rep["4_exotics_and_ordering"]["first4_status_counts"]["ACTIVE"] == 2
+    assert len(rep["5_root_cause_dumps"]["ab_dropped_races_23_vs_24"]) == 1
+    assert rep["5_root_cause_dumps"]["ab_dropped_races_23_vs_24"][0]["race_id"] == "2027-01-01_canterbury-park_r8"
+    assert len(rep["5_root_cause_dumps"]["debutant_top1_missing_form_23_vs_24"]) == 1
+    assert rep["5_root_cause_dumps"]["race_pricing_mode_keys"]["MISSING"] == 2
+    assert rep["5_root_cause_dumps"]["canterbury_pent_and_bias"]["meeting"]["rail_position"] == "True (Pent: 4.90)"
+    assert rep["5_root_cause_dumps"]["top_pick_outside_top4"][0]["top_pick_rn"] == 6
+    assert rep["5_root_cause_dumps"]["top_pick_outside_top4"][0]["mentioned_in_preview"] is False
+    assert rep["5_root_cause_dumps"]["mb_r2_3_debutant_vector"]["name"] == "Crashedachevy"
+    assert rep["5_root_cause_dumps"]["silent_bet_types"]["place"]["net_profit"] == 22.0
+    assert rep["5_root_cause_dumps"]["silent_bet_types"]["running_double"]["net_profit"] == 32.0
+    assert rep["6_leakage_power_and_eras"]["baseline_only_settled_races"] == 1
+    assert ">=2027-01-01 (v2.0_live)" in rep["6_leakage_power_and_eras"]["historical_era_routing"]
