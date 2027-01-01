@@ -12,6 +12,7 @@ import {
   Sun,
 } from 'lucide-react';
 import {
+  createFullHistoryLoader,
   fetchAllMeetingsForAudit,
   fetchAllRacesForAudit,
   fetchAvailableDates,
@@ -19,6 +20,10 @@ import {
   fetchRacesByDate,
   fetchSettlements,
   isFirebaseConfigured,
+  mergeMeetingsById,
+  mergeSettlementsById,
+  scopeRequiresFullHistory,
+  type FullHistoryLoader,
 } from './lib/firebase';
 import { loadRaceDayWithGuard } from './lib/raceDayLoader';
 import { buildDemoPreviewData } from './lib/sampleData';
@@ -140,6 +145,7 @@ export default function App() {
   const [auditRaces, setAuditRaces] = useState<RaceDoc[]>([]);
   const [loadingRaces, setLoadingRaces] = useState<boolean>(true);
   const [loadingSettlements, setLoadingSettlements] = useState<boolean>(false);
+  const [loadingFullHistory, setLoadingFullHistory] = useState<boolean>(false);
   const [loadingAuditRaces, setLoadingAuditRaces] = useState<boolean>(false);
   const [fallbackDateNotice, setFallbackDateNotice] = useState<string | null>(null);
   const [raceDayError, setRaceDayError] = useState<string | null>(null);
@@ -149,8 +155,22 @@ export default function App() {
   const datesLoadedRef = useRef<boolean>(false);
   const demoErrorSimulatedRef = useRef<boolean>(false);
   const settlementsRequestedRef = useRef<boolean>(false);
+  const fullHistoryLoaderRef = useRef<FullHistoryLoader<{
+    settlements: SettlementDoc[];
+    meetings: MeetingDoc[];
+  }> | null>(null);
   const auditRacesRequestedRef = useRef<boolean>(false);
   const auditRacesFullLoadedRef = useRef<boolean>(false);
+
+  if (!fullHistoryLoaderRef.current) {
+    fullHistoryLoaderRef.current = createFullHistoryLoader(async () => {
+      const [sList, allM] = await Promise.all([
+        fetchSettlements(),
+        fetchAllMeetingsForAudit(),
+      ]);
+      return { settlements: sList, meetings: allM };
+    });
+  }
 
   // Sync html.dark class + listen to system preference when no explicit override is saved
   useEffect(() => {
@@ -231,27 +251,70 @@ export default function App() {
     }
   }, [historyScope]);
 
-  const loadSettlements = async () => {
+  const ensureFullHistory = async () => {
+    const loader = fullHistoryLoaderRef.current;
+    if (!loader || loader.isLoaded()) return;
+
+    if (!isFirebaseConfigured) {
+      const demo = buildDemoPreviewData();
+      setSettlements(demo.settlements);
+      setAuditMeetings(demo.meetings);
+      loader.markLoaded();
+      return;
+    }
+
+    setLoadingFullHistory(true);
+    setLoadingSettlements(true);
+    setSettlementError(null);
+    try {
+      const result = await loader.ensure();
+      if (result) {
+        setSettlements((prev) => mergeSettlementsById(prev, result.settlements));
+        setAuditMeetings((prev) => mergeMeetingsById(prev, result.meetings));
+      }
+    } catch (err) {
+      console.error('Firestore full-history settlements read error:', err);
+      setSettlementError(
+        'Could not load earlier history right now. Existing v1.2 Live results remain visible — tap Retry to try again.'
+      );
+    } finally {
+      setLoadingFullHistory(false);
+      setLoadingSettlements(false);
+    }
+  };
+
+  const loadSettlements = async (scopeOverride?: HistoryScope) => {
+    const effScope = scopeOverride ?? historyScope;
+    const loader = fullHistoryLoaderRef.current;
+
+    if (scopeRequiresFullHistory(effScope) || loader?.isLoaded()) {
+      await ensureFullHistory();
+      return;
+    }
+
     setLoadingSettlements(true);
     setSettlementError(null);
     if (!isFirebaseConfigured) {
       const demo = buildDemoPreviewData();
       setSettlements(demo.settlements);
       setAuditMeetings(demo.meetings);
+      loader?.markLoaded();
       setLoadingSettlements(false);
       return;
     }
     try {
-      // Load lightweight settlements & meetings first so Results & Model render cleanly with minimal reads
-      const [sList, allM] = await Promise.all([
-        fetchSettlements(),
-        fetchAllMeetingsForAudit(),
+      // Default v1.2 Live load scopes both settlements and audit meetings to >= V1_2_LIVE_START_DATE
+      // (single-field inequality + orderBy on `date`, zero new composite indexes needed).
+      const [sList, mList] = await Promise.all([
+        fetchSettlements({ minDate: V1_2_LIVE_START_DATE }),
+        fetchAllMeetingsForAudit({ minDate: V1_2_LIVE_START_DATE }),
       ]);
-      setSettlements(sList);
-      setAuditMeetings(allM);
+      setSettlements((prev) => mergeSettlementsById(prev, sList));
+      setAuditMeetings((prev) => mergeMeetingsById(prev, mList));
     } catch (err) {
       console.error('Firestore settlements read error:', err);
-      setSettlementError('Could not load results right now. Try refreshing in a moment.');
+      settlementsRequestedRef.current = false;
+      setSettlementError('Could not load results right now. Tap Retry or refresh in a moment.');
     } finally {
       setLoadingSettlements(false);
     }
@@ -336,10 +399,24 @@ export default function App() {
     if (activeTab === 'profitability' || activeTab === 'model') {
       if (!settlementsRequestedRef.current) {
         settlementsRequestedRef.current = true;
-        void loadSettlements();
+        void loadSettlements(historyScope);
+      } else if (scopeRequiresFullHistory(historyScope)) {
+        void ensureFullHistory();
       }
     }
   }, [activeTab]);
+
+  // Idempotently expand from v1.2 Live to full history (once per session) when user selects
+  // Reassessed (All) or Legacy (v1.0) on Results or Model.
+  useEffect(() => {
+    if (
+      scopeRequiresFullHistory(historyScope) &&
+      (activeTab === 'profitability' || activeTab === 'model' || settlementsRequestedRef.current)
+    ) {
+      settlementsRequestedRef.current = true;
+      void ensureFullHistory();
+    }
+  }, [historyScope, activeTab]);
 
   useEffect(() => {
     if (skipNextFetchDateRef.current === selectedDate) {
@@ -358,7 +435,14 @@ export default function App() {
       return;
     }
     settlementsRequestedRef.current = true;
-    void loadSettlements();
+    const shouldRefreshFull =
+      scopeRequiresFullHistory(historyScope) || Boolean(fullHistoryLoaderRef.current?.isLoaded());
+    if (shouldRefreshFull) {
+      fullHistoryLoaderRef.current?.reset();
+      void ensureFullHistory();
+    } else {
+      void loadSettlements('v1.2_live');
+    }
     if (auditRacesRequestedRef.current) {
       void loadAuditRaces();
     }
@@ -506,9 +590,34 @@ export default function App() {
           </div>
         )}
 
+      {loadingFullHistory && (activeTab === 'profitability' || activeTab === 'model') && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="border-b border-[var(--hairline)] bg-[var(--surface)] px-4 py-2 text-center text-xs text-[var(--ink-muted)]"
+        >
+          <RefreshCw className="mr-1.5 inline h-3.5 w-3.5 animate-spin text-[var(--brand-coral-text)]" />
+          Loading earlier history (25 Nov+)…
+        </div>
+      )}
+
       {settlementError && (activeTab === 'profitability' || activeTab === 'model') && (
         <div className="border-b border-[var(--neg-border)] bg-[var(--neg-bg)] px-4 py-2 text-center text-xs text-[var(--neg)]">
-          {settlementError}
+          <span>{settlementError}</span>
+          <button
+            type="button"
+            onClick={() => {
+              if (scopeRequiresFullHistory(historyScope)) {
+                void ensureFullHistory();
+              } else {
+                settlementsRequestedRef.current = true;
+                void loadSettlements(historyScope);
+              }
+            }}
+            className="ml-2.5 inline-flex items-center rounded border border-[var(--neg-border)] bg-[var(--surface)] px-2 py-0.5 text-[11px] font-semibold text-[var(--neg)] transition hover:opacity-85"
+          >
+            Retry
+          </button>
         </div>
       )}
 

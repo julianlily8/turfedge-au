@@ -13,6 +13,85 @@ import {
   Firestore,
 } from 'firebase/firestore';
 import type { MeetingDoc, RaceDoc, SettlementDoc } from './types';
+import type { HistoryScope } from './historyScope';
+
+export function scopeRequiresFullHistory(scope: HistoryScope): boolean {
+  return scope !== 'v1.2_live';
+}
+
+export function mergeSettlementsById(
+  existing: SettlementDoc[],
+  incoming: SettlementDoc[]
+): SettlementDoc[] {
+  const map = new Map<string, SettlementDoc>();
+  const keyOf = (s: SettlementDoc) =>
+    s.settlement_id || `${s.date || ''}_${s.race_id || s.meeting_slug || ''}_${s.kind || 'race'}`;
+  for (const s of existing) map.set(keyOf(s), s);
+  for (const s of incoming) map.set(keyOf(s), s);
+  return Array.from(map.values()).sort(
+    (a, b) => (b.date || '').localeCompare(a.date || '') || (a.race_number || 0) - (b.race_number || 0)
+  );
+}
+
+export function mergeMeetingsById(
+  existing: MeetingDoc[],
+  incoming: MeetingDoc[]
+): MeetingDoc[] {
+  const map = new Map<string, MeetingDoc>();
+  const keyOf = (m: MeetingDoc) =>
+    m.meeting_id || `${m.date || ''}_${m.meeting_slug || m.display_name || m.name || ''}`;
+  for (const m of existing) map.set(keyOf(m), m);
+  for (const m of incoming) map.set(keyOf(m), m);
+  return Array.from(map.values()).sort(
+    (a, b) =>
+      (b.date || '').localeCompare(a.date || '') ||
+      (a.display_name || a.name || '').localeCompare(b.display_name || b.name || '')
+  );
+}
+
+export interface FullHistoryLoader<T> {
+  ensure: () => Promise<T | null>;
+  isLoaded: () => boolean;
+  markLoaded: () => void;
+  reset: () => void;
+}
+
+/**
+ * Idempotent single-flight full-history loader:
+ * - Resolves immediately with `null` (0 reads) once full history has succeeded.
+ * - Coalesces concurrent calls onto a single in-flight promise.
+ * - On error, clears in-flight state without marking loaded so retry succeeds cleanly.
+ */
+export function createFullHistoryLoader<T>(fetcher: () => Promise<T>): FullHistoryLoader<T> {
+  let loaded = false;
+  let inFlight: Promise<T> | null = null;
+  return {
+    ensure: async () => {
+      if (loaded) return null;
+      if (!inFlight) {
+        inFlight = fetcher()
+          .then((res) => {
+            loaded = true;
+            inFlight = null;
+            return res;
+          })
+          .catch((err) => {
+            inFlight = null;
+            throw err;
+          });
+      }
+      return inFlight;
+    },
+    isLoaded: () => loaded,
+    markLoaded: () => {
+      loaded = true;
+    },
+    reset: () => {
+      loaded = false;
+      inFlight = null;
+    },
+  };
+}
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || '',
