@@ -2,9 +2,11 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { DesktopModelView } from './DesktopModelView';
+import { DesktopTodayView } from './DesktopTodayView';
 import { FullFormCard, sanitizeGearLabel } from './FullFormCard';
 import { InfoPopover } from './InfoPopover';
 import { MobileModelView } from './MobileModelView';
+import { MobileTodayView } from './MobileTodayView';
 import { RunnerAuditDrawer } from './RunnerAuditDrawer';
 import { TabToday } from './TabToday';
 import { TrackedExoticsAccordion } from './TrackedExoticsAccordion';
@@ -467,5 +469,138 @@ describe('TabToday', () => {
     expect(html).toContain('They&#x27;reallsisters');
     expect(html).not.toContain('They&#x27;Reallsisters');
     expect(html).not.toContain('TAB');
+  });
+
+  it('renders clean Market Movers without repetitive context labels, preserves #4 Gaillardia deductions, Daily Briefing, inline awaiting toggle, and <$1.50 pill', () => {
+    const gaillardiaMover = {
+      raceId: '2027-01-01_murray-bridge_r2',
+      meetingSlug: 'murray-bridge',
+      meetingName: 'Murray Bridge',
+      state: 'SA',
+      raceNumber: 2,
+      jumpTimeLabel: '1:50 PM',
+      runnerNumber: 4,
+      runnerName: 'Gaillardia',
+      barrier: 5,
+      openingWin: 26.0,
+      openingWinAdj: 24.5,
+      effectiveDeductionCents: 6,
+      liveWin: 13.0,
+      ratedPrice: 18.48,
+      movePct: 88.5,
+      direction: 'firmer' as const,
+      ratedContext: 'past_rated' as const,
+      isTopPick: false,
+    };
+
+    const sharedTodayProps = {
+      dates: ['2027-01-01'],
+      selectedDate: '2027-01-01',
+      onDateChange: () => {},
+      tierFilter: 'All' as const,
+      onTierFilterChange: () => {},
+      tierCounts: { All: 2, Metro: 1, Provincial: 1, 'Country Feature': 0 },
+      loading: false,
+      error: null,
+      totalMeetings: 2,
+      upcomingCount: 2,
+      awaitingResult: [
+        {
+          raceId: '2027-01-01_randwick_r1',
+          meetingSlug: 'randwick',
+          meetingName: 'Randwick',
+          state: 'NSW',
+          tier: 'Metro',
+          raceNumber: 1,
+          raceName: 'Sprint',
+          distance: 1100,
+          trackCondition: 'Good 4',
+          jumpTimeLabel: '1:00 PM',
+          jumpMs: Date.now() - 120000,
+          countdown: { label: 'Jumping', urgency: 'closed' as const, diffMs: -120000 },
+          topPick: null,
+        },
+      ],
+      resultedCount: 1,
+      abandonedCount: 0,
+      allMeetingsAreMain: true,
+      nextToJump: [
+        {
+          raceId: '2027-01-01_randwick_r2',
+          meetingSlug: 'randwick',
+          meetingName: 'Randwick',
+          state: 'NSW',
+          tier: 'Metro',
+          raceNumber: 2,
+          raceName: 'Plate',
+          distance: 1200,
+          trackCondition: 'Good 4',
+          jumpTimeLabel: '1:35 PM',
+          jumpMs: Date.now() + 240000,
+          countdown: { label: '4m', urgency: 'imminent' as const, diffMs: 240000 },
+          topPick: {
+            runnerNumber: 9,
+            name: 'Zeus Lightning',
+            liveWin: 1.4,
+            ratedPrice: 1.32,
+            edgePct: null,
+            isModelLean: false,
+            isOddsOnSkipped: true,
+          },
+        },
+      ],
+      bestLeans: {
+        items: [],
+        totalVisibleCount: 0,
+        totalBeforeLongshotFilter: 0,
+        hiddenLongshotCount: 0,
+      },
+      includeLongshots: false,
+      onToggleLongshots: () => {},
+      mainTracksOnly: true,
+      onToggleMainTracksOnly: () => {},
+      movers: {
+        firmers: [gaillardiaMover],
+        drifters: [],
+        totalSignificantMovers: 1,
+      },
+      meetingSnapshots: [],
+      dayRecap: {
+        resultedCount: 1,
+        abandonedCount: 0,
+        topPickWins: 0,
+        topPickPlaces: 1,
+        topPickTotal: 1,
+        biggestFirmingWinner: null,
+        topFairHits: [],
+      },
+      onJumpToRace: () => {},
+      onNavigateTab: () => {},
+    };
+
+    const desktopHtml = renderToStaticMarkup(createElement(DesktopTodayView, sharedTodayProps));
+    expect(desktopHtml).toContain('data-testid="daily-briefing-strip"');
+    expect(desktopHtml).toContain('Daily Briefing');
+    expect(desktopHtml).toContain('data-testid="awaiting-result-toggle"');
+    expect(desktopHtml).toContain('1 awaiting result');
+    expect(desktopHtml).toContain('data-testid="odds-on-skipped-pill"');
+    expect(desktopHtml).toContain('Murray Bridge R2 · SA · Rated $18.48');
+    expect(desktopHtml).toContain('$26.00 (adj. $24.50) →');
+    expect(desktopHtml).toContain('6¢ scr. ded. removed');
+    expect(desktopHtml).not.toContain('now shorter than our price');
+    expect(desktopHtml).not.toContain('Past rated');
+    expect(desktopHtml).not.toContain('Above rated');
+    expect(desktopHtml).not.toContain('Below rated');
+    expect(desktopHtml).not.toContain('TAB');
+
+    const mobileMoversHtml = renderToStaticMarkup(
+      createElement(MobileTodayView, { ...sharedTodayProps, initialSubTab: 'movers' })
+    );
+    expect(mobileMoversHtml).toContain('Murray Bridge R2 · SA · Rated $18.48');
+    expect(mobileMoversHtml).toContain('6¢ scr. ded. removed');
+    expect(mobileMoversHtml).not.toContain('now shorter than our price');
+    expect(mobileMoversHtml).not.toContain('Past rated');
+    expect(mobileMoversHtml).not.toContain('Above rated');
+    expect(mobileMoversHtml).not.toContain('Below rated');
   });
 });

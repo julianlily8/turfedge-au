@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowRight,
@@ -9,13 +9,18 @@ import {
   Mic,
 } from 'lucide-react';
 import type { TodayTierFilter, TodayViewProps } from './DesktopTodayView';
+import { buildDailyBriefing } from '../lib/todayAnalytics';
 import { V1_2_LIVE_START_DATE } from '../lib/historyScope';
 import { normalizeApostropheCasing } from '../lib/plainLabels';
 import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
 
-type MobileTodayTab = 'overview' | 'leans' | 'movers' | 'tracks';
+export type MobileTodayTab = 'overview' | 'leans' | 'movers' | 'tracks';
+
+export type MobileTodayViewProps = TodayViewProps & {
+  initialSubTab?: MobileTodayTab;
+};
 
 const TIER_PILLS: { key: TodayTierFilter; label: string }[] = [
   { key: 'All', label: 'All' },
@@ -40,6 +45,7 @@ export function MobileTodayView({
   upcomingCount,
   awaitingResult,
   resultedCount,
+  abandonedCount,
   allMeetingsAreMain,
   nextToJump,
   bestLeans,
@@ -52,8 +58,9 @@ export function MobileTodayView({
   dayRecap,
   onJumpToRace,
   onNavigateTab,
-}: TodayViewProps) {
-  const [subTab, setSubTab] = useState<MobileTodayTab>('overview');
+  initialSubTab = 'overview',
+}: MobileTodayViewProps) {
+  const [subTab, setSubTab] = useState<MobileTodayTab>(initialSubTab);
   const [moverMode, setMoverMode] = useState<'firmers' | 'drifters'>('firmers');
   const [showAllStandout, setShowAllStandout] = useState<boolean>(false);
   const [awaitingOpen, setAwaitingOpen] = useState<boolean>(false);
@@ -70,8 +77,32 @@ export function MobileTodayView({
   const visibleStandout = showAllStandout ? bestLeans.items : bestLeans.items.slice(0, 10);
   const edgeTooltip = 'Our rated price vs. market odds after removing bookie margin';
 
+  const briefing = useMemo(
+    () =>
+      buildDailyBriefing({
+        totalMeetings,
+        resultedCount,
+        totalRaces,
+        abandonedCount,
+        upcomingCount,
+        totalStandout,
+        firmers: movers.firmers,
+        meetingSnapshots,
+      }),
+    [
+      totalMeetings,
+      resultedCount,
+      totalRaces,
+      abandonedCount,
+      upcomingCount,
+      totalStandout,
+      movers.firmers,
+      meetingSnapshots,
+    ]
+  );
+
   return (
-    <div className="space-y-3" data-testid="mobile-today-view">
+    <div className="space-y-2.5" data-testid="mobile-today-view">
       {/* Compact Date + History Scope + Tier Bar */}
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
@@ -91,7 +122,7 @@ export function MobileTodayView({
             {selectedDate < V1_2_LIVE_START_DATE && historyScope === 'v1.2_reassessed_all' && (
               <span
                 data-testid="reassessed-date-pill"
-                className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
+                className="shrink-0 rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
               >
                 Reassessed
               </span>
@@ -114,10 +145,10 @@ export function MobileTodayView({
                 key={pill.key}
                 type="button"
                 onClick={() => onTierFilterChange(pill.key)}
-                className={`min-h-[36px] shrink-0 rounded-md border px-2.5 text-xs font-semibold ${
+                className={`min-h-[36px] shrink-0 rounded-md px-2.5 text-xs font-semibold ${
                   active
-                    ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
-                    : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
+                    ? 'bg-[#0D3B4C] text-white'
+                    : 'bg-[var(--surface)] text-[var(--ink-muted)]'
                 }`}
               >
                 {pill.label} ({tierCounts[pill.key]})
@@ -127,23 +158,63 @@ export function MobileTodayView({
         </div>
       </div>
 
-      {/* Compact Day Progress Strip */}
-      <div className="flex items-center justify-between rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3 py-2 text-xs tabular-nums">
-        <span className="font-semibold text-[var(--ink)]">
-          {totalMeetings} tracks · {resultedCount}/{totalRaces} done
-        </span>
-        {upcomingCount > 0 ? (
-          <span className="font-semibold text-[var(--rated-text)]">
-            {totalStandout} standout · {movers.firmers.length} firmers
-          </span>
-        ) : awaitingResult.length > 0 ? (
-          <span className="font-semibold text-[var(--ink-muted)]">
-            {awaitingResult.length} awaiting result
-          </span>
-        ) : (
-          <span className="font-semibold text-[var(--pos)]">Day Complete</span>
-        )}
-      </div>
+      {/* Calm Dark-Slate Daily Briefing Strip */}
+      {totalRaces > 0 && (
+        <div
+          data-testid="daily-briefing-strip"
+          className="rounded-lg border border-[#1E3B4B] bg-[#132936] px-3 py-2 text-[11.5px] leading-snug text-slate-200 tabular-nums dark:border-[var(--hairline)] dark:bg-[#0B1C24]"
+        >
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+            <span className="font-semibold text-white">{briefing.meetingsText}</span>
+            <span className="text-slate-500" aria-hidden="true">·</span>
+            <span>{briefing.progressText}</span>
+            {briefing.standoutText ? (
+              <>
+                <span className="text-slate-500" aria-hidden="true">·</span>
+                <span className="font-medium text-sky-200">{briefing.standoutText}</span>
+              </>
+            ) : awaitingResult.length > 0 ? (
+              <>
+                <span className="text-slate-500" aria-hidden="true">·</span>
+                <span className="text-slate-300">{awaitingResult.length} awaiting</span>
+              </>
+            ) : (
+              <>
+                <span className="text-slate-500" aria-hidden="true">·</span>
+                <span className="font-semibold text-emerald-300">Day complete</span>
+              </>
+            )}
+          </div>
+          {(briefing.topFirmer || briefing.activeBias) && (
+            <div className="mt-1 truncate text-[11px] text-slate-300">
+              {briefing.topFirmer ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    onJumpToRace(
+                      briefing.topFirmer!.meetingSlug,
+                      briefing.topFirmer!.raceId,
+                      briefing.topFirmer!.runnerNumber
+                    )
+                  }
+                  className="text-left hover:underline"
+                >
+                  <span className="text-slate-400">Top firmer: </span>
+                  <span className="font-semibold text-white">{briefing.topFirmer.label}</span>{' '}
+                  <span className="font-bold text-emerald-300">
+                    +{Math.round(briefing.topFirmer.movePct)}%
+                  </span>
+                </button>
+              ) : briefing.activeBias ? (
+                <span>
+                  <span className="font-semibold text-slate-100">{briefing.activeBias.meetingName}:</span>{' '}
+                  {briefing.activeBias.summary}
+                </span>
+              ) : null}
+            </div>
+          )}
+        </div>
+      )}
 
       {historyScope === 'v1.0_legacy' && (
         <div
@@ -183,7 +254,7 @@ export function MobileTodayView({
           <div className="h-44 animate-pulse rounded-lg border border-[var(--hairline)] bg-[var(--surface)]" />
         </div>
       ) : !error && totalRaces === 0 ? (
-        <div className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-4 py-8 text-center">
+        <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-4 py-8 text-center">
           <p className="text-sm font-semibold text-[var(--ink)]">No cards for {selectedDate}</p>
           <p className="mt-1 text-xs text-[var(--ink-muted)]">
             Pick another race date or view Results &amp; Model.
@@ -223,15 +294,15 @@ export function MobileTodayView({
             })}
           </div>
 
-          {/* SUB-TAB 1: OVERVIEW (Next to Jump OR Day Recap) */}
+          {/* SUB-TAB 1: OVERVIEW (Stacked Hairline Next Up OR Day Recap) */}
           {subTab === 'overview' && (
             <div className="space-y-3">
               {isAllCompleted ? (
                 <section
                   data-testid="today-day-recap"
-                  className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4"
+                  className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4"
                 >
-                  <span className="inline-block rounded-full border border-[var(--pos-border)] bg-[var(--pos-bg)] px-2.5 py-0.5 text-[10px] font-bold uppercase text-[var(--pos)]">
+                  <span className="inline-block rounded-full bg-[var(--pos-bg)] px-2.5 py-0.5 text-[10px] font-bold uppercase text-[var(--pos)]">
                     All Races Completed
                   </span>
                   <h2 className="mt-2 font-display text-xl font-bold text-[var(--ink)]">
@@ -252,7 +323,7 @@ export function MobileTodayView({
                           dayRecap.biggestFirmingWinner!.runnerNumber
                         )
                       }
-                      className="mt-3 block w-full rounded-md border border-[var(--pos-border)] bg-[var(--pos-bg)]/60 p-3 text-left"
+                      className="mt-3 block w-full rounded-md bg-[var(--pos-bg)]/60 p-3 text-left"
                     >
                       <div className="text-[10px] font-bold uppercase text-[var(--pos)]">
                         Biggest Firming Winner
@@ -281,7 +352,7 @@ export function MobileTodayView({
                     <button
                       type="button"
                       onClick={() => onNavigateTab('model')}
-                      className="inline-flex min-h-[42px] items-center justify-center rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] text-xs font-semibold text-[var(--ink)]"
+                      className="inline-flex min-h-[42px] items-center justify-center rounded-md bg-[var(--surface-band)] text-xs font-semibold text-[var(--ink)]"
                     >
                       Model
                     </button>
@@ -289,144 +360,148 @@ export function MobileTodayView({
                 </section>
               ) : (
                 <>
-                  {/* Horizontal Swipeable Next to Jump */}
-                  <section className="space-y-2">
-                    <div className="flex items-center justify-between px-0.5">
+                  {/* Stacked Hairline Next Up Panel + Inline Awaiting Result Toggle */}
+                  <section className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+                    <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] px-3.5 py-2.5">
                       <div className="flex items-center gap-1.5">
                         <Clock className="h-3.5 w-3.5 text-[var(--brand-coral)]" />
                         <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
-                          Next to Jump
+                          Next Up
                         </h2>
+                        <InfoPopover
+                          label="About Mkt, Rated and edge"
+                          iconClassName="h-3 w-3"
+                          content="Edge compares our Rated price against margin-removed market odds (bookie margin stripped out), so Rated can sit slightly above Mkt and still show +edge. Odds-on runners under $1.50 are excluded from edge badges."
+                        />
                       </div>
-                      <span className="text-[11px] text-[var(--ink-muted)]">Swipe →</span>
-                    </div>
-
-                    {nextToJump.length === 0 ? (
-                      <div className="rounded-lg border border-dashed border-[var(--hairline)] bg-[var(--surface)] px-4 py-5 text-center text-xs text-[var(--ink-muted)]">
-                        Remaining races have jumped and are awaiting official results.
-                      </div>
-                    ) : (
-                      <div
-                        data-testid="next-to-jump-grid"
-                        className="no-scrollbar flex gap-2.5 overflow-x-auto pb-1"
-                      >
-                        {nextToJump.map((item) => {
-                          const badgeClass =
-                            item.countdown.urgency === 'imminent'
-                              ? 'border-[var(--brand-coral)] bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
-                              : item.countdown.urgency === 'soon'
-                              ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
-                              : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]';
-
-                          return (
-                            <button
-                              key={item.raceId}
-                              type="button"
-                              onClick={() => onJumpToRace(item.meetingSlug, item.raceId)}
-                              className="card-lift flex min-h-[104px] w-[240px] shrink-0 flex-col justify-between rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3 text-left"
-                            >
-                              <div className="flex items-start justify-between gap-2">
-                                <div className="min-w-0">
-                                  <div className="truncate text-xs font-bold text-[var(--ink)]">
-                                    {item.meetingName} R{item.raceNumber}
-                                  </div>
-                                  <div className="text-[11px] text-[var(--ink-muted)]">
-                                    {item.state ? `${item.state} · ` : ''}
-                                    {item.distance}m · {item.trackCondition}
-                                  </div>
-                                </div>
-                                <span
-                                  className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${badgeClass}`}
-                                >
-                                  {item.countdown.label}
-                                </span>
-                              </div>
-
-                              {item.topPick && (
-                                <div className="mt-2 flex items-center justify-between gap-2 border-t border-[var(--hairline)] pt-2">
-                                  <div className="flex min-w-0 items-center gap-2">
-                                    <JockeySilk
-                                      runnerName={item.topPick.name}
-                                      runnerNumber={item.topPick.runnerNumber}
-                                      silkUrl={item.topPick.silkUrl}
-                                      size={30}
-                                    />
-                                      <div className="min-w-0">
-                                        <div className="truncate text-xs font-semibold text-[var(--ink)]">
-                                          #{item.topPick.runnerNumber} {normalizeApostropheCasing(item.topPick.name)}
-                                        </div>
-                                        <div className="text-[10px] tabular-nums text-[var(--ink-muted)]">
-                                          ${item.topPick.liveWin.toFixed(2)} · Rated $
-                                          {item.topPick.ratedPrice.toFixed(2)}
-                                        </div>
-                                      </div>
-                                    </div>
-                                    {item.topPick.isOddsOnSkipped && (
-                                      <span
-                                        data-testid="odds-on-skipped-pill"
-                                        title="Under $1.50 odds-on floor — excluded from actionable edge badges"
-                                        className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]"
-                                      >
-                                        &lt;$1.50
-                                      </span>
-                                    )}
-                                  </div>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    )}
-
-                    {/* Collapsible Awaiting Result Strip */}
-                    {awaitingResult.length > 0 && (
-                      <div
-                        data-testid="awaiting-result-strip"
-                        className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)]"
-                      >
+                      {awaitingResult.length > 0 && (
                         <button
                           type="button"
+                          data-testid="awaiting-result-toggle"
                           aria-expanded={awaitingOpen}
                           onClick={() => setAwaitingOpen((v) => !v)}
-                          className="flex min-h-[38px] w-full items-center justify-between px-3 py-1.5 text-left text-xs font-semibold text-[var(--ink-muted)]"
+                          className="inline-flex items-center gap-0.5 text-[11px] font-semibold text-[var(--rated-text)]"
                         >
-                          <span>
-                            Awaiting Result ({awaitingResult.length}{' '}
-                            {awaitingResult.length === 1 ? 'race' : 'races'})
-                          </span>
+                          <span>{awaitingResult.length} awaiting result</span>
                           {awaitingOpen ? (
                             <ChevronUp className="h-3.5 w-3.5" />
                           ) : (
                             <ChevronDown className="h-3.5 w-3.5" />
                           )}
                         </button>
-                        {awaitingOpen && (
-                          <div className="space-y-1.5 border-t border-[var(--hairline)] p-2.5">
-                            {awaitingResult.map((item) => (
-                              <button
-                                key={item.raceId}
-                                type="button"
-                                onClick={() => onJumpToRace(item.meetingSlug, item.raceId)}
-                                className="flex w-full items-center justify-between rounded border border-[var(--hairline)] bg-[var(--surface-band)]/60 px-2.5 py-1.5 text-left text-xs"
-                              >
-                                <span className="font-semibold text-[var(--ink)]">
+                      )}
+                    </div>
+
+                    {awaitingResult.length > 0 && awaitingOpen && (
+                      <div
+                        data-testid="awaiting-result-strip"
+                        className="divide-y divide-[var(--hairline)]/60 border-b border-[var(--hairline)] bg-[var(--surface-band)]/60 px-3.5 py-1"
+                      >
+                        {awaitingResult.map((item) => (
+                          <button
+                            key={item.raceId}
+                            type="button"
+                            onClick={() => onJumpToRace(item.meetingSlug, item.raceId)}
+                            className="flex w-full items-center justify-between py-1.5 text-left text-xs"
+                          >
+                            <span className="font-semibold text-[var(--ink)]">
+                              {item.meetingName} R{item.raceNumber}
+                            </span>
+                            <span className="text-[11px] tabular-nums text-[var(--ink-muted)]">
+                              {item.countdown.label}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
+                    {nextToJump.length === 0 ? (
+                      <div className="px-4 py-5 text-center text-xs text-[var(--ink-muted)]">
+                        Remaining races have jumped and are awaiting official results.
+                      </div>
+                    ) : (
+                      <div
+                        data-testid="next-to-jump-grid"
+                        className="divide-y divide-[var(--hairline)]"
+                      >
+                        {nextToJump.map((item) => {
+                          const badgeClass =
+                            item.countdown.urgency === 'imminent'
+                              ? 'bg-[#E05A2B]/15 text-[var(--brand-coral-text)]'
+                              : item.countdown.urgency === 'soon'
+                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                              : 'bg-[var(--surface-band)] text-[var(--ink-muted)]';
+
+                          return (
+                            <button
+                              key={item.raceId}
+                              type="button"
+                              onClick={() => onJumpToRace(item.meetingSlug, item.raceId)}
+                              className="block w-full px-3.5 py-2.5 text-left transition hover:bg-[var(--surface-band)]/55"
+                            >
+                              <div className="flex items-center justify-between gap-2">
+                                <div className="min-w-0 truncate text-xs font-bold text-[var(--ink)]">
                                   {item.meetingName} R{item.raceNumber}
-                                </span>
-                                <span className="text-[11px] tabular-nums text-[var(--ink-muted)]">
+                                  <span className="ml-1.5 font-normal text-[11px] text-[var(--ink-muted)]">
+                                    {item.state ? `${item.state} · ` : ''}
+                                    {item.distance}m · {item.trackCondition}
+                                  </span>
+                                </div>
+                                <span
+                                  className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${badgeClass}`}
+                                >
                                   {item.countdown.label}
                                 </span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
+                              </div>
+
+                              {item.topPick && (
+                                <div className="mt-1.5 flex items-center justify-between gap-2">
+                                  <div className="flex min-w-0 items-center gap-2">
+                                    <JockeySilk
+                                      runnerName={item.topPick.name}
+                                      runnerNumber={item.topPick.runnerNumber}
+                                      silkUrl={item.topPick.silkUrl}
+                                      size={28}
+                                    />
+                                    <div className="min-w-0">
+                                      <div className="truncate text-xs font-semibold text-[var(--ink)]">
+                                        #{item.topPick.runnerNumber} {normalizeApostropheCasing(item.topPick.name)}
+                                      </div>
+                                      <div className="text-[10.5px] tabular-nums text-[var(--ink-muted)]">
+                                        Mkt ${item.topPick.liveWin.toFixed(2)} · Rated $
+                                        {item.topPick.ratedPrice.toFixed(2)}
+                                      </div>
+                                    </div>
+                                  </div>
+                                  {item.topPick.isModelLean && item.topPick.edgePct !== null ? (
+                                    <span
+                                      title={edgeTooltip}
+                                      className="shrink-0 rounded bg-[var(--rated-bg)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[var(--rated-text)]"
+                                    >
+                                      +{Math.round(item.topPick.edgePct)}% edge
+                                    </span>
+                                  ) : item.topPick.isOddsOnSkipped ? (
+                                    <span
+                                      data-testid="odds-on-skipped-pill"
+                                      title="Under $1.50 odds-on floor — excluded from actionable edge badges"
+                                      className="shrink-0 rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]"
+                                    >
+                                      &lt;$1.50
+                                    </span>
+                                  ) : null}
+                                </div>
+                              )}
+                            </button>
+                          );
+                        })}
                       </div>
                     )}
                   </section>
 
-                  {/* Top 3 Quick Standout Prices preview */}
+                  {/* Top 3 Quick Standout Prices Preview (Hairline Rows) */}
                   {totalStandout > 0 && (
-                    <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
-                      <div className="flex items-center justify-between gap-2">
+                    <section className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+                      <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] px-3.5 py-2.5">
                         <div className="flex items-center gap-1">
                           <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
                             Standout Prices
@@ -440,12 +515,12 @@ export function MobileTodayView({
                         <button
                           type="button"
                           onClick={() => setSubTab('leans')}
-                          className="min-h-[34px] text-xs font-semibold text-[var(--brand-coral-text)]"
+                          className="text-xs font-semibold text-[var(--brand-coral-text)]"
                         >
                           See all ({totalStandout})
                         </button>
                       </div>
-                      <div className="mt-2 space-y-2">
+                      <div className="divide-y divide-[var(--hairline)]">
                         {bestLeans.items.slice(0, 3).map((item) => (
                           <button
                             key={`${item.raceId}-${item.runnerNumber}`}
@@ -453,7 +528,7 @@ export function MobileTodayView({
                             onClick={() =>
                               onJumpToRace(item.meetingSlug, item.raceId, item.runnerNumber)
                             }
-                            className="flex min-h-[50px] w-full items-center justify-between gap-2 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/55 px-2.5 py-2 text-left"
+                            className="flex min-h-[52px] w-full items-center justify-between gap-2 px-3.5 py-2 text-left transition hover:bg-[var(--surface-band)]/55"
                           >
                             <div className="flex min-w-0 items-center gap-2">
                               <JockeySilk
@@ -466,14 +541,14 @@ export function MobileTodayView({
                                 <div className="truncate text-xs font-bold text-[var(--ink)]">
                                   #{item.runnerNumber} {normalizeApostropheCasing(item.runnerName)}
                                 </div>
-                                <div className="text-[11px] text-[var(--ink-muted)]">
+                                <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
                                   {item.meetingName} R{item.raceNumber} · ${item.liveWin.toFixed(2)}
                                 </div>
                               </div>
                             </div>
                             <span
                               title={edgeTooltip}
-                              className="shrink-0 rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2 py-0.5 text-xs font-bold tabular-nums text-[var(--rated-text)]"
+                              className="shrink-0 rounded bg-[var(--rated-bg)] px-2 py-0.5 text-xs font-bold tabular-nums text-[var(--rated-text)]"
                             >
                               +{Math.round(item.edgePct)}% edge
                             </span>
@@ -489,63 +564,65 @@ export function MobileTodayView({
 
           {/* SUB-TAB 2: STANDOUT PRICES */}
           {subTab === 'leans' && (
-            <section className="space-y-2.5">
-              <div className="px-0.5">
-                <div className="flex items-center gap-1">
-                  <h2
-                    data-testid="standout-prices-heading"
-                    className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]"
-                  >
-                    Standout Prices (
-                    {totalStandout > 10 && !showAllStandout ? `10 of ${totalStandout}` : totalStandout})
-                  </h2>
-                  <InfoPopover
-                    label="About Standout Prices edge"
-                    iconClassName="h-3 w-3"
-                    content="Edge compares our Rated price against margin-removed market odds (bookie margin stripped out), so Rated can exceed Mkt and still show +edge. Minimum $1.50 market odds."
-                  />
-                </div>
-                <p className="text-[11px] text-[var(--ink-muted)]">
-                  Rated shorter than margin-removed market fair price ($1.50+)
-                </p>
-                {allMeetingsAreMain && (
-                  <p className="mt-0.5 text-[10.5px] italic text-[var(--ink-muted)]">
-                    All meetings today are Main Tracks
+            <section className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+              <div className="space-y-2 border-b border-[var(--hairline)] px-3.5 py-3">
+                <div>
+                  <div className="flex items-center gap-1">
+                    <h2
+                      data-testid="standout-prices-heading"
+                      className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]"
+                    >
+                      Standout Prices (
+                      {totalStandout > 10 && !showAllStandout ? `10 of ${totalStandout}` : totalStandout})
+                    </h2>
+                    <InfoPopover
+                      label="About Standout Prices edge"
+                      iconClassName="h-3 w-3"
+                      content="Edge compares our Rated price against margin-removed market odds (bookie margin stripped out), so Rated can exceed Mkt and still show +edge. Minimum $1.50 market odds."
+                    />
+                  </div>
+                  <p className="text-[11px] text-[var(--ink-muted)]">
+                    Rated shorter than margin-removed market fair price ($1.50+)
                   </p>
-                )}
+                  {allMeetingsAreMain && (
+                    <p className="mt-0.5 text-[10.5px] italic text-[var(--ink-muted)]">
+                      All meetings today are Main Tracks
+                    </p>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={onToggleMainTracksOnly}
+                    aria-pressed={mainTracksOnly}
+                    className={`min-h-[38px] flex-1 rounded-md text-xs font-semibold ${
+                      mainTracksOnly
+                        ? 'bg-[#0D3B4C] text-white'
+                        : 'bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    Main Tracks
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onToggleLongshots}
+                    aria-pressed={includeLongshots}
+                    data-testid="toggle-longshots"
+                    className={`min-h-[38px] flex-1 rounded-md text-xs font-semibold ${
+                      includeLongshots
+                        ? 'bg-[#0D3B4C] text-white'
+                        : 'bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    $21+ Longshots ({bestLeans.hiddenLongshotCount})
+                  </button>
+                </div>
               </div>
 
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={onToggleMainTracksOnly}
-                  aria-pressed={mainTracksOnly}
-                  className={`min-h-[40px] flex-1 rounded-md border text-xs font-semibold ${
-                    mainTracksOnly
-                      ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
-                      : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
-                  }`}
-                >
-                  Main Tracks
-                </button>
-                <button
-                  type="button"
-                  onClick={onToggleLongshots}
-                  aria-pressed={includeLongshots}
-                  data-testid="toggle-longshots"
-                  className={`min-h-[40px] flex-1 rounded-md border text-xs font-semibold ${
-                    includeLongshots
-                      ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
-                      : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
-                  }`}
-                >
-                  $21+ Longshots ({bestLeans.hiddenLongshotCount})
-                </button>
-              </div>
-
-              <div className="space-y-2" data-testid="best-leans-list">
+              <div className="divide-y divide-[var(--hairline)]" data-testid="best-leans-list">
                 {visibleStandout.length === 0 ? (
-                  <div className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] py-8 text-center text-xs text-[var(--ink-muted)]">
+                  <div className="py-8 text-center text-xs text-[var(--ink-muted)]">
                     No upcoming runners are rated shorter than margin-removed fair odds under these filters.
                   </div>
                 ) : (
@@ -554,7 +631,7 @@ export function MobileTodayView({
                       key={`${item.raceId}-${item.runnerNumber}`}
                       type="button"
                       onClick={() => onJumpToRace(item.meetingSlug, item.raceId, item.runnerNumber)}
-                      className="card-lift flex min-h-[60px] w-full items-center justify-between gap-2.5 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3 text-left"
+                      className="flex min-h-[58px] w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left transition hover:bg-[var(--surface-band)]/55"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
                         <JockeySilk
@@ -567,7 +644,7 @@ export function MobileTodayView({
                           <div className="truncate text-xs font-bold text-[var(--ink)]">
                             #{item.runnerNumber} {normalizeApostropheCasing(item.runnerName)}
                           </div>
-                          <div className="text-[11px] text-[var(--ink-muted)]">
+                          <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
                             {item.meetingName} R{item.raceNumber} · Mkt ${item.liveWin.toFixed(2)} · Rated $
                             {item.ratedPrice.toFixed(2)}
                           </div>
@@ -575,7 +652,7 @@ export function MobileTodayView({
                       </div>
                       <span
                         title={edgeTooltip}
-                        className="shrink-0 rounded-md border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2 py-1 text-xs font-bold tabular-nums text-[var(--rated-text)]"
+                        className="shrink-0 rounded bg-[var(--rated-bg)] px-2 py-1 text-xs font-bold tabular-nums text-[var(--rated-text)]"
                       >
                         +{Math.round(item.edgePct)}% edge
                       </span>
@@ -589,7 +666,7 @@ export function MobileTodayView({
                   type="button"
                   data-testid="standout-expand-btn"
                   onClick={() => setShowAllStandout((v) => !v)}
-                  className="flex min-h-[40px] w-full items-center justify-center gap-1 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] text-xs font-semibold text-[var(--ink)]"
+                  className="flex min-h-[40px] w-full items-center justify-center gap-1 border-t border-[var(--hairline)] bg-[var(--surface-band)]/55 text-xs font-semibold text-[var(--ink)]"
                 >
                   {showAllStandout ? (
                     <>
@@ -605,64 +682,64 @@ export function MobileTodayView({
             </section>
           )}
 
-          {/* SUB-TAB 3: MARKET MOVERS */}
+          {/* SUB-TAB 3: MARKET MOVERS (Clean 2-Line Hairline Rows, Zero Repetitive Context Labels) */}
           {subTab === 'movers' && (
-            <section className="space-y-2.5">
-              <p className="px-0.5 text-[11px] text-[var(--ink-muted)]">
-                Biggest early odds moves (open → now) vs. our rated price
-              </p>
-              <div className="grid grid-cols-2 gap-1 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-1">
-                <button
-                  type="button"
-                  onClick={() => setMoverMode('firmers')}
-                  className={`min-h-[40px] rounded-md text-xs font-semibold ${
-                    moverMode === 'firmers' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
-                  }`}
-                >
-                  Firmers ({movers.firmers.length})
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMoverMode('drifters')}
-                  className={`min-h-[40px] rounded-md text-xs font-semibold ${
-                    moverMode === 'drifters' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
-                  }`}
-                >
-                  Drifters ({movers.drifters.length})
-                </button>
+            <section className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+              <div className="space-y-2 border-b border-[var(--hairline)] px-3.5 py-3">
+                <p className="text-[11px] text-[var(--ink-muted)]">
+                  Open → now vs. our rated price
+                </p>
+                <div className="grid grid-cols-2 gap-1 rounded-md bg-[var(--surface-band)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setMoverMode('firmers')}
+                    className={`min-h-[38px] rounded text-xs font-semibold ${
+                      moverMode === 'firmers' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    Firmers ({movers.firmers.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setMoverMode('drifters')}
+                    className={`min-h-[38px] rounded text-xs font-semibold ${
+                      moverMode === 'drifters' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                    }`}
+                  >
+                    Drifters ({movers.drifters.length})
+                  </button>
+                </div>
               </div>
 
-              <div className="space-y-2" data-testid="market-movers-list">
+              <div className="divide-y divide-[var(--hairline)]" data-testid="market-movers-list">
                 {activeMovers.length === 0 ? (
-                  <div className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] py-8 text-center text-xs text-[var(--ink-muted)]">
+                  <div className="py-8 text-center text-xs text-[var(--ink-muted)]">
                     No big {moverMode} across upcoming races yet.
                   </div>
                 ) : (
                   activeMovers.map((m) => {
                     const isFirmer = m.direction === 'firmer';
-                    const contextLabel =
-                      m.ratedContext === 'toward_rated'
-                        ? 'still above our price'
-                        : m.ratedContext === 'past_rated'
-                        ? 'now shorter than our price'
-                        : m.ratedContext === 'above_rated'
-                        ? 'now above our price'
-                        : 'still shorter than our price';
+                    const hasDedAdj = Boolean(
+                      m.effectiveDeductionCents &&
+                        m.effectiveDeductionCents > 0 &&
+                        m.openingWinAdj &&
+                        Math.abs(m.openingWin - m.openingWinAdj) >= 0.02
+                    );
                     return (
                       <button
                         key={`${m.raceId}-${m.runnerNumber}`}
                         type="button"
                         onClick={() => onJumpToRace(m.meetingSlug, m.raceId, m.runnerNumber)}
-                        className="card-lift flex min-h-[60px] w-full items-center justify-between gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3 text-left"
+                        className="flex min-h-[60px] w-full items-center justify-between gap-2.5 px-3.5 py-2.5 text-left transition hover:bg-[var(--surface-band)]/55"
                       >
-                        <div className="flex min-w-0 items-center gap-2.5">
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
                           <JockeySilk
                             runnerName={m.runnerName}
                             runnerNumber={m.runnerNumber}
                             silkUrl={m.silkUrl}
                             size={30}
                           />
-                          <div className="min-w-0">
+                          <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-1.5 leading-tight">
                               <span className="truncate text-xs font-bold text-[var(--ink)]">
                                 #{m.runnerNumber} {normalizeApostropheCasing(m.runnerName)}
@@ -670,27 +747,25 @@ export function MobileTodayView({
                               {m.isTopPick && (
                                 <span
                                   data-testid="mover-top-pick-pill"
-                                  className="shrink-0 rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-white"
+                                  className="shrink-0 rounded bg-[#0D3B4C]/12 px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-[#0D3B4C] dark:bg-sky-400/15 dark:text-sky-200"
                                 >
                                   Top Pick
                                 </span>
                               )}
                             </div>
-                            <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
-                              {m.meetingName} R{m.raceNumber} · ${m.openingWin.toFixed(2)}
-                              {m.effectiveDeductionCents &&
-                              m.effectiveDeductionCents > 0 &&
-                              m.openingWinAdj &&
-                              Math.abs(m.openingWin - m.openingWinAdj) >= 0.02
-                                ? ` (adj. $${m.openingWinAdj.toFixed(2)})`
-                                : ''}{' '}
-                              → ${m.liveWin.toFixed(2)}
-                              {m.effectiveDeductionCents && m.effectiveDeductionCents > 0
-                                ? ` · ${m.effectiveDeductionCents}¢ ded.`
-                                : ''}
+                            <div className="mt-0.5 truncate text-[11px] tabular-nums text-[var(--ink-muted)]">
+                              {m.meetingName} R{m.raceNumber}
+                              {m.state ? ` · ${m.state}` : ''} · Rated ${m.ratedPrice.toFixed(2)}
                             </div>
-                            <div className="text-[10.5px] text-[var(--ink-muted)]">
-                              Rated ${m.ratedPrice.toFixed(2)} ({contextLabel})
+                            <div className="mt-0.5 text-[10.5px] tabular-nums text-[var(--ink-muted)]">
+                              ${m.openingWin.toFixed(2)}
+                              {hasDedAdj ? ` (adj. $${m.openingWinAdj!.toFixed(2)})` : ''} →{' '}
+                              <span className="font-semibold text-[var(--ink)]">
+                                ${m.liveWin.toFixed(2)}
+                              </span>
+                              {m.effectiveDeductionCents && m.effectiveDeductionCents > 0
+                                ? ` · ${m.effectiveDeductionCents}¢ scr. ded. removed`
+                                : ''}
                             </div>
                           </div>
                         </div>
@@ -705,10 +780,10 @@ export function MobileTodayView({
                               ? `Implied win chance rose ${Math.abs(Math.round(m.movePct))}% as odds shortened from $${m.openingWin.toFixed(2)} to $${m.liveWin.toFixed(2)}`
                               : `Implied win chance fell ${Math.abs(Math.round(m.movePct))}% as odds drifted from $${m.openingWin.toFixed(2)} to $${m.liveWin.toFixed(2)}`
                           }
-                          className={`inline-flex shrink-0 items-center gap-0.5 rounded border px-1.5 py-1 text-xs font-bold tabular-nums ${
+                          className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-1 text-xs font-bold tabular-nums ${
                             isFirmer
-                              ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
-                              : 'border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
+                              ? 'bg-[var(--pos-bg)] text-[var(--pos)]'
+                              : 'bg-[var(--neg-bg)] text-[var(--neg)]'
                           }`}
                         >
                           {isFirmer ? (
@@ -727,94 +802,96 @@ export function MobileTodayView({
             </section>
           )}
 
-          {/* SUB-TAB 4: TRACKS & BIAS */}
+          {/* SUB-TAB 4: TRACKS & BIAS (Single Surface Panel with Hairline Rows) */}
           {subTab === 'tracks' && (
-            <div className="space-y-2.5" data-testid="meeting-snapshots-grid">
-              {meetingSnapshots.map((m) => {
-                const notesOpen = Boolean(expandedIntelSlugs[m.meetingSlug]);
-                return (
-                  <div
-                    key={m.meetingSlug}
-                    className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onJumpToRace(m.meetingSlug, m.firstUpcomingRaceId || m.firstRaceId || '')
-                        }
-                        className="text-left"
-                      >
-                        <div className="flex items-center gap-1.5">
-                          <span className="font-display text-base font-bold text-[var(--ink)]">
-                            {m.displayName}
-                          </span>
-                          {m.state && (
-                            <span className="rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[10px] font-bold text-white">
-                              {m.state}
-                            </span>
-                          )}
-                        </div>
-                      </button>
-                      <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]">
-                        {m.resultedCount}/{m.totalCount} done
-                      </span>
-                    </div>
-                    <div className="mt-1 text-xs text-[var(--ink)]">
-                      <span className="font-semibold">{m.trackCondition}</span> · {m.railPosition}
-                    </div>
-                    <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                      {m.weatherLine}
-                      {m.windEffect ? ` · ${m.windEffect}` : ''}
-                    </div>
-                    {m.biasSummary && (
-                      <div className="mt-2 rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-2.5 py-1.5 text-[11px] leading-snug text-[var(--ink)]">
-                        <span className="font-semibold text-[var(--rated-text)]">Track pattern: </span>
-                        {m.biasSummary}
-                      </div>
-                    )}
-                    {m.podcastMentions.length > 0 && (
-                      <div className="mt-2">
+            <section
+              className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]"
+              data-testid="meeting-snapshots-grid"
+            >
+              <div className="divide-y divide-[var(--hairline)]">
+                {meetingSnapshots.map((m) => {
+                  const notesOpen = Boolean(expandedIntelSlugs[m.meetingSlug]);
+                  return (
+                    <div key={m.meetingSlug} className="px-3.5 py-3">
+                      <div className="flex items-start justify-between gap-2">
                         <button
                           type="button"
-                          aria-expanded={notesOpen}
-                          onClick={() => toggleMeetingIntel(m.meetingSlug)}
-                          className="inline-flex min-h-[34px] items-center gap-1.5 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)]"
+                          onClick={() =>
+                            onJumpToRace(m.meetingSlug, m.firstUpcomingRaceId || m.firstRaceId || '')
+                          }
+                          className="text-left"
                         >
-                          <Mic className="h-3 w-3 text-[var(--brand-coral)]" />
-                          <span>
-                            {m.podcastMentions.length}{' '}
-                            {m.podcastMentions.length === 1 ? 'preview note' : 'preview notes'}
-                          </span>
-                          {notesOpen ? (
-                            <ChevronUp className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
-                          ) : (
-                            <ChevronDown className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
-                          )}
-                        </button>
-                        {notesOpen && (
-                          <div className="mt-1.5 space-y-1.5">
-                            {m.podcastMentions.map((pm) => (
-                              <button
-                                key={`${pm.raceId}-${pm.runnerNumber}`}
-                                type="button"
-                                onClick={() => onJumpToRace(m.meetingSlug, pm.raceId, pm.runnerNumber)}
-                                className="block w-full rounded border border-[var(--hairline)] bg-[var(--surface-band)]/50 px-2.5 py-1.5 text-left text-[11px] leading-relaxed"
-                              >
-                                <strong className="text-[var(--ink)]">
-                                  R{pm.raceNumber} #{pm.runnerNumber} {normalizeApostropheCasing(pm.runnerName)}:
-                                </strong>{' '}
-                                <span className="text-[var(--ink-muted)]">{pm.snippet}</span>
-                              </button>
-                            ))}
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-display text-base font-bold text-[var(--ink)]">
+                              {m.displayName}
+                            </span>
+                            {m.state && (
+                              <span className="rounded bg-[#0D3B4C]/12 px-1.5 py-0.5 text-[10px] font-bold text-[#0D3B4C] dark:bg-sky-400/15 dark:text-sky-200">
+                                {m.state}
+                              </span>
+                            )}
                           </div>
-                        )}
+                        </button>
+                        <span className="rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]">
+                          {m.resultedCount}/{m.totalCount} done
+                        </span>
                       </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
+                      <div className="mt-1 text-xs text-[var(--ink)]">
+                        <span className="font-semibold">{m.trackCondition}</span> · {m.railPosition}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
+                        {m.weatherLine}
+                        {m.windEffect ? ` · ${m.windEffect}` : ''}
+                      </div>
+                      {m.biasSummary && (
+                        <div className="mt-1.5 text-[11px] leading-snug text-[var(--ink)]">
+                          <span className="font-semibold text-[var(--rated-text)]">Pattern: </span>
+                          {m.biasSummary}
+                        </div>
+                      )}
+                      {m.podcastMentions.length > 0 && (
+                        <div className="mt-2">
+                          <button
+                            type="button"
+                            aria-expanded={notesOpen}
+                            onClick={() => toggleMeetingIntel(m.meetingSlug)}
+                            className="inline-flex min-h-[30px] items-center gap-1.5 rounded bg-[var(--surface-band)] px-2.5 py-1 text-[11px] font-semibold text-[var(--ink)]"
+                          >
+                            <Mic className="h-3 w-3 text-[var(--brand-coral)]" />
+                            <span>
+                              {m.podcastMentions.length}{' '}
+                              {m.podcastMentions.length === 1 ? 'preview note' : 'preview notes'}
+                            </span>
+                            {notesOpen ? (
+                              <ChevronUp className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                            ) : (
+                              <ChevronDown className="h-3.5 w-3.5 text-[var(--ink-muted)]" />
+                            )}
+                          </button>
+                          {notesOpen && (
+                            <div className="mt-1.5 divide-y divide-[var(--hairline)]/60 border-l-2 border-[var(--brand-coral)]/50 pl-3">
+                              {m.podcastMentions.map((pm) => (
+                                <button
+                                  key={`${pm.raceId}-${pm.runnerNumber}`}
+                                  type="button"
+                                  onClick={() => onJumpToRace(m.meetingSlug, pm.raceId, pm.runnerNumber)}
+                                  className="block w-full py-1.5 text-left text-[11px] leading-relaxed"
+                                >
+                                  <strong className="text-[var(--ink)]">
+                                    R{pm.raceNumber} #{pm.runnerNumber} {normalizeApostropheCasing(pm.runnerName)}:
+                                  </strong>{' '}
+                                  <span className="text-[var(--ink-muted)]">{pm.snippet}</span>
+                                </button>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </section>
           )}
         </>
       )}

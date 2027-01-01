@@ -3,6 +3,7 @@ import {
   areAllMeetingsMainTracks,
   buildAwaitingResultList,
   buildBestLeansList,
+  buildDailyBriefing,
   buildDayRecap,
   buildMarketMovers,
   buildMeetingSnapshots,
@@ -280,5 +281,30 @@ describe('todayAnalytics', () => {
     expect(boundaryPick.isModelLean).toBe(true);
     expect(boundaryPick.edgePct).not.toBeNull();
     expect(boundaryPick.edgePct!).toBeGreaterThan(0);
+  });
+
+  it('builds a calm Daily Briefing summary with meetings, results, standout count, top firmer, and active bias', () => {
+    const demo = buildDemoPreviewData();
+    const movers = buildMarketMovers(demo.races, { minMovePct: 10 });
+    const snaps = buildMeetingSnapshots(demo.meetings, demo.races);
+    const briefing = buildDailyBriefing({
+      totalMeetings: 3,
+      resultedCount: 2,
+      totalRaces: 24,
+      abandonedCount: 0,
+      upcomingCount: 22,
+      totalStandout: 42,
+      firmers: movers.firmers,
+      meetingSnapshots: snaps,
+    });
+
+    expect(briefing.meetingsText).toBe('3 meetings');
+    expect(briefing.progressText).toBe('2/24 resulted');
+    expect(briefing.standoutText).toBe('42 standout');
+    expect(briefing.topFirmer).not.toBeNull();
+    expect(briefing.topFirmer!.movePct).toBeGreaterThan(35);
+    expect(briefing.activeBias).not.toBeNull();
+    expect(briefing.activeBias!.meetingName.length).toBeGreaterThan(0);
+    expect(briefing.activeBias!.summary.length).toBeGreaterThan(0);
   });
 });

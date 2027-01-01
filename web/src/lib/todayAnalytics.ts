@@ -9,6 +9,7 @@ import {
   formatPlainBiasSummary,
   formatRailPosition,
   formatTrackCondition,
+  normalizeApostropheCasing,
 } from './plainLabels';
 
 const CORE_STATE_SET = new Set<string>(CORE_PROFITABLE_STATES);
@@ -655,5 +656,81 @@ export function buildDayRecap(races: RaceDoc[]): DayRecapSummary {
     topPickTotal,
     biggestFirmingWinner,
     topFairHits: fairHits.slice(0, 4),
+  };
+}
+
+export interface DailyBriefingSummary {
+  meetingsText: string;
+  progressText: string;
+  standoutText: string | null;
+  topFirmer: {
+    raceId: string;
+    meetingSlug: string;
+    runnerNumber: number;
+    label: string;
+    movePct: number;
+  } | null;
+  activeBias: {
+    meetingName: string;
+    summary: string;
+  } | null;
+}
+
+/**
+ * Builds a single calm, non-promotional Daily Briefing summary from existing Today telemetry.
+ */
+export function buildDailyBriefing(params: {
+  totalMeetings: number;
+  resultedCount: number;
+  totalRaces: number;
+  abandonedCount: number;
+  upcomingCount: number;
+  totalStandout: number;
+  firmers: MarketMoverItem[];
+  meetingSnapshots: MeetingSnapshot[];
+}): DailyBriefingSummary {
+  const {
+    totalMeetings,
+    resultedCount,
+    totalRaces,
+    abandonedCount,
+    upcomingCount,
+    totalStandout,
+    firmers,
+    meetingSnapshots,
+  } = params;
+
+  const meetingsText = `${totalMeetings} ${totalMeetings === 1 ? 'meeting' : 'meetings'}`;
+  const progressText =
+    `${resultedCount}/${totalRaces} resulted` +
+    (abandonedCount > 0 ? ` (${abandonedCount} abnd)` : '');
+
+  const standoutText = upcomingCount > 0 ? `${totalStandout} standout` : null;
+
+  const lead = upcomingCount > 0 ? firmers[0] : undefined;
+  const topFirmer = lead
+    ? {
+        raceId: lead.raceId,
+        meetingSlug: lead.meetingSlug,
+        runnerNumber: lead.runnerNumber,
+        label: `#${lead.runnerNumber} ${normalizeApostropheCasing(lead.runnerName)} (${lead.meetingName} R${lead.raceNumber})`,
+        movePct: lead.movePct,
+      }
+    : null;
+
+  const biasSnap = meetingSnapshots.find((m) => Boolean(m.biasSummary && m.biasSummary.trim()));
+  const activeBias = biasSnap
+    ? {
+        meetingName: biasSnap.displayName,
+        summary: biasSnap.biasSummary!,
+      }
+    : null;
+
+  return {
+    meetingsText,
+    progressText,
+    standoutText,
+    topFirmer,
+    activeBias,
   };
 }

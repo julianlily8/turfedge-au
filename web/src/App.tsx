@@ -26,7 +26,6 @@ import {
   type FullHistoryLoader,
 } from './lib/firebase';
 import { loadRaceDayWithGuard } from './lib/raceDayLoader';
-import { buildDemoPreviewData } from './lib/sampleData';
 import type { MeetingDoc, RaceDoc, SettlementDoc } from './lib/types';
 import {
   V1_2_LIVE_START_DATE,
@@ -50,6 +49,15 @@ const TabModel = lazy(() =>
 const HowRatingsWorkModal = lazy(() =>
   import('./components/HowRatingsWorkModal').then((m) => ({ default: m.HowRatingsWorkModal }))
 );
+
+let demoPreviewModulePromise: Promise<typeof import('./lib/sampleData')> | null = null;
+async function loadDemoPreviewData(targetDate?: string) {
+  if (!demoPreviewModulePromise) {
+    demoPreviewModulePromise = import('./lib/sampleData');
+  }
+  const mod = await demoPreviewModulePromise;
+  return mod.buildDemoPreviewData(targetDate);
+}
 
 function TabLoadingFallback() {
   return (
@@ -211,7 +219,7 @@ export default function App() {
     const isLiveOnly = effScope === 'v1.2_live';
     setLoadingAuditRaces(true);
     if (!isFirebaseConfigured) {
-      const demo = buildDemoPreviewData();
+      const demo = await loadDemoPreviewData();
       setAuditRaces(demo.auditRaces);
       auditRacesFullLoadedRef.current = true;
       setLoadingAuditRaces(false);
@@ -256,7 +264,7 @@ export default function App() {
     if (!loader || loader.isLoaded()) return;
 
     if (!isFirebaseConfigured) {
-      const demo = buildDemoPreviewData();
+      const demo = await loadDemoPreviewData();
       setSettlements(demo.settlements);
       setAuditMeetings(demo.meetings);
       loader.markLoaded();
@@ -295,7 +303,7 @@ export default function App() {
     setLoadingSettlements(true);
     setSettlementError(null);
     if (!isFirebaseConfigured) {
-      const demo = buildDemoPreviewData();
+      const demo = await loadDemoPreviewData();
       setSettlements(demo.settlements);
       setAuditMeetings(demo.meetings);
       loader?.markLoaded();
@@ -341,7 +349,7 @@ export default function App() {
         setLoadingRaces(false);
         return;
       }
-      const demo = buildDemoPreviewData(targetDate);
+      const demo = await loadDemoPreviewData(targetDate);
       setDates(demo.availableDates);
       setMeetings(demo.meetings);
       setRaces(demo.races);

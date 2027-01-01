@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowRight,
@@ -11,12 +11,13 @@ import {
   Sparkles,
   TrendingUp,
 } from 'lucide-react';
-import type {
-  BestLeansResult,
-  DayRecapSummary,
-  MarketMoversResult,
-  MeetingSnapshot,
-  NextToJumpItem,
+import {
+  buildDailyBriefing,
+  type BestLeansResult,
+  type DayRecapSummary,
+  type MarketMoversResult,
+  type MeetingSnapshot,
+  type NextToJumpItem,
 } from '../lib/todayAnalytics';
 import { V1_2_LIVE_START_DATE, type HistoryScope } from '../lib/historyScope';
 import { normalizeApostropheCasing } from '../lib/plainLabels';
@@ -116,10 +117,34 @@ export function DesktopTodayView({
       : `${totalStandout}`;
   const edgeTooltip = 'Our rated price vs. market odds after removing bookie margin';
 
+  const briefing = useMemo(
+    () =>
+      buildDailyBriefing({
+        totalMeetings,
+        resultedCount,
+        totalRaces,
+        abandonedCount,
+        upcomingCount,
+        totalStandout,
+        firmers: movers.firmers,
+        meetingSnapshots,
+      }),
+    [
+      totalMeetings,
+      resultedCount,
+      totalRaces,
+      abandonedCount,
+      upcomingCount,
+      totalStandout,
+      movers.firmers,
+      meetingSnapshots,
+    ]
+  );
+
   return (
-    <div className="space-y-3.5" data-testid="desktop-today-view">
-      {/* Compact Day Controls & Snapshot Strip */}
-      <div className="card-lift flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3.5 py-2.5">
+    <div className="space-y-3" data-testid="desktop-today-view">
+      {/* Compact Day Controls Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3.5 py-2">
         <div className="flex flex-wrap items-center gap-2.5">
           <label className="inline-flex items-center gap-1.5 text-xs text-[var(--ink-muted)]">
             <span className="font-medium">Date</span>
@@ -127,7 +152,7 @@ export function DesktopTodayView({
               aria-label="Race date"
               value={selectedDate}
               onChange={(e) => onDateChange(e.target.value)}
-              className="min-h-[40px] rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold text-[var(--ink)] focus:border-[#0D3B4C] focus:outline-none xl:min-h-[32px]"
+              className="min-h-[38px] rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1 text-xs font-semibold text-[var(--ink)] focus:border-[#0D3B4C] focus:outline-none xl:min-h-[32px]"
             >
               {dates.map((d) => (
                 <option key={d} value={d}>
@@ -158,61 +183,93 @@ export function DesktopTodayView({
           {selectedDate < V1_2_LIVE_START_DATE && historyScope === 'v1.2_reassessed_all' && (
             <span
               data-testid="reassessed-date-pill"
-              className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-muted)]"
+              className="rounded bg-[var(--surface-band)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-muted)]"
             >
               Reassessed
             </span>
           )}
-
-          <div
-            className="inline-flex rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5"
-            role="group"
-            aria-label="Meeting tier"
-          >
-            {TIER_PILLS.map((pill) => {
-              const active = tierFilter === pill.key;
-              const cnt = tierCounts[pill.key];
-              return (
-                <button
-                  key={pill.key}
-                  type="button"
-                  onClick={() => onTierFilterChange(pill.key)}
-                  className={`min-h-[40px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[30px] ${
-                    active
-                      ? 'bg-[#0D3B4C] text-white'
-                      : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                  }`}
-                >
-                  {pill.label} ({cnt})
-                </button>
-              );
-            })}
-          </div>
         </div>
 
-        {/* Live Day Telemetry Chips */}
-        <div className="flex flex-wrap items-center gap-2 text-xs tabular-nums">
-          <span className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-2.5 py-1 font-semibold text-[var(--ink)]">
-            {totalMeetings} {totalMeetings === 1 ? 'meeting' : 'meetings'}
+        <div
+          className="inline-flex rounded-md bg-[var(--surface-band)] p-0.5"
+          role="group"
+          aria-label="Meeting tier"
+        >
+          {TIER_PILLS.map((pill) => {
+            const active = tierFilter === pill.key;
+            const cnt = tierCounts[pill.key];
+            return (
+              <button
+                key={pill.key}
+                type="button"
+                onClick={() => onTierFilterChange(pill.key)}
+                className={`min-h-[38px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[30px] ${
+                  active
+                    ? 'bg-[#0D3B4C] text-white'
+                    : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                }`}
+              >
+                {pill.label} ({cnt})
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Calm Dark-Slate Daily Briefing Strip (non-promotional) */}
+      {totalRaces > 0 && (
+        <div
+          data-testid="daily-briefing-strip"
+          className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-[#1E3B4B] bg-[#132936] px-4 py-2 text-xs text-slate-200 tabular-nums dark:border-[var(--hairline)] dark:bg-[#0B1C24]"
+        >
+          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
+            Daily Briefing
           </span>
-          <span className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-2.5 py-1 text-[var(--ink-muted)]">
-            <strong className="text-[var(--ink)]">{resultedCount}</strong> / {totalRaces} resulted
-            {abandonedCount > 0 ? ` · ${abandonedCount} abnd` : ''}
-          </span>
-          {upcomingCount > 0 && (
+          <span className="text-slate-600" aria-hidden="true">|</span>
+          <span className="font-semibold text-white">{briefing.meetingsText}</span>
+          <span className="text-slate-500" aria-hidden="true">·</span>
+          <span>{briefing.progressText}</span>
+          {briefing.standoutText && (
             <>
-              <span className="rounded-md border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2.5 py-1 font-semibold text-[var(--rated-text)]">
-                {totalStandout} standout
-              </span>
-              <span className="rounded-md border border-[var(--pos-border)] bg-[var(--pos-bg)] px-2.5 py-1 font-semibold text-[var(--pos)]">
-                {movers.firmers.length} firmers
+              <span className="text-slate-500" aria-hidden="true">·</span>
+              <span className="font-medium text-sky-200">{briefing.standoutText}</span>
+            </>
+          )}
+          {briefing.topFirmer && (
+            <>
+              <span className="text-slate-500" aria-hidden="true">·</span>
+              <button
+                type="button"
+                onClick={() =>
+                  onJumpToRace(
+                    briefing.topFirmer!.meetingSlug,
+                    briefing.topFirmer!.raceId,
+                    briefing.topFirmer!.runnerNumber
+                  )
+                }
+                className="inline-flex items-center gap-1 text-left text-emerald-300 hover:underline"
+              >
+                <span className="text-slate-400">Top firmer:</span>
+                <span className="font-semibold text-white">{briefing.topFirmer.label}</span>
+                <span className="font-bold text-emerald-300">
+                  +{Math.round(briefing.topFirmer.movePct)}%
+                </span>
+              </button>
+            </>
+          )}
+          {briefing.activeBias && (
+            <>
+              <span className="text-slate-500" aria-hidden="true">·</span>
+              <span className="truncate text-slate-300">
+                <span className="font-semibold text-slate-100">{briefing.activeBias.meetingName}:</span>{' '}
+                {briefing.activeBias.summary}
               </span>
             </>
           )}
         </div>
-      </div>
+      )}
 
-      {/* Error Recovery Banner */}
+      {/* Legacy Scope Notice */}
       {historyScope === 'v1.0_legacy' && (
         <div
           data-testid="today-legacy-notice"
@@ -231,8 +288,9 @@ export function DesktopTodayView({
         </div>
       )}
 
+      {/* Error Recovery Banner */}
       {error && (
-        <div className="card-lift flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--neg-border)] bg-[var(--neg-bg)] px-4 py-3 text-xs text-[var(--neg)]">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-[var(--neg-border)] bg-[var(--neg-bg)] px-4 py-3 text-xs text-[var(--neg)]">
           <span className="font-medium">{error}</span>
           {onRetry && (
             <button
@@ -248,15 +306,15 @@ export function DesktopTodayView({
 
       {/* Loading Skeleton */}
       {loading && totalRaces === 0 ? (
-        <div className="space-y-3.5">
-          <div className="h-32 animate-pulse rounded-lg border border-[var(--hairline)] bg-[var(--surface)]" />
+        <div className="space-y-3">
+          <div className="h-24 animate-pulse rounded-lg border border-[var(--hairline)] bg-[var(--surface)]" />
           <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2">
             <div className="h-72 animate-pulse rounded-lg border border-[var(--hairline)] bg-[var(--surface)]" />
             <div className="h-72 animate-pulse rounded-lg border border-[var(--hairline)] bg-[var(--surface)]" />
           </div>
         </div>
       ) : !error && totalRaces === 0 ? (
-        <div className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-6 py-12 text-center">
+        <div className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-6 py-12 text-center">
           <p className="text-sm font-semibold text-[var(--ink)]">
             No qualifying racecards loaded for {selectedDate}
           </p>
@@ -274,7 +332,7 @@ export function DesktopTodayView({
             <button
               type="button"
               onClick={() => onNavigateTab('model')}
-              className="min-h-[40px] rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-4 text-xs font-semibold text-[var(--ink)]"
+              className="min-h-[40px] rounded-md bg-[var(--surface-band)] px-4 text-xs font-semibold text-[var(--ink)]"
             >
               Model Diagnostics
             </button>
@@ -286,11 +344,11 @@ export function DesktopTodayView({
           {isAllCompleted ? (
             <section
               data-testid="today-day-recap"
-              className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-5"
+              className="rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-5"
             >
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div>
-                  <span className="inline-flex items-center gap-1.5 rounded-full border border-[var(--pos-border)] bg-[var(--pos-bg)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-[var(--pos)]">
+                  <span className="inline-flex items-center gap-1.5 rounded-full bg-[var(--pos-bg)] px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-[var(--pos)]">
                     All Races Completed · {selectedDate}
                   </span>
                   <h2 className="mt-2 font-display text-2xl font-bold tracking-tight text-[var(--ink)]">
@@ -315,14 +373,14 @@ export function DesktopTodayView({
                   <button
                     type="button"
                     onClick={() => onNavigateTab('model')}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-4 text-xs font-semibold text-[var(--ink)] transition hover:border-[#0D3B4C]"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[var(--surface-band)] px-4 text-xs font-semibold text-[var(--ink)] transition hover:bg-[var(--hairline)]/40"
                   >
                     Model Diagnostics
                   </button>
                 </div>
               </div>
 
-              <div className="mt-4 grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="mt-4 grid grid-cols-1 gap-3 border-t border-[var(--hairline)] pt-4 md:grid-cols-2">
                 {dayRecap.biggestFirmingWinner && (
                   <button
                     type="button"
@@ -333,13 +391,14 @@ export function DesktopTodayView({
                         dayRecap.biggestFirmingWinner!.runnerNumber
                       )
                     }
-                    className="rounded-md border border-[var(--pos-border)] bg-[var(--pos-bg)]/55 p-3.5 text-left transition hover:bg-[var(--pos-bg)]"
+                    className="rounded-md bg-[var(--pos-bg)]/60 p-3.5 text-left transition hover:bg-[var(--pos-bg)]"
                   >
                     <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--pos)]">
                       Biggest Firming Winner
                     </div>
                     <div className="mt-1 text-sm font-bold text-[var(--ink)]">
-                      #{dayRecap.biggestFirmingWinner.runnerNumber} {normalizeApostropheCasing(dayRecap.biggestFirmingWinner.runnerName)}
+                      #{dayRecap.biggestFirmingWinner.runnerNumber}{' '}
+                      {normalizeApostropheCasing(dayRecap.biggestFirmingWinner.runnerName)}
                     </div>
                     <div className="mt-0.5 text-xs tabular-nums text-[var(--ink-muted)]">
                       {dayRecap.biggestFirmingWinner.meetingName} R{dayRecap.biggestFirmingWinner.raceNumber} · $
@@ -354,17 +413,17 @@ export function DesktopTodayView({
                 )}
 
                 {dayRecap.topFairHits.length > 0 && (
-                  <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/70 p-3.5">
+                  <div className="rounded-md bg-[var(--surface-band)]/70 p-3.5">
                     <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--rated-text)]">
                       Winning Standout Prices
                     </div>
-                    <div className="mt-2 space-y-1.5">
+                    <div className="mt-2 divide-y divide-[var(--hairline)]">
                       {dayRecap.topFairHits.map((hit) => (
                         <button
                           key={`${hit.raceId}-${hit.runnerNumber}`}
                           type="button"
                           onClick={() => onJumpToRace(hit.meetingSlug, hit.raceId, hit.runnerNumber)}
-                          className="flex w-full items-center justify-between gap-2 text-left text-xs hover:underline"
+                          className="flex w-full items-center justify-between gap-2 py-1.5 text-left text-xs first:pt-0 last:pb-0 hover:underline"
                         >
                           <span className="truncate font-semibold text-[var(--ink)]">
                             #{hit.runnerNumber} {normalizeApostropheCasing(hit.runnerName)}{' '}
@@ -384,13 +443,13 @@ export function DesktopTodayView({
             </section>
           ) : (
             <>
-              {/* 1. NEXT TO JUMP — Chronological Multi-Meeting Strip */}
-              <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4">
-                <div className="flex items-center justify-between gap-2">
+              {/* 1. NEXT UP — Slim Single-Row Horizontal Strip + Inline Awaiting Result Toggle */}
+              <section className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--hairline)] px-4 py-2.5">
                   <div className="flex items-center gap-2">
                     <Clock className="h-4 w-4 text-[var(--brand-coral)]" />
                     <h2 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
-                      Next to Jump
+                      Next Up
                     </h2>
                     <InfoPopover
                       label="About Mkt, Rated and edge"
@@ -398,60 +457,113 @@ export function DesktopTodayView({
                       content="Edge compares our Rated price against margin-removed market odds (bookie margin stripped out), so Rated can sit slightly above Mkt and still show +edge. Odds-on runners under $1.50 are excluded from edge badges."
                     />
                   </div>
-                  <span className="text-[11px] text-[var(--ink-muted)]">
-                    Click any race to open its full card
-                  </span>
+
+                  <div className="flex items-center gap-3">
+                    {awaitingResult.length > 0 && (
+                      <button
+                        type="button"
+                        data-testid="awaiting-result-toggle"
+                        aria-expanded={awaitingOpen}
+                        onClick={() => setAwaitingOpen((v) => !v)}
+                        className="inline-flex items-center gap-1 text-xs font-semibold text-[var(--rated-text)] hover:underline"
+                      >
+                        <span>
+                          {awaitingResult.length} awaiting result
+                        </span>
+                        {awaitingOpen ? (
+                          <ChevronUp className="h-3.5 w-3.5" />
+                        ) : (
+                          <ChevronDown className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    )}
+                    <span className="hidden text-[11px] text-[var(--ink-muted)] sm:inline">
+                      Click any race to open card
+                    </span>
+                  </div>
                 </div>
 
+                {/* Inline Awaiting Result Drawer (only when toggled open) */}
+                {awaitingResult.length > 0 && awaitingOpen && (
+                  <div
+                    data-testid="awaiting-result-strip"
+                    className="flex flex-wrap items-center gap-x-4 gap-y-1.5 border-b border-[var(--hairline)] bg-[var(--surface-band)]/60 px-4 py-2 text-xs"
+                  >
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                      Recently jumped:
+                    </span>
+                    {awaitingResult.map((item) => (
+                      <button
+                        key={item.raceId}
+                        type="button"
+                        onClick={() => onJumpToRace(item.meetingSlug, item.raceId)}
+                        className="inline-flex items-center gap-1.5 text-left hover:underline"
+                      >
+                        <span className="font-semibold text-[var(--ink)]">
+                          {item.meetingName} R{item.raceNumber}
+                        </span>
+                        <span className="text-[11px] tabular-nums text-[var(--ink-muted)]">
+                          {item.countdown.label}
+                        </span>
+                        {item.topPick && (
+                          <span className="text-[11px] text-[var(--ink-muted)]">
+                            · #{item.topPick.runnerNumber} {normalizeApostropheCasing(item.topPick.name)}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  </div>
+                )}
+
                 {nextToJump.length === 0 ? (
-                  <div className="mt-3 rounded-md border border-dashed border-[var(--hairline)] py-6 text-center text-xs text-[var(--ink-muted)]">
-                    All remaining races for this date have jumped and are awaiting official results below.
+                  <div className="px-4 py-5 text-center text-xs text-[var(--ink-muted)]">
+                    All remaining races for this date have jumped and are awaiting official results.
                   </div>
                 ) : (
                   <div
                     data-testid="next-to-jump-grid"
-                    className="mt-3 grid grid-cols-2 gap-2.5 lg:grid-cols-4"
+                    className="flex overflow-x-auto divide-x divide-[var(--hairline)]"
                   >
                     {nextToJump.map((item) => {
                       const badgeClass =
                         item.countdown.urgency === 'imminent'
-                          ? 'border-[var(--brand-coral)] bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
+                          ? 'bg-[#E05A2B]/15 text-[var(--brand-coral-text)]'
                           : item.countdown.urgency === 'soon'
-                          ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
-                          : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]';
+                          ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                          : 'bg-[var(--surface-band)] text-[var(--ink-muted)]';
 
                       return (
                         <button
                           key={item.raceId}
                           type="button"
                           onClick={() => onJumpToRace(item.meetingSlug, item.raceId)}
-                          className="flex min-h-[104px] flex-col justify-between rounded-md border border-[var(--hairline)] bg-[var(--surface)] p-3 text-left transition hover:border-[#0D3B4C] hover:bg-[var(--surface-band)]/55"
+                          className="flex min-w-[232px] max-w-[280px] flex-1 shrink-0 flex-col justify-between px-3.5 py-2.5 text-left transition hover:bg-[var(--surface-band)]/55"
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="min-w-0">
                               <div className="truncate text-xs font-bold text-[var(--ink)]">
                                 {item.meetingName} R{item.raceNumber}
                               </div>
-                              <div className="text-[11px] text-[var(--ink-muted)]">
+                              <div className="truncate text-[10.5px] text-[var(--ink-muted)]">
                                 {item.state ? `${item.state} · ` : ''}
                                 {item.distance}m · {item.trackCondition}
                               </div>
                             </div>
                             <span
-                              className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${badgeClass}`}
+                              className={`shrink-0 rounded px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${badgeClass}`}
                             >
                               {item.countdown.label}
                             </span>
                           </div>
 
                           {item.topPick ? (
-                            <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--hairline)] pt-2">
+                            <div className="mt-2 flex items-center justify-between gap-2 pt-1.5">
                               <div className="flex min-w-0 items-center gap-2">
                                 <JockeySilk
                                   runnerName={item.topPick.name}
                                   runnerNumber={item.topPick.runnerNumber}
                                   silkUrl={item.topPick.silkUrl}
-                                  size={30}
+                                  size={28}
                                 />
                                 <div className="min-w-0">
                                   <div className="truncate text-xs font-semibold text-[var(--ink)]">
@@ -466,7 +578,7 @@ export function DesktopTodayView({
                               {item.topPick.isModelLean && item.topPick.edgePct !== null ? (
                                 <span
                                   title={edgeTooltip}
-                                  className="shrink-0 rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[var(--rated-text)]"
+                                  className="shrink-0 rounded bg-[var(--rated-bg)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[var(--rated-text)]"
                                 >
                                   +{Math.round(item.topPick.edgePct)}% edge
                                 </span>
@@ -474,7 +586,7 @@ export function DesktopTodayView({
                                 <span
                                   data-testid="odds-on-skipped-pill"
                                   title="Under $1.50 odds-on floor — excluded from actionable edge badges"
-                                  className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]"
+                                  className="shrink-0 rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]"
                                 >
                                   &lt;$1.50
                                 </span>
@@ -490,65 +602,16 @@ export function DesktopTodayView({
                     })}
                   </div>
                 )}
-
-                {/* Subtle Collapsible Awaiting Result Strip (past-jumped races not yet settled) */}
-                {awaitingResult.length > 0 && (
-                  <div
-                    data-testid="awaiting-result-strip"
-                    className="mt-3 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75"
-                  >
-                    <button
-                      type="button"
-                      aria-expanded={awaitingOpen}
-                      onClick={() => setAwaitingOpen((v) => !v)}
-                      className="flex min-h-[36px] w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-xs font-semibold text-[var(--ink-muted)] hover:text-[var(--ink)]"
-                    >
-                      <span>
-                        Awaiting Result ({awaitingResult.length}{' '}
-                        {awaitingResult.length === 1 ? 'race' : 'races'} recently jumped)
-                      </span>
-                      {awaitingOpen ? (
-                        <ChevronUp className="h-3.5 w-3.5" />
-                      ) : (
-                        <ChevronDown className="h-3.5 w-3.5" />
-                      )}
-                    </button>
-                    {awaitingOpen && (
-                      <div className="flex flex-wrap gap-2 border-t border-[var(--hairline)] px-3 py-2">
-                        {awaitingResult.map((item) => (
-                          <button
-                            key={item.raceId}
-                            type="button"
-                            onClick={() => onJumpToRace(item.meetingSlug, item.raceId)}
-                            className="inline-flex items-center gap-2 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-xs transition hover:border-[#0D3B4C]"
-                          >
-                            <span className="font-semibold text-[var(--ink)]">
-                              {item.meetingName} R{item.raceNumber}
-                            </span>
-                            <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
-                              {item.countdown.label}
-                            </span>
-                            {item.topPick && (
-                              <span className="text-[11px] text-[var(--ink-muted)]">
-                                · #{item.topPick.runnerNumber} {normalizeApostropheCasing(item.topPick.name)}
-                              </span>
-                            )}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
               </section>
 
-              {/* 2. STANDOUT PRICES + MARKET MOVERS — Pixel-Aligned Side by Side */}
+              {/* 2. STANDOUT PRICES + MARKET MOVERS — Side by Side with Hairline Rows */}
               <div className="grid grid-cols-1 gap-3.5 lg:grid-cols-2 lg:items-stretch">
                 {/* Standout Prices */}
                 <section
                   data-testid="standout-prices-card"
-                  className="card-lift flex flex-col rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4"
+                  className="flex flex-col overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-2 lg:min-h-[92px] xl:min-h-[50px]">
+                  <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--hairline)] px-4 py-3 lg:min-h-[78px] xl:min-h-[60px]">
                     <div className="min-w-0">
                       <div className="flex flex-wrap items-center gap-1.5">
                         <Sparkles className="h-4 w-4 shrink-0 text-[var(--rated-text)]" />
@@ -568,7 +631,7 @@ export function DesktopTodayView({
                             type="button"
                             data-testid="standout-expand-btn"
                             onClick={() => setShowAllStandout((v) => !v)}
-                            className="inline-flex items-center gap-0.5 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--rated-text)] transition hover:border-[#0D3B4C]"
+                            className="inline-flex items-center gap-0.5 rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--rated-text)] transition hover:bg-[var(--hairline)]/40"
                           >
                             {showAllStandout ? (
                               <>
@@ -597,10 +660,10 @@ export function DesktopTodayView({
                             ? 'All meetings today are Main Tracks'
                             : 'Filter to Core 5 Main Tracks (VIC, NSW, QLD, SA, WA)'
                         }
-                        className={`min-h-[36px] rounded-md border px-2 text-[11px] font-semibold transition xl:min-h-[30px] ${
+                        className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition xl:min-h-[28px] ${
                           mainTracksOnly
-                            ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
-                            : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                            ? 'bg-[#0D3B4C] text-white'
+                            : 'bg-[var(--surface-band)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
                         }`}
                       >
                         Main Tracks{allMeetingsAreMain ? ' · All' : ''}
@@ -610,10 +673,10 @@ export function DesktopTodayView({
                         onClick={onToggleLongshots}
                         aria-pressed={includeLongshots}
                         data-testid="toggle-longshots"
-                        className={`min-h-[36px] rounded-md border px-2 text-[11px] font-semibold transition xl:min-h-[30px] ${
+                        className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition xl:min-h-[28px] ${
                           includeLongshots
-                            ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
-                            : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                            ? 'bg-[#0D3B4C] text-white'
+                            : 'bg-[var(--surface-band)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
                         }`}
                       >
                         $21+ Longshots ({bestLeans.hiddenLongshotCount})
@@ -621,9 +684,9 @@ export function DesktopTodayView({
                     </div>
                   </div>
 
-                  <div className="mt-3 flex-1 space-y-1.5" data-testid="best-leans-list">
+                  <div className="flex-1 divide-y divide-[var(--hairline)]" data-testid="best-leans-list">
                     {visibleStandout.length === 0 ? (
-                      <div className="rounded-md border border-dashed border-[var(--hairline)] py-8 text-center text-xs text-[var(--ink-muted)]">
+                      <div className="px-4 py-8 text-center text-xs text-[var(--ink-muted)]">
                         No upcoming runners are rated shorter than margin-removed fair odds under these filters.
                       </div>
                     ) : (
@@ -634,7 +697,7 @@ export function DesktopTodayView({
                           onClick={() =>
                             onJumpToRace(item.meetingSlug, item.raceId, item.runnerNumber)
                           }
-                          className="flex h-[56px] w-full items-center justify-between gap-2.5 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-1.5 text-left transition hover:border-[#0D3B4C] hover:bg-[var(--surface-band)]/60"
+                          className="flex min-h-[54px] w-full items-center justify-between gap-2.5 px-4 py-2 text-left transition hover:bg-[var(--surface-band)]/55"
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
                             <JockeySilk
@@ -649,12 +712,12 @@ export function DesktopTodayView({
                                   #{item.runnerNumber} {normalizeApostropheCasing(item.runnerName)}
                                 </span>
                                 {item.isTopPick && (
-                                  <span className="shrink-0 rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-white">
+                                  <span className="shrink-0 rounded bg-[#0D3B4C]/12 px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-[#0D3B4C] dark:bg-sky-400/15 dark:text-sky-200">
                                     Top Pick
                                   </span>
                                 )}
                                 {item.isLongshot && (
-                                  <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1 py-0.5 text-[9px] font-semibold leading-none text-[var(--ink-muted)]">
+                                  <span className="shrink-0 rounded bg-[var(--surface-band)] px-1 py-0.5 text-[9px] font-semibold leading-none text-[var(--ink-muted)]">
                                     $21+
                                   </span>
                                 )}
@@ -677,7 +740,7 @@ export function DesktopTodayView({
                             </div>
                             <span
                               title={edgeTooltip}
-                              className="rounded-md border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2 py-1 text-xs font-bold text-[var(--rated-text)]"
+                              className="rounded bg-[var(--rated-bg)] px-2 py-1 text-xs font-bold text-[var(--rated-text)]"
                             >
                               +{Math.round(item.edgePct)}% edge
                             </span>
@@ -691,9 +754,9 @@ export function DesktopTodayView({
                 {/* Market Movers (Firmers / Drifters) */}
                 <section
                   data-testid="market-movers-card"
-                  className="card-lift flex flex-col rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4"
+                  className="flex flex-col overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-2 lg:min-h-[92px] xl:min-h-[50px]">
+                  <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--hairline)] px-4 py-3 lg:min-h-[78px] xl:min-h-[60px]">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <TrendingUp className="h-4 w-4 shrink-0 text-[var(--pos)]" />
@@ -702,12 +765,12 @@ export function DesktopTodayView({
                         </h2>
                       </div>
                       <p className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
-                        Biggest early odds moves (open → now) vs. our rated price
+                        Open → now vs. our rated price
                       </p>
                     </div>
 
                     <div
-                      className="inline-flex shrink-0 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5"
+                      className="inline-flex shrink-0 rounded-md bg-[var(--surface-band)] p-0.5"
                       role="tablist"
                       aria-label="Market mover direction"
                     >
@@ -716,7 +779,7 @@ export function DesktopTodayView({
                         role="tab"
                         aria-selected={moverMode === 'firmers'}
                         onClick={() => setMoverMode('firmers')}
-                        className={`min-h-[36px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[30px] ${
+                        className={`min-h-[34px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[28px] ${
                           moverMode === 'firmers'
                             ? 'bg-[#0D3B4C] text-white'
                             : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
@@ -729,7 +792,7 @@ export function DesktopTodayView({
                         role="tab"
                         aria-selected={moverMode === 'drifters'}
                         onClick={() => setMoverMode('drifters')}
-                        className={`min-h-[36px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[30px] ${
+                        className={`min-h-[34px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[28px] ${
                           moverMode === 'drifters'
                             ? 'bg-[#0D3B4C] text-white'
                             : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
@@ -740,37 +803,35 @@ export function DesktopTodayView({
                     </div>
                   </div>
 
-                  <div className="mt-3 flex-1 space-y-1.5" data-testid="market-movers-list">
+                  <div className="flex-1 divide-y divide-[var(--hairline)]" data-testid="market-movers-list">
                     {activeMovers.length === 0 ? (
-                      <div className="rounded-md border border-dashed border-[var(--hairline)] py-8 text-center text-xs text-[var(--ink-muted)]">
+                      <div className="px-4 py-8 text-center text-xs text-[var(--ink-muted)]">
                         No big {moverMode} across upcoming races yet.
                       </div>
                     ) : (
                       activeMovers.map((m) => {
                         const isFirmer = m.direction === 'firmer';
-                        const contextLabel =
-                          m.ratedContext === 'toward_rated'
-                            ? 'still above our price'
-                            : m.ratedContext === 'past_rated'
-                            ? 'now shorter than our price'
-                            : m.ratedContext === 'above_rated'
-                            ? 'now above our price'
-                            : 'still shorter than our price';
+                        const hasDedAdj = Boolean(
+                          m.effectiveDeductionCents &&
+                            m.effectiveDeductionCents > 0 &&
+                            m.openingWinAdj &&
+                            Math.abs(m.openingWin - m.openingWinAdj) >= 0.02
+                        );
                         return (
                           <button
                             key={`${m.raceId}-${m.runnerNumber}`}
                             type="button"
                             onClick={() => onJumpToRace(m.meetingSlug, m.raceId, m.runnerNumber)}
-                            className="flex h-[56px] w-full items-center justify-between gap-2.5 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-1.5 text-left transition hover:border-[#0D3B4C] hover:bg-[var(--surface-band)]/60"
+                            className="flex min-h-[58px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition hover:bg-[var(--surface-band)]/55"
                           >
-                            <div className="flex min-w-0 items-center gap-2.5">
+                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
                               <JockeySilk
                                 runnerName={m.runnerName}
                                 runnerNumber={m.runnerNumber}
                                 silkUrl={m.silkUrl}
                                 size={30}
                               />
-                              <div className="min-w-0">
+                              <div className="min-w-0 flex-1">
                                 <div className="flex items-center gap-1.5 leading-tight">
                                   <span className="truncate text-xs font-bold text-[var(--ink)]">
                                     #{m.runnerNumber} {normalizeApostropheCasing(m.runnerName)}
@@ -778,39 +839,32 @@ export function DesktopTodayView({
                                   {m.isTopPick && (
                                     <span
                                       data-testid="mover-top-pick-pill"
-                                      className="shrink-0 rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-white"
+                                      className="shrink-0 rounded bg-[#0D3B4C]/12 px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-[#0D3B4C] dark:bg-sky-400/15 dark:text-sky-200"
                                     >
                                       Top Pick
                                     </span>
                                   )}
                                 </div>
-                                <div className="mt-0.5 truncate text-[11px] leading-tight text-[var(--ink-muted)]">
+                                <div className="mt-0.5 truncate text-[11px] leading-tight text-[var(--ink-muted)] tabular-nums">
                                   {m.meetingName} R{m.raceNumber}
-                                  {m.state ? ` · ${m.state}` : ''} ·{' '}
-                                  <span className="whitespace-nowrap">
-                                    Rated ${m.ratedPrice.toFixed(2)} ({contextLabel})
-                                  </span>
+                                  {m.state ? ` · ${m.state}` : ''} · Rated ${m.ratedPrice.toFixed(2)}
                                 </div>
                               </div>
                             </div>
 
                             <div className="flex shrink-0 items-center gap-2 tabular-nums">
-                              <div className="text-right text-xs">
-                                <span className="text-[var(--ink-muted)]">
-                                  ${m.openingWin.toFixed(2)}
-                                  {m.effectiveDeductionCents &&
-                                  m.effectiveDeductionCents > 0 &&
-                                  m.openingWinAdj &&
-                                  Math.abs(m.openingWin - m.openingWinAdj) >= 0.02
-                                    ? ` (adj. $${m.openingWinAdj.toFixed(2)})`
-                                    : ''}{' '}
-                                  →{' '}
-                                </span>
-                                <span className="font-bold text-[var(--ink)]">
-                                  ${m.liveWin.toFixed(2)}
-                                </span>
+                              <div className="text-right text-xs leading-tight">
+                                <div>
+                                  <span className="text-[var(--ink-muted)]">
+                                    ${m.openingWin.toFixed(2)}
+                                    {hasDedAdj ? ` (adj. $${m.openingWinAdj!.toFixed(2)})` : ''} →{' '}
+                                  </span>
+                                  <span className="font-bold text-[var(--ink)]">
+                                    ${m.liveWin.toFixed(2)}
+                                  </span>
+                                </div>
                                 {m.effectiveDeductionCents && m.effectiveDeductionCents > 0 ? (
-                                  <div className="text-[9.5px] font-medium text-[var(--ink-muted)]">
+                                  <div className="mt-0.5 text-[10px] font-medium text-[var(--ink-muted)]">
                                     {m.effectiveDeductionCents}¢ scr. ded. removed
                                   </div>
                                 ) : null}
@@ -826,10 +880,10 @@ export function DesktopTodayView({
                                     ? `Implied win chance rose ${Math.abs(Math.round(m.movePct))}% as odds shortened from $${m.openingWin.toFixed(2)} to $${m.liveWin.toFixed(2)}`
                                     : `Implied win chance fell ${Math.abs(Math.round(m.movePct))}% as odds drifted from $${m.openingWin.toFixed(2)} to $${m.liveWin.toFixed(2)}`
                                 }
-                                className={`inline-flex items-center gap-0.5 rounded-md border px-1.5 py-1 text-xs font-bold ${
+                                className={`inline-flex items-center gap-0.5 rounded px-1.5 py-1 text-xs font-bold ${
                                   isFirmer
-                                    ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
-                                    : 'border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
+                                    ? 'bg-[var(--pos-bg)] text-[var(--pos)]'
+                                    : 'bg-[var(--neg-bg)] text-[var(--neg)]'
                                 }`}
                               >
                                 {isFirmer ? (
@@ -851,10 +905,10 @@ export function DesktopTodayView({
             </>
           )}
 
-          {/* 3. TRACKS & BIAS — Crisp Horizontal Table on Desktop/Laptop (>=1024px), Compact Cards on Tablet */}
+          {/* 3. TRACKS & BIAS — Single Surface Panel with Flat Hairline Rows */}
           {meetingSnapshots.length > 0 && (
-            <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4">
-              <div className="flex items-center justify-between gap-2">
+            <section className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] px-4 py-2.5">
                 <div className="flex items-center gap-2">
                   <Compass className="h-4 w-4 text-[var(--ink-muted)]" />
                   <h2 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
@@ -866,12 +920,9 @@ export function DesktopTodayView({
                 </span>
               </div>
 
-              {/* Desktop / Laptop Compact Horizontal List (zero orphan grid boxes!) */}
-              <div
-                data-testid="tracks-bias-table"
-                className="mt-3 hidden overflow-hidden rounded-md border border-[var(--hairline)] lg:block"
-              >
-                <div className="grid grid-cols-[minmax(150px,1.15fr)_minmax(150px,1.05fr)_minmax(150px,1.05fr)_minmax(240px,2.2fr)_72px_104px] items-center gap-3 border-b border-[var(--hairline)] bg-[var(--surface-band)] px-3.5 py-2 text-[10.5px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+              {/* Desktop / Laptop Flush Table */}
+              <div data-testid="tracks-bias-table" className="hidden lg:block">
+                <div className="grid grid-cols-[minmax(150px,1.15fr)_minmax(150px,1.05fr)_minmax(150px,1.05fr)_minmax(240px,2.2fr)_72px_104px] items-center gap-3 border-b border-[var(--hairline)] bg-[var(--surface-band)]/75 px-4 py-2 text-[10.5px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
                   <span>Meeting</span>
                   <span>Track &amp; Rail</span>
                   <span>Wind &amp; Temp</span>
@@ -884,7 +935,7 @@ export function DesktopTodayView({
                   {meetingSnapshots.map((m) => {
                     const notesOpen = Boolean(expandedIntelSlugs[m.meetingSlug]);
                     return (
-                      <div key={m.meetingSlug} className="bg-[var(--surface)]">
+                      <div key={m.meetingSlug}>
                         <div
                           role="button"
                           tabIndex={0}
@@ -903,14 +954,14 @@ export function DesktopTodayView({
                               );
                             }
                           }}
-                          className="grid cursor-pointer grid-cols-[minmax(150px,1.15fr)_minmax(150px,1.05fr)_minmax(150px,1.05fr)_minmax(240px,2.2fr)_72px_104px] items-center gap-3 px-3.5 py-2.5 text-xs transition hover:bg-[var(--surface-band)]/65"
+                          className="grid cursor-pointer grid-cols-[minmax(150px,1.15fr)_minmax(150px,1.05fr)_minmax(150px,1.05fr)_minmax(240px,2.2fr)_72px_104px] items-center gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-band)]/55"
                         >
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span className="font-display truncate text-sm font-bold text-[var(--ink)]">
                               {m.displayName}
                             </span>
                             {m.state && (
-                              <span className="shrink-0 rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[9.5px] font-bold text-white">
+                              <span className="shrink-0 rounded bg-[#0D3B4C]/12 px-1.5 py-0.5 text-[9.5px] font-bold text-[#0D3B4C] dark:bg-sky-400/15 dark:text-sky-200">
                                 {m.state}
                               </span>
                             )}
@@ -937,7 +988,7 @@ export function DesktopTodayView({
                           </div>
 
                           <div className="text-right tabular-nums">
-                            <span className="inline-block rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--ink-muted)]">
+                            <span className="inline-block rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--ink-muted)]">
                               {m.resultedCount}/{m.totalCount}
                             </span>
                           </div>
@@ -951,7 +1002,7 @@ export function DesktopTodayView({
                                   e.stopPropagation();
                                   toggleMeetingIntel(m.meetingSlug);
                                 }}
-                                className="inline-flex min-h-[28px] items-center gap-1 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink)] transition hover:border-[#0D3B4C]"
+                                className="inline-flex min-h-[28px] items-center gap-1 rounded bg-[var(--surface-band)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink)] transition hover:bg-[var(--hairline)]/40"
                               >
                                 <Mic className="h-3 w-3 text-[var(--brand-coral)]" />
                                 <span>{m.podcastMentions.length}</span>
@@ -968,7 +1019,7 @@ export function DesktopTodayView({
                         </div>
 
                         {notesOpen && m.podcastMentions.length > 0 && (
-                          <div className="space-y-1.5 border-t border-[var(--hairline)] bg-[var(--surface-band)]/45 px-4 py-2.5">
+                          <div className="divide-y divide-[var(--hairline)]/60 border-t border-[var(--hairline)] bg-[var(--surface-band)]/40 px-4 py-1">
                             {m.podcastMentions.map((pm) => (
                               <button
                                 key={`${pm.raceId}-${pm.runnerNumber}`}
@@ -976,7 +1027,7 @@ export function DesktopTodayView({
                                 onClick={() =>
                                   onJumpToRace(m.meetingSlug, pm.raceId, pm.runnerNumber)
                                 }
-                                className="block w-full rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-left text-[11.5px] leading-relaxed text-[var(--ink)] hover:border-[#0D3B4C]"
+                                className="block w-full py-2 text-left text-[11.5px] leading-relaxed text-[var(--ink)] hover:underline"
                               >
                                 <span className="font-semibold">
                                   R{pm.raceNumber} #{pm.runnerNumber} {normalizeApostropheCasing(pm.runnerName)}:
@@ -992,18 +1043,15 @@ export function DesktopTodayView({
                 </div>
               </div>
 
-              {/* Tablet (md..lg) Uniform Compact Cards */}
+              {/* Tablet (md..lg) Hairline-Divided Rows */}
               <div
                 data-testid="meeting-snapshots-grid"
-                className="mt-3 grid grid-cols-1 items-start gap-2.5 md:grid-cols-2 lg:hidden"
+                className="divide-y divide-[var(--hairline)] lg:hidden"
               >
                 {meetingSnapshots.map((m) => {
                   const notesOpen = Boolean(expandedIntelSlugs[m.meetingSlug]);
                   return (
-                    <div
-                      key={m.meetingSlug}
-                      className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/55 p-3"
-                    >
+                    <div key={m.meetingSlug} className="px-4 py-3">
                       <div className="flex items-start justify-between gap-2">
                         <button
                           type="button"
@@ -1020,29 +1068,29 @@ export function DesktopTodayView({
                               {m.displayName}
                             </span>
                             {m.state && (
-                              <span className="rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[10px] font-bold text-white">
+                              <span className="rounded bg-[#0D3B4C]/12 px-1.5 py-0.5 text-[10px] font-bold text-[#0D3B4C] dark:bg-sky-400/15 dark:text-sky-200">
                                 {m.state}
                               </span>
                             )}
                           </div>
                         </button>
 
-                        <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]">
+                        <span className="shrink-0 rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]">
                           {m.resultedCount}/{m.totalCount} done
                         </span>
                       </div>
 
-                      <div className="mt-1.5 text-xs text-[var(--ink)]">
+                      <div className="mt-1 text-xs text-[var(--ink)]">
                         <span className="font-semibold">{m.trackCondition}</span> · {m.railPosition}
-                      </div>
-                      <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                        {m.weatherLine}
-                        {m.windEffect ? ` · ${m.windEffect}` : ''}
+                        <span className="text-[var(--ink-muted)]">
+                          {' '}· {m.weatherLine}
+                          {m.windEffect ? ` · ${m.windEffect}` : ''}
+                        </span>
                       </div>
 
                       {m.biasSummary && (
-                        <div className="mt-2 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px] leading-snug text-[var(--ink)]">
-                          <span className="font-semibold text-[var(--rated-text)]">Track pattern: </span>
+                        <div className="mt-1.5 text-[11px] leading-snug text-[var(--ink)]">
+                          <span className="font-semibold text-[var(--rated-text)]">Pattern: </span>
                           {m.biasSummary}
                         </div>
                       )}
@@ -1053,7 +1101,7 @@ export function DesktopTodayView({
                             type="button"
                             aria-expanded={notesOpen}
                             onClick={() => toggleMeetingIntel(m.meetingSlug)}
-                            className="inline-flex min-h-[30px] items-center gap-1.5 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2 py-1 text-[11px] font-semibold text-[var(--ink)] transition hover:border-[#0D3B4C]"
+                            className="inline-flex min-h-[28px] items-center gap-1.5 rounded bg-[var(--surface-band)] px-2 py-0.5 text-[11px] font-semibold text-[var(--ink)]"
                           >
                             <Mic className="h-3 w-3 text-[var(--brand-coral)]" />
                             <span>
@@ -1068,13 +1116,13 @@ export function DesktopTodayView({
                           </button>
 
                           {notesOpen && (
-                            <div className="mt-1.5 space-y-1.5">
+                            <div className="mt-1.5 divide-y divide-[var(--hairline)]/60 border-l-2 border-[var(--brand-coral)]/50 pl-3">
                               {m.podcastMentions.map((pm) => (
                                 <button
                                   key={`${pm.raceId}-${pm.runnerNumber}`}
                                   type="button"
                                   onClick={() => onJumpToRace(m.meetingSlug, pm.raceId, pm.runnerNumber)}
-                                  className="block w-full rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-left text-[11px] leading-relaxed text-[var(--ink)] hover:border-[#0D3B4C]"
+                                  className="block w-full py-1.5 text-left text-[11px] leading-relaxed text-[var(--ink)] hover:underline"
                                 >
                                   <span className="font-semibold">
                                     R{pm.raceNumber} #{pm.runnerNumber} {normalizeApostropheCasing(pm.runnerName)}:
