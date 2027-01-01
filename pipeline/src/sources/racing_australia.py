@@ -204,6 +204,14 @@ _AGE_RESTR_RE = re.compile(
     r"(?<![A-Za-z0-9])([2-5])\s*(?:Y[O0]|Y|UP)\s*(\+)?(?![A-Za-z0-9])",
     re.IGNORECASE,
 )
+_GLUED_AGE_SEX_RE = re.compile(
+    r"(?<![A-Za-z0-9])([2-5])Y(CG|C&G|F|M)(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
+_GLUED_AGE_MDN_RE = re.compile(
+    r"(?<![A-Za-z0-9])([2-5])MDN(?![A-Za-z0-9])",
+    re.IGNORECASE,
+)
 _SEX_RESTR_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![A-Za-z])F\s*&\s*M(?![A-Za-z])", re.I), "F&M"),
     (re.compile(r"(?<![A-Za-z])C\s*,?\s*G\s*&\s*E(?![A-Za-z])", re.I), "C&G"),
@@ -214,6 +222,7 @@ _SEX_RESTR_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"\bFillies\b", re.I), "Fillies"),
 )
 _QUALIFIER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"(?<![A-Za-z])PROVMID(?![A-Za-z])", re.I), "PROVMID"),
     (re.compile(r"(?<![A-Za-z])MID(?![A-Za-z])", re.I), "MID"),
     (re.compile(r"(?<![A-Za-z])PROV(?![A-Za-z])", re.I), "PROV"),
     (re.compile(r"(?<![A-Za-z])CTRY(?![A-Za-z])", re.I), "CTRY"),
@@ -225,7 +234,9 @@ _QUALIFIER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![A-Za-z0-9])BMNT\s*\d{2,3}(?![A-Za-z0-9])", re.I), "NT"),
     (re.compile(r"Apprentices?\b", re.I), "APP"),
     (re.compile(r"(?<![A-Za-z])HEAT(?![A-Za-z])", re.I), "HEAT"),
-    (re.compile(r"(?<![A-Za-z])FINAL(?![A-Za-z])", re.I), "FINAL"),
+    (re.compile(r"(?<![A-Za-z])(?:FINAL|FNL)(?![A-Za-z])", re.I), "FINAL"),
+    (re.compile(r"(?<![A-Za-z])PREL(?:UDE)?(?![A-Za-z])", re.I), "PREL"),
+    (re.compile(r"(?<![A-Za-z])CHAMP(?:IONSHIP)?(?![A-Za-z])", re.I), "CHAMP"),
     (re.compile(r"(?<![A-Za-z0-9])(?:RS)?1MW(?![A-Za-z0-9])", re.I), "1MW"),
     (re.compile(r"(?<![A-Za-z0-9])(?:RS)?2MW(?![A-Za-z0-9])", re.I), "2MW"),
 )
@@ -240,6 +251,7 @@ _CLASS_CODE_PATTERNS: Tuple[Tuple[re.Pattern[str], Any], ...] = (
     (re.compile(r"\bSUPER\b.*\b(?:MDN|Maiden)(?:\s*-?\s*SW)?\b", re.I), lambda _m: "SUPER MDN"),
     (re.compile(r"\b(?:MDN|Maiden)\s*-?\s*SW\b", re.I), lambda _m: "MDN-SW"),
     (re.compile(r"\b(?:MDN|Maiden)\b", re.I), lambda _m: "MDN"),
+    (re.compile(r"(?<![A-Za-z0-9])[2-5]MDN(?![A-Za-z0-9])", re.I), lambda _m: "MDN"),
     # NT Benchmark (e.g. "BMNT 74"), glued benchmarks (e.g. "BM66Apprentices", "COUNTRYMILEBM80")
     # Strictly exclude MBM\d{2} country-cup shorthand (e.g. "BATH CUP MBM78") via (?<![Mm0-9])
     (re.compile(r"(?<![A-Za-z0-9])BMNT\s*(\d{2,3})(?![A-Za-z0-9])", re.I), lambda m: f"BM{int(m.group(1))}"),
@@ -336,8 +348,9 @@ def parse_ra_class_fields(class_raw: str) -> Dict[str, Any]:
             "class_raw_clean": "",
         }
 
-    # 1. Age restriction (multi-age 2YO & 3YO / MM3&4YO first, then single 3Y -> 3YO, 3UP -> 3YO+)
+    # 1. Age restriction (multi-age 2YO & 3YO / MM3&4YO first, then single 3Y -> 3YO, 3UP -> 3YO+, glued 2YCG/2YF/2MDN)
     age_restriction = ""
+    glued_sex_fallback = ""
     multi_age_m = _MULTI_AGE_RESTR_RE.search(raw)
     if multi_age_m:
         age_restriction = f"{multi_age_m.group(1)}&{multi_age_m.group(2)}YO"
@@ -348,6 +361,16 @@ def parse_ra_class_fields(class_raw: str) -> Dict[str, Any]:
             tok_full = age_m.group(0).upper()
             has_plus = bool(age_m.group(2)) or ("UP" in tok_full)
             age_restriction = f"{num}YO+" if has_plus else f"{num}YO"
+        else:
+            glued_as_m = _GLUED_AGE_SEX_RE.search(raw)
+            if glued_as_m:
+                age_restriction = f"{glued_as_m.group(1)}YO"
+                sx_tok = glued_as_m.group(2).upper()
+                glued_sex_fallback = "C&G" if sx_tok in ("CG", "C&G") else ("Fillies" if sx_tok == "F" else "Mares")
+            else:
+                glued_mdn_m = _GLUED_AGE_MDN_RE.search(raw)
+                if glued_mdn_m:
+                    age_restriction = f"{glued_mdn_m.group(1)}YO"
 
     # 2. Sex restriction
     sex_restriction = ""
@@ -355,6 +378,8 @@ def parse_ra_class_fields(class_raw: str) -> Dict[str, Any]:
         if pat.search(raw):
             sex_restriction = canon
             break
+    if not sex_restriction and glued_sex_fallback:
+        sex_restriction = glued_sex_fallback
 
     # 3. Normalized class_code (NEVER age-only or sex-only!)
     class_code = ""
@@ -750,6 +775,8 @@ def _parse_ra_start_row(pos_raw_html: str, rem_raw_html: str, cutoff_dt: Any) ->
         rh_entry["field_size"] = starters
     if margin_val is not None:
         rh_entry["margin_l"] = margin_val
+        if finish_pos > 1 and margin_val > 50.0:
+            rh_entry["tailed_off"] = True
     if bar_val is not None and bar_val > 0:
         rh_entry["barrier"] = bar_val
     if wt_val is not None and wt_val > 0:

@@ -6844,6 +6844,90 @@ def test_rsi_cycle3_preview_prevalidation_normalizer_and_telemetry(monkeypatch, 
     assert res_ok["patches_written"] == 0
 
 
+def test_rsi_cycle8_ra_class_token_hardening_and_extreme_margin_preservation():
+    from datetime import date
+    from pipeline.src.sources.racing_australia import _parse_ra_start_row, parse_ra_class_fields
+
+    # 1. Newly hardened structured tokens & qualifiers from real CI logs
+    m2 = parse_ra_class_fields("2MDN")
+    assert m2["age_restriction"] == "2YO"
+    assert m2["class_code"] == "MDN"
+    assert m2["class_label"] == "2YO MDN"
+
+    y2cg = parse_ra_class_fields("2YCG OSC")
+    assert y2cg["age_restriction"] == "2YO"
+    assert y2cg["sex_restriction"] == "C&G"
+    assert y2cg["class_code"] == ""  # never fabricate a grade for OSC
+
+    y2f = parse_ra_class_fields("2YF OSC")
+    assert y2f["age_restriction"] == "2YO"
+    assert y2f["sex_restriction"] == "Fillies"
+    assert y2f["class_code"] == ""
+
+    pm = parse_ra_class_fields("PROVMID CHAMP")
+    assert "PROVMID" in pm["qualifiers"] and "CHAMP" in pm["qualifiers"]
+    assert pm["class_code"] == ""
+
+    pf = parse_ra_class_fields("PROV CHAMP FNL")
+    assert {"PROV", "CHAMP", "FINAL"}.issubset(set(pf["qualifiers"]))
+    assert pf["class_code"] == ""
+
+    cc = parse_ra_class_fields("CTRY CHAMP")
+    assert {"CTRY", "CHAMP"}.issubset(set(cc["qualifiers"]))
+    assert cc["class_code"] == ""
+
+    gp = parse_ra_class_fields("4Y GATEWAY PREL")
+    assert gp["age_restriction"] == "4YO"
+    assert "PREL" in gp["qualifiers"]
+    assert gp["class_code"] == ""
+
+    qt = parse_ra_class_fields("QTIS JEWEL 3YO")
+    assert qt["age_restriction"] == "3YO"
+    assert "QTIS" in qt["qualifiers"]
+    assert qt["class_code"] == ""
+
+    # 2. Named cups / ungraded features MUST stay unclassified in class_raw (zero fabricated grades)
+    for named_feature in (
+        "GRANDSTAND CUP",
+        "DARBY MCCARTHY",
+        "BATH CUP MBM78",
+        "MWBH CUP MBM94",
+        "MUDGEE CUP MB80",
+        "NAROOMA CUP B86",
+        "WESTSPEED HEAT",
+        "WESTSPEED FINAL",
+        "2Y 0SC",
+        "RUSTYSPANNER 87",
+    ):
+        parsed = parse_ra_class_fields(named_feature)
+        assert parsed["class_code"] == "", f"Must NOT fabricate class_code for {named_feature!r}, got {parsed}"
+        assert parsed["class_raw_clean"] == named_feature
+
+    # 3. Extreme pulled-up / tailed-off margins preserve EXACT raw margin_l (never clamped!) + additive tailed_off flag
+    cutoff = date(2027, 1, 1)
+    for raw_margin in (113.16, 243.1):
+        rem_html = (
+            f"FLEM 12Dec26 1600m Good4 BM78 $80,000 J. McDonald 57.5kg Barrier 4 "
+            f"1st Winner 58.0kg 1:36.22, {raw_margin}L $11/$14/$15"
+        )
+        res = _parse_ra_start_row("12 of 12", rem_html, cutoff)
+        assert res is not None
+        _, legacy, rh = res
+        assert rh["margin_l"] == raw_margin
+        assert legacy["margin"] == raw_margin
+        assert rh.get("tailed_off") is True
+
+    # Normal beaten margin (<= 50L) and winning margin do NOT set tailed_off
+    rem_normal = (
+        "FLEM 12Dec26 1600m Good4 BM78 $80,000 J. McDonald 57.5kg Barrier 4 "
+        "1st Winner 58.0kg 1:36.22, 12.4L $11/$14/$15"
+    )
+    _, _, rh_norm = _parse_ra_start_row("8 of 12", rem_normal, cutoff)
+    assert rh_norm["margin_l"] == 12.4
+    assert "tailed_off" not in rh_norm
+
+
+
 
 
 
