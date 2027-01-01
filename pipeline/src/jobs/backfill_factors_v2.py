@@ -63,7 +63,7 @@ def _parse_iso_utc(raw: Optional[str]) -> Optional[datetime]:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc)
-    except Exception:
+    except (ValueError, TypeError):
         return None
 
 
@@ -386,8 +386,8 @@ def _load_checkpoint(path: Path) -> Dict[str, Any]:
     if path.exists():
         try:
             return json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            pass
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Could not load backfill checkpoint %s (starting fresh): %s", path, exc)
     return {
         "ra_forms": {},
         "nsw_stewards": {},
@@ -471,8 +471,8 @@ def harvest_ra_cache(
                 if obj.get("http_ok"):
                     already_cached.append(ckey)
                     continue
-            except Exception:
-                pass
+            except (OSError, ValueError, TypeError) as exc:
+                logger.debug("Ignoring unreadable RA cache %s: %s", f, exc)
         pending.append(mk)
 
     logger.info(
@@ -494,7 +494,8 @@ def harvest_ra_cache(
     if cal_file.exists():
         try:
             cal_cache = json.loads(cal_file.read_text(encoding="utf-8"))
-        except Exception:
+        except (OSError, ValueError, TypeError) as exc:
+            logger.warning("Could not load cached RA calendar keys %s: %s", cal_file, exc)
             cal_cache = {}
 
     http_ra = PoliteHttpClient(min_delay_seconds=max(3.0, float(delay_seconds)))
@@ -564,7 +565,8 @@ def harvest_ra_cache(
         if f.exists():
             try:
                 ok = bool(json.loads(f.read_text(encoding="utf-8")).get("http_ok"))
-            except Exception:
+            except (OSError, ValueError, TypeError) as exc:
+                logger.debug("Unreadable RA cache %s during summary: %s", f, exc)
                 ok = False
         if not ok:
             remaining.append(ckey)
@@ -672,8 +674,8 @@ def run_backfill_factors(
                     obj = json.loads(f.read_text(encoding="utf-8"))
                     if obj.get("http_ok"):
                         ra_forms[ckey] = obj
-                except Exception:
-                    pass
+                except (OSError, ValueError, TypeError) as exc:
+                    logger.debug("Skipping corrupted RA cache %s: %s", f, exc)
 
     # Pre-warm Calendar_Results.aspx keys ONLY for states with uncached meetings
     uncached_ra_keys = [mk for mk in active_meeting_keys if not (ra_forms.get(f"{mk[0]}_{mk[1]}") or {}).get("http_ok")]
@@ -746,8 +748,8 @@ def run_backfill_factors(
                 obj = json.loads(jf.read_text(encoding="utf-8"))
                 if isinstance(obj, dict) and obj.get("checked"):
                     nsw_stewards_cache[jf.stem] = obj
-            except Exception:
-                pass
+            except (OSError, ValueError, TypeError) as exc:
+                logger.debug("Skipping corrupted NSW stewards cache %s: %s", jf, exc)
     nsw_checked_meetings = 0
     nsw_horses_matched = 0
     nsw_http_calls = 0

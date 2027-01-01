@@ -62,7 +62,7 @@ def parse_utc_timestamp(ts: str) -> Optional[datetime]:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc)
-    except Exception:
+    except (ValueError, TypeError):
         pass
     for fmt in ("%Y-%m-%d %H:%M:%S %z", "%Y-%m-%d %H:%M:%S"):
         try:
@@ -70,7 +70,7 @@ def parse_utc_timestamp(ts: str) -> Optional[datetime]:
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             return dt.astimezone(timezone.utc)
-        except Exception:
+        except (ValueError, TypeError):
             continue
     return None
 
@@ -314,8 +314,13 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                         now_utc.isoformat(),
                         max_points=12,
                     )
-                except Exception:
-                    pass
+                except Exception as exc:
+                    logger.debug(
+                        "Skipping pre-jump price_flucs/price_history merge for %s #%s: %s",
+                        race_id,
+                        runner.get("runner_number"),
+                        exc,
+                    )
                 # Fallback to cached pre_race_intel RA Form.aspx extract (0 extra HTTP calls; also heals
                 # morning-ingested races created before runner-level days_since_last_run persistence)
                 if ra_by_rn or ra_by_name:

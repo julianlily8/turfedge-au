@@ -647,8 +647,8 @@ def _extract_ra_row_details(rem_txt: str, is_trial: bool) -> Dict[str, Any]:
             p4_val = int(p4_m.group(1) or p4_m.group(2))
             if 1 <= p4_val <= 30:
                 out["pos_400m"] = p4_val
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("RA row detail parse fallback (is_trial=%s): %s", is_trial, exc)
 
     return out
 

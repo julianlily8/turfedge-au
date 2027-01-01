@@ -104,14 +104,15 @@ def _parse_iso_or_rfc2822_utc(raw: str) -> Optional[datetime]:
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             return dt.astimezone(timezone.utc)
-    except Exception:
+    except (ValueError, TypeError):
         pass
     try:
         dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc)
-    except Exception:
+    except (ValueError, TypeError) as exc:
+        logger.debug("Could not parse podcast pubDate %r: %s", raw, exc)
         return None
 
 
@@ -284,8 +285,8 @@ def clean_podcast_transcript_text(raw_text: str, content_type: str = "", max_cha
             segs = obj.get("segments") or obj.get("transcript") or []
             if isinstance(segs, list):
                 text = " ".join(str(s.get("body") or s.get("text") or "") for s in segs if isinstance(s, dict))
-        except Exception:
-            pass
+        except (ValueError, TypeError, KeyError, AttributeError) as exc:
+            logger.debug("Podcast transcript JSON parse fallback to text: %s", exc)
     if "html" in ct or "<p" in text[:400].lower() or "<div" in text[:400].lower():
         text = _HTML_TAG_RE.sub(" ", html_lib.unescape(text))
     else:

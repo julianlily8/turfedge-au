@@ -558,7 +558,8 @@ def run_patch_healthcheck_fixes(dry_run: bool = False) -> Dict[str, Any]:
             if date_str not in bsp_cache_by_date:
                 try:
                     bsp_cache_by_date[date_str] = bsp_src.fetch_daily_bsp(date_str) or {}
-                except Exception:
+                except Exception as exc:
+                    logger.warning("Betfair BSP fetch failed for %s during patch (non-fatal): %s", date_str, exc)
                     bsp_cache_by_date[date_str] = {}
             day_bsp = bsp_cache_by_date[date_str]
 

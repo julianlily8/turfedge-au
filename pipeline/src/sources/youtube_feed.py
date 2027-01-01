@@ -196,7 +196,8 @@ def parse_venue_youtube_google_rss(
                     if pub_dt.tzinfo is None:
                         pub_dt = pub_dt.replace(tzinfo=timezone.utc)
                     pub_dt = pub_dt.astimezone(timezone.utc)
-            except Exception:
+            except (ValueError, TypeError) as exc:
+                logger.debug("Unparseable Google/YouTube RSS pubDate %r: %s", pub_raw, exc)
                 pub_dt = None
         if pub_dt is None or pub_dt >= cutoff_utc or pub_dt < lower_bound:
             continue
@@ -405,7 +406,8 @@ def parse_youtube_atom_feed(
                 if published_dt.tzinfo is None:
                     published_dt = published_dt.replace(tzinfo=timezone.utc)
                 published_dt = published_dt.astimezone(timezone.utc)
-            except Exception:
+            except (ValueError, TypeError) as exc:
+                logger.debug("Unparseable YouTube Atom published %r: %s", pub_raw, exc)
                 published_dt = None
 
         if published_dt is not None and published_dt < cutoff:
@@ -445,7 +447,8 @@ def _parse_iso_utc(raw: str) -> Optional[datetime]:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc)
-    except Exception:
+    except (ValueError, TypeError) as exc:
+        logger.debug("Unparseable YouTube ISO timestamp %r: %s", raw, exc)
         return None
 
 

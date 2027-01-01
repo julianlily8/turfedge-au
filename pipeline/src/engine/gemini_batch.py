@@ -133,7 +133,8 @@ def sanitize_race_preview(raw: Any, max_chars: int = 650) -> Optional[str]:
         if len(body) < 40:
             return None
         return f"{body}{trailing_punct or '.'}"
-    except Exception:
+    except Exception as exc:
+        logger.debug("sanitize_race_preview failed: %s", exc)
         return None
 
 
@@ -1229,7 +1230,8 @@ class GeminiBatchAnalyzer:
                     file_data=types.FileData(file_uri=watch_url),
                     video_metadata=types.VideoMetadata(fps=video_fps),
                 )
-            except Exception:
+            except Exception as exc:
+                logger.debug("Gemini VideoMetadata fallback for %s: %s", vid, exc)
                 video_part = types.Part(file_data=types.FileData(file_uri=watch_url))
 
             parts = [
@@ -1427,8 +1429,12 @@ class GeminiBatchAnalyzer:
                     if uploaded_file is not None:
                         try:
                             client.files.delete(name=uploaded_file.name)
-                        except Exception:
-                            pass
+                        except Exception as exc:
+                            logger.warning(
+                                "Failed to delete uploaded Gemini file %s: %s",
+                                getattr(uploaded_file, "name", "?"),
+                                exc,
+                            )
                     if tmp_mp3.exists():
                         try:
                             tmp_mp3.unlink()

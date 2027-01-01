@@ -4,6 +4,7 @@ import gzip
 import json
 import sys
 import urllib.error
+import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -267,7 +268,7 @@ def test_restore_rejects_1byte_tamper_and_mismatched_sha256_before_any_write(tmp
 
     # (B) Mutated .json.gz even WITHOUT companion .sha256 -> fails decompression/parse before any write
     sha_path.unlink()
-    with pytest.raises((gzip.BadGzipFile, EOFError, OSError, json.JSONDecodeError)):
+    with pytest.raises((gzip.BadGzipFile, zlib.error, EOFError, OSError, json.JSONDecodeError)):
         rfb.apply_restore_from_backup(str(archive_path))
 
     # (C) Valid .json.gz paired with mismatched .sha256 -> ValueError before any write

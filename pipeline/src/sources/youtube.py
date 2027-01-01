@@ -91,7 +91,8 @@ def _parse_timedtext_xml(xml_text: str) -> str:
         root = ET.fromstring(xml_text)
         parts = [html.unescape("".join(el.itertext())).strip() for el in root.findall(".//text")]
         return re.sub(r"\s+", " ", " ".join(p for p in parts if p)).strip()
-    except Exception:
+    except Exception as exc:
+        logger.debug("YouTube timedtext XML parse failed: %s", exc)
         return ""
 
 
@@ -108,7 +109,8 @@ def fetch_local_video_captions(video_id: str, max_chars: int = 18000) -> str:
         tr = YouTubeTranscriptApi().fetch(vid)
         text = " ".join(str(getattr(c, "text", "") or "").strip() for c in tr)
         return re.sub(r"\s+", " ", text).strip()[:max_chars]
-    except Exception:
+    except Exception as exc:
+        logger.debug("YouTubeTranscriptApi fallback for %s: %s", vid, exc)
         return ""
 
 

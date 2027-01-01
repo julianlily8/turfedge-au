@@ -82,7 +82,8 @@ def _normalize_host(url: str) -> Tuple[str, str]:
             host = host[4:]
         path = (parsed.path or "").lower()
         return host, path
-    except Exception:
+    except (ValueError, TypeError, AttributeError) as exc:
+        logger.debug("_normalize_host failed for %r: %s", url, exc)
         return "", ""
 
 
@@ -144,7 +145,7 @@ def _parse_pub_datetime(raw: str) -> Optional[datetime]:
             if dt.tzinfo is None:
                 dt = dt.replace(tzinfo=timezone.utc)
             return dt.astimezone(timezone.utc)
-    except Exception:
+    except (ValueError, TypeError):
         pass
     # Try ISO 8601 (Atom <published> / <updated>)
     try:
@@ -152,7 +153,8 @@ def _parse_pub_datetime(raw: str) -> Optional[datetime]:
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(timezone.utc)
-    except Exception:
+    except (ValueError, TypeError) as exc:
+        logger.debug("Could not parse RSS pubDate %r: %s", raw, exc)
         return None
 
 

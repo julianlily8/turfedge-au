@@ -404,8 +404,14 @@ def run_morning_ingest(
                             now_iso,
                             max_points=12,
                         )
-                    except Exception:
-                        pass
+                    except Exception as exc:
+                        logger.debug(
+                            "Skipping morning price_flucs/price_history merge for %s R%s #%s: %s",
+                            meeting.get("display_name"),
+                            ev.get("race_number"),
+                            runner.get("runner_number"),
+                            exc,
+                        )
 
             fetched_events.append(ev)
 

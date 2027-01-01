@@ -239,7 +239,8 @@ def extract_clean_price_flucs(
         if len(deduped) > cap:
             deduped = [deduped[0]] + deduped[-(cap - 1) :]
         return deduped
-    except Exception:
+    except Exception as exc:
+        logger.debug("merge_price_flucs fallback to []: %s", exc)
         return []
 
 
@@ -276,7 +277,8 @@ def append_price_history_snapshot(
         if len(cleaned) > cap:
             cleaned = [cleaned[0]] + cleaned[-(cap - 1) :]
         return cleaned
-    except Exception:
+    except Exception as exc:
+        logger.debug("append_price_history_snapshot fallback to []: %s", exc)
         return []
 
 
