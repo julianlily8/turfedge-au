@@ -273,6 +273,75 @@ def _filter_runner_form_indicators(runner: Dict[str, Any]) -> List[str]:
     return out
 
 
+_SEX_PRONOUN_LABELS: Dict[str, str] = {
+    "G": "gelding (he/his/debutant)",
+    "C": "colt (he/his/debutant)",
+    "H": "entire (he/his/debutant)",
+    "E": "entire (he/his/debutant)",
+    "R": "rig (he/his/debutant)",
+    "F": "filly (she/her/debutante)",
+    "M": "mare (she/her/debutante)",
+}
+
+_PREVIEW_HUMAN_CONTEXT_RE = re.compile(
+    r"\b(?:jockey|rider|hoop|apprentice|trainer|mentor|handler|steers|aboard|reins|"
+    r"saddle|claiming|bookings?|stable|yard|team|connections|partnership|booked|"
+    r"rides|riding|mount|mnt|whip|instructions)\b",
+    re.IGNORECASE,
+)
+_OBJECT_HER_BEFORE_RE = re.compile(
+    r"\b(?:suits|gives|brings|finds|sees|puts|leaves|keeps|sets|offers|hands|allows|"
+    r"helps|favours|favors|awaits|faces|tests|makes)\s+$",
+    re.IGNORECASE,
+)
+_OBJECT_HER_AFTER_RE = re.compile(
+    r"^(?:\s*(?:[.,;!?]|$)|\s+(?:here|today|well|nicely|ideally|perfectly|strongly|"
+    r"back|up|down|out|in|into|at|on|for|to|with|from|and|but|so)\b(?!-))",
+    re.IGNORECASE,
+)
+_OPPONENT_CLAUSE_MARKER_RE = re.compile(
+    r"\b(?:beat(?:ing|s|en)?|defeat(?:ed|ing|s)?|edged|caught|chased|behind|against|"
+    r"overpowered|another|fellow|rival)\b",
+    re.IGNORECASE,
+)
+_CLAUSE_SPLIT_RE = re.compile(r"[,;:.!?]|\b(?:and|while|whereas|but|who|which|that)\b", re.IGNORECASE)
+_SAFE_CLICHE_SWAPS: Tuple[Tuple[str, re.Pattern[str], str], ...] = (
+    ("cliche_swap:rounds_out", re.compile(r"\brounds\s+out\b", re.IGNORECASE), "completes"),
+)
+
+
+def _match_replacement_case(orig: str, repl: str) -> str:
+    if orig.isupper():
+        return repl.upper()
+    if orig and orig[0].isupper():
+        return repl[0].upper() + repl[1:]
+    return repl
+
+
+def _extract_human_name_tokens(runners: List[Dict[str, Any]]) -> List[re.Pattern[str]]:
+    """Build word-boundary patterns for booked jockey/trainer names so ambiguous human pronouns are never rewritten."""
+    seen: set = set()
+    patterns: List[re.Pattern[str]] = []
+    for r in runners:
+        if not isinstance(r, dict):
+            continue
+        for field in ("jockey", "trainer"):
+            raw = re.sub(r"\s+", " ", str(r.get(field) or "").strip())
+            if not raw or raw.lower() in ("unknown", "tba", "tbc", "none", "n/a"):
+                continue
+            parts = [raw]
+            words = [w for w in re.split(r"[\s,]+", raw) if len(w) >= 3 and w.isalpha()]
+            if len(words) >= 2:
+                parts.append(words[-1])  # surname
+            for token in parts:
+                tl = token.lower()
+                if tl in seen or len(tl) < 3:
+                    continue
+                seen.add(tl)
+                patterns.append(re.compile(r"(?<![A-Za-z])" + re.escape(token) + r"(?![A-Za-z])", re.IGNORECASE))
+    return patterns
+
+
 def _build_runner_preview_fact_card(runner: Dict[str, Any], pick_rank: int) -> Dict[str, Any]:
     """
     Build a concise, strictly factual per-runner card from stored Firestore fields for
@@ -339,10 +408,13 @@ def _build_runner_preview_fact_card(runner: Dict[str, Any], pick_rank: int) -> D
         if fstats.get(k)
     }
 
+    raw_sex = str(runner.get("sex") or "").strip().upper()[:1]
     card: Dict[str, Any] = {
         "pick_rank": pick_rank,
+        "is_top_selection": pick_rank == 1,
         "token": f"#{runner['runner_number']} {runner['name']}",
-        "sex": runner.get("sex") or "",
+        "sex": raw_sex,
+        "sex_pronouns": _SEX_PRONOUN_LABELS.get(raw_sex, ""),
         "barrier": runner.get("barrier"),
         "weight_carried": runner.get("weight_carried"),
         "apprentice_claim_kg": runner.get("apprentice_claim_kg") or 0,
@@ -351,6 +423,7 @@ def _build_runner_preview_fact_card(runner: Dict[str, Any], pick_rank: int) -> D
         "is_debutant": bool(runner.get("is_debutant")),
         "last_twenty": runner.get("last_twenty_starts") or "",
         "do_not_praise_class_drop": last_beaten_heavy,
+        "do_not_call_consistent": _runner_has_unplaced_in_last4(runner),
     }
     if last_start_summary:
         card["last_start"] = last_start_summary
@@ -716,6 +789,185 @@ class GeminiBatchAnalyzer:
             )
         ) == 0
 
+    @classmethod
+    def normalize_race_preview_candidate(
+        cls,
+        preview_text: str,
+        top4_runners: List[Dict[str, Any]],
+    ) -> Tuple[str, List[str]]:
+        """
+        Apply ONLY unambiguous, meaning-preserving pre-validation normalization to a candidate
+        `race_preview` BEFORE running the unchanged `get_race_preview_rejection_reasons()` guard:
+          1. Safe grammatical cliché swap (`rounds out` -> `completes`).
+          2. Per-segment horse gender-noun & pronoun parity (`debutant`/`debutante`, `he`/`she`,
+             `his`/`her`, `him`/`her`) strictly skipping sentences with jockey/trainer/stable cues
+             or booked human names so ambiguous human pronouns remain untouched for the validator.
+        NEVER patches semantic/factual failures (`top_pick_cue_on_non_top1`, `false_consistent_claim`,
+        wrong/missing/extra runner numbers, or other banned clichés).
+        """
+        txt = re.sub(r"\s+", " ", (preview_text or "").strip())
+        if not txt:
+            return txt, []
+
+        repairs: List[str] = []
+
+        # 1. Safe grammatical cliché swaps (only verified 1:1 grammatical substitutions)
+        for tag, pat, repl in _SAFE_CLICHE_SWAPS:
+            if pat.search(txt):
+                txt = pat.sub(lambda m, r=repl: _match_replacement_case(m.group(0), r), txt)
+                repairs.append(tag)
+
+        # 2. Safe per-segment horse gender normalization (skipping ambiguous human/jockey sentences)
+        top4_slice = [r for r in top4_runners[:4] if isinstance(r, dict) and int(r.get("runner_number") or 0) > 0]
+        runner_by_num = {int(r["runner_number"]): r for r in top4_slice}
+        human_name_pats = _extract_human_name_tokens(top4_slice)
+
+        matches = list(re.finditer(r"#(\d{1,2})\b", txt))
+        if matches and runner_by_num:
+            out_parts: List[str] = [txt[: matches[0].start()]]
+            for idx, m in enumerate(matches):
+                r_num = int(m.group(1))
+                seg_start = m.start()
+                seg_end = matches[idx + 1].start() if idx + 1 < len(matches) else len(txt)
+                seg_txt = txt[seg_start:seg_end]
+                r_obj = runner_by_num.get(r_num)
+                sx = str((r_obj or {}).get("sex") or "").strip().upper()[:1]
+                if sx not in ("F", "M", "G", "C", "H", "E", "R"):
+                    out_parts.append(seg_txt)
+                    continue
+
+                def _is_opponent_clause(src_text: str, match_start: int) -> bool:
+                    prefix = src_text[:match_start]
+                    clause_prefix = _CLAUSE_SPLIT_RE.split(prefix)[-1]
+                    return bool(_OPPONENT_CLAUSE_MARKER_RE.search(clause_prefix))
+
+                sent_pieces = re.split(r"((?<=[.!?])\s+)", seg_txt)
+                seg_changed = False
+                rebuilt_pieces: List[str] = []
+                for piece in sent_pieces:
+                    if not piece or piece.isspace():
+                        rebuilt_pieces.append(piece)
+                        continue
+                    orig_piece = piece
+                    # Horse-only nouns (never refer to human jockeys/trainers; preserve possessives & opponent refs)
+                    if sx in ("F", "M"):
+                        fem_noun = "filly" if sx == "F" else "mare"
+                        piece = re.sub(
+                            r"\bdebutant\b",
+                            lambda mm: _match_replacement_case(mm.group(0), "debutante"),
+                            piece,
+                            flags=re.IGNORECASE,
+                        )
+                        piece = re.sub(
+                            r"\b(?:gelding|colt|stallion)\b(?!['’]s\b)",
+                            lambda mm, fn=fem_noun, src=piece: (
+                                mm.group(0)
+                                if _is_opponent_clause(src, mm.start())
+                                else _match_replacement_case(mm.group(0), fn)
+                            ),
+                            piece,
+                            flags=re.IGNORECASE,
+                        )
+                    else:
+                        male_noun = "colt" if sx == "C" else ("entire" if sx in ("H", "E") else "gelding")
+                        piece = re.sub(
+                            r"\bdebutante\b",
+                            lambda mm: _match_replacement_case(mm.group(0), "debutant"),
+                            piece,
+                            flags=re.IGNORECASE,
+                        )
+                        piece = re.sub(
+                            r"\b(?:filly|mare)\b(?!['’]s\b)(?!\s*(?:&|and)\s*(?:mares?|fillies)\b)",
+                            lambda mm, mn=male_noun, src=piece: (
+                                mm.group(0)
+                                if _is_opponent_clause(src, mm.start())
+                                else _match_replacement_case(mm.group(0), mn)
+                            ),
+                            piece,
+                            flags=re.IGNORECASE,
+                        )
+
+                    # Personal pronouns ONLY when the sentence has zero jockey/trainer/stable ambiguity
+                    has_human_cue = bool(_PREVIEW_HUMAN_CONTEXT_RE.search(piece)) or any(
+                        p.search(piece) for p in human_name_pats
+                    )
+                    if not has_human_cue:
+                        if sx in ("F", "M"):
+                            piece = re.sub(
+                                r"\bhimself\b",
+                                lambda mm: _match_replacement_case(mm.group(0), "herself"),
+                                piece,
+                                flags=re.IGNORECASE,
+                            )
+                            piece = re.sub(
+                                r"\bhe\b",
+                                lambda mm: _match_replacement_case(mm.group(0), "she"),
+                                piece,
+                                flags=re.IGNORECASE,
+                            )
+                            piece = re.sub(
+                                r"\bhim\b",
+                                lambda mm: _match_replacement_case(mm.group(0), "her"),
+                                piece,
+                                flags=re.IGNORECASE,
+                            )
+                            piece = re.sub(
+                                r"\bhis\b(?=\s*[.,;!?])",
+                                lambda mm: _match_replacement_case(mm.group(0), "hers"),
+                                piece,
+                                flags=re.IGNORECASE,
+                            )
+                            piece = re.sub(
+                                r"\bhis\b(?!\s+(?:mnt|mount|ride|riding|claim|apprentice|saddle|whip|instructions|stable|yard|team)\b)",
+                                lambda mm: _match_replacement_case(mm.group(0), "her"),
+                                piece,
+                                flags=re.IGNORECASE,
+                            )
+                        else:
+                            piece = re.sub(
+                                r"\bherself\b",
+                                lambda mm: _match_replacement_case(mm.group(0), "himself"),
+                                piece,
+                                flags=re.IGNORECASE,
+                            )
+                            piece = re.sub(
+                                r"\bshe\b",
+                                lambda mm: _match_replacement_case(mm.group(0), "he"),
+                                piece,
+                                flags=re.IGNORECASE,
+                            )
+                            piece = re.sub(
+                                r"\bhers\b",
+                                lambda mm: _match_replacement_case(mm.group(0), "his"),
+                                piece,
+                                flags=re.IGNORECASE,
+                            )
+
+                            def _replace_her(mm: re.Match[str], src: str = piece) -> str:
+                                before = src[: mm.start()]
+                                after = src[mm.end() :]
+                                if _OBJECT_HER_BEFORE_RE.search(before) or _OBJECT_HER_AFTER_RE.search(after):
+                                    return _match_replacement_case(mm.group(0), "him")
+                                return _match_replacement_case(mm.group(0), "his")
+
+                            piece = re.sub(
+                                r"\bher\b(?!\s+(?:mnt|mount|ride|riding|claim|apprentice|saddle|whip|instructions|stable|yard|team)\b)",
+                                _replace_her,
+                                piece,
+                                flags=re.IGNORECASE,
+                            )
+
+                    if piece != orig_piece:
+                        seg_changed = True
+                    rebuilt_pieces.append(piece)
+
+                if seg_changed:
+                    repairs.append(f"gender_pronoun_fix:#{r_num}({sx})")
+                out_parts.append("".join(rebuilt_pieces))
+            txt = re.sub(r"\s+", " ", "".join(out_parts)).strip()
+
+        return txt, repairs
+
     @staticmethod
     def _build_post_pricing_preview_prompt(
         meeting_name: str,
@@ -732,11 +984,11 @@ class GeminiBatchAnalyzer:
         return (
             f"You are an experienced Australian thoroughbred form analyst writing race-by-race Top 4 previews for {meeting_name}.\n"
             "MANDATORY HARD RULES:\n"
-            "1. Each race provides `locked_top4_in_order` (Rank 1 -> Rank 2 -> Rank 3 -> Rank 4) with factual form cards (`last_start`, `splits`, `barrier`, `weight_carried`, `apprentice_claim_kg`, `speedmap`, `market_move`, `verified_media`). Discuss ALL 4 horses in EXACT 1 -> 2 -> 3 -> 4 order.\n"
+            "1. Each race provides `locked_top4_in_order` (Rank 1 -> Rank 2 -> Rank 3 -> Rank 4) with factual form cards (`last_start`, `splits`, `barrier`, `weight_carried`, `apprentice_claim_kg`, `speedmap`, `market_move`, `verified_media`). Discuss ALL 4 horses in EXACT 1 -> 2 -> 3 -> 4 order. ONLY `pick_rank: 1` (`is_top_selection: true`) is the top selection — NEVER frame Rank 2, 3, or 4 as the top pick, horse to beat, or standout.\n"
             "2. ALWAYS write each horse using its exact `token` (e.g. `#11 Duomo`). NEVER write `#tab`, NEVER repeat any `#N` horse twice, and NEVER mention any horse outside `locked_top4_in_order`.\n"
-            "3. ZERO STOCK CLICHÉS (HARD BAN): NEVER use 'sets the standard', 'main danger', 'next best', 'keep safe', 'rounds out', 'one to beat', 'hard to beat', 'hardest to beat', 'in the mix', 'clearly on top', 'value play', 'is the top pick', 'gets the nod on top', or 'takes top billing'.\n"
-            "4. GROUND EVERY CLAIM IN THE PROVIDED FACT CARD: Cite real last-start wins/close margins, track/distance/wet splits, weight/claim relief, map/barrier setup, prep stage, or genuine firming moves. Vary your opening verb and sentence structure on EVERY race across the card. If `do_not_praise_class_drop` is true, NEVER praise a class drop for a horse beaten out of sight. NEVER call a runner 'consistent' if any of its last 4 runs finished outside the top 4. NEVER claim a horse won, placed in, or contested a specific historic/named feature race (e.g. a past Cup, Derby, Oaks, Guineas, or Stakes from earlier seasons) unless that exact result is explicitly present in the provided runner fact card.\n"
-            "5. Write 3-4 crisp, natural Australian racing sentences per race (NO markdown `**`, NO em-dash fragment stitching, NO modelling jargon like 'Rating X/100', 'Bayes', 'EV', 'no-vig', or 'rated $X'). Match horse gender strictly (`G/C/H` = he/his/debutant; `F/M` = she/her/debutante).\n"
+            "3. ZERO STOCK CLICHÉS (HARD BAN): NEVER use 'sets the standard', 'main danger', 'next best', 'keep safe', 'rounds out', 'one to beat', 'horse to beat', 'clear standout', 'hard to beat', 'hardest to beat', 'in the mix', 'clearly on top', 'value play', 'is the top pick', 'gets the nod on top', or 'takes top billing'. For the 4th selection, write natural phrases like 'completes the quartet', 'fills out the top four', or 'holds place claims' (NEVER 'rounds out').\n"
+            "4. GROUND EVERY CLAIM IN THE PROVIDED FACT CARD: Cite real last-start wins/close margins, track/distance/wet splits, weight/claim relief, map/barrier setup, prep stage, or genuine firming moves. Vary your opening verb and sentence structure on EVERY race across the card. If `do_not_praise_class_drop` is true, NEVER praise a class drop for a horse beaten out of sight. If `do_not_call_consistent` is true, NEVER use 'consistent', 'consistently', or 'consistency' for that runner (even if `form_comment` or `ai_note` does) — NEVER call a runner 'consistent' if any of its last 4 runs finished outside the top 4. NEVER claim a horse won, placed in, or contested a specific historic/named feature race (e.g. a past Cup, Derby, Oaks, Guineas, or Stakes from earlier seasons) unless that exact result is explicitly present in the provided runner fact card.\n"
+            "5. Write 3-4 crisp, natural Australian racing sentences per race (NO markdown `**`, NO em-dash fragment stitching, NO modelling jargon like 'Rating X/100', 'Bayes', 'EV', 'no-vig', or 'rated $X'). Match each runner's `sex_pronouns` strictly (`G/C/H` = he/his/debutant; `F/M` = she/her/debutante).\n"
             f"{avoid_openers_line}"
             '7. Return valid JSON ONLY: {"previews": [{"race_id": "string", "race_preview": "..."}]}\n\n'
             f"RACES: {json.dumps(compact_payload)}"
@@ -749,21 +1001,39 @@ class GeminiBatchAnalyzer:
     ) -> Dict[str, Any]:
         """
         Generate natural Australian racing `race_preview` prose strictly AFTER `price_and_generate_bets()`
-        has locked each race's final Top 4 (`#1 -> #2 -> #3 -> #4`). Any preview failing
-        `get_race_preview_rejection_reasons` is logged with exact reason(s) and discarded (`None`)
+        has locked each race's final Top 4 (`#1 -> #2 -> #3 -> #4`). Applies only unambiguous
+        pre-validation normalization (safe `rounds out` -> `completes` swap and non-ambiguous
+        horse gender-pronoun parity) before running the unchanged `get_race_preview_rejection_reasons`
+        guard. Any preview failing validation is logged with exact reason(s) and discarded (`None`)
         so the deterministic renderer takes over.
         """
         if not self.is_configured or not races or self._daily_quota_exhausted:
-            return {"used_gemini": False, "previews_valid": 0, "previews_rejected": 0, "rejection_reasons": {}}
+            return {
+                "used_gemini": False,
+                "previews_valid": 0,
+                "previews_repaired": 0,
+                "previews_rejected": 0,
+                "repair_reasons": {},
+                "rejection_reasons": {},
+            }
         try:
             from google import genai
             from google.genai import types
         except ImportError:
-            return {"used_gemini": False, "previews_valid": 0, "previews_rejected": 0, "rejection_reasons": {}}
+            return {
+                "used_gemini": False,
+                "previews_valid": 0,
+                "previews_repaired": 0,
+                "previews_rejected": 0,
+                "repair_reasons": {},
+                "rejection_reasons": {},
+            }
 
         client = self._create_client(genai, types, timeout_ms=self.request_timeout_ms)
         valid_cnt = 0
+        repaired_cnt = 0
         rejected_cnt = 0
+        repair_summary: Dict[str, int] = {}
         rejection_summary: Dict[str, int] = {}
         used_meeting_openers: set = set()
         chunk_size = 6
@@ -817,18 +1087,30 @@ class GeminiBatchAnalyzer:
                 if not cand:
                     race["race_preview"] = None
                     continue
+                normalized_cand, applied_repairs = self.normalize_race_preview_candidate(cand, top4)
                 reasons = self.get_race_preview_rejection_reasons(
-                    cand,
+                    normalized_cand,
                     top4,
                     used_meeting_openers=used_meeting_openers,
                     enforce_no_cliches=True,
                 )
                 if not reasons:
-                    race["race_preview"] = cand
-                    opener_stem = _extract_preview_opener_stem(cand)
+                    race["race_preview"] = normalized_cand
+                    opener_stem = _extract_preview_opener_stem(normalized_cand)
                     if opener_stem:
                         used_meeting_openers.add(opener_stem)
                     valid_cnt += 1
+                    if applied_repairs:
+                        repaired_cnt += 1
+                        for rep in applied_repairs:
+                            rep_key = rep.split(":#", 1)[0]
+                            repair_summary[rep_key] = repair_summary.get(rep_key, 0) + 1
+                        logger.info(
+                            "Repaired Gemini race_preview [%s R%s] repairs=%s",
+                            meeting_name,
+                            race.get("race_number"),
+                            applied_repairs,
+                        )
                 else:
                     race["race_preview"] = None
                     rejected_cnt += 1
@@ -840,13 +1122,15 @@ class GeminiBatchAnalyzer:
                         meeting_name,
                         race.get("race_number"),
                         reasons,
-                        cand[:160],
+                        normalized_cand[:160],
                     )
 
         return {
             "used_gemini": (valid_cnt > 0 or rejected_cnt > 0),
             "previews_valid": valid_cnt,
+            "previews_repaired": repaired_cnt,
             "previews_rejected": rejected_cnt,
+            "repair_reasons": repair_summary,
             "rejection_reasons": rejection_summary,
         }
 

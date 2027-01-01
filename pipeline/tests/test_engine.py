@@ -6549,6 +6549,244 @@ def test_screenshot_polish_gender_consistent_validator_plat_and_apostrophe_casin
         assert uv["class_code"] == "", f"Must not fabricate class_code for {unverified!r}, got {uv}"
 
 
+def test_rsi_cycle3_preview_prevalidation_normalizer_and_telemetry(monkeypatch, caplog):
+    import logging
+    from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer, _build_runner_preview_fact_card
+
+    # 1. Fact card exposes explicit sex_pronouns, is_top_selection, and do_not_call_consistent
+    r1_unplaced = {
+        "runner_number": 5,
+        "name": "Zeffirelli",
+        "sex": "G",
+        "jockey": "Jamie Mott",
+        "trainer": "Anthony Freedman",
+        "last_twenty_starts": "1x081",
+        "is_scratched": False,
+        "composite_score": 71.0,
+    }
+    r2_clean_filly = {
+        "runner_number": 10,
+        "name": "Lockheed",
+        "sex": "F",
+        "jockey": "Rachel King",
+        "trainer": "Chris Waller",
+        "last_twenty_starts": "1231",
+        "is_scratched": False,
+        "composite_score": 66.0,
+    }
+    c1 = _build_runner_preview_fact_card(r1_unplaced, 1)
+    c2 = _build_runner_preview_fact_card(r2_clean_filly, 2)
+    assert c1["is_top_selection"] is True
+    assert c1["sex_pronouns"] == "gelding (he/his/debutant)"
+    assert c1["do_not_call_consistent"] is True
+    assert c2["is_top_selection"] is False
+    assert c2["sex_pronouns"] == "filly (she/her/debutante)"
+    assert c2["do_not_call_consistent"] is False
+
+    # Prompt tightening assertions (without breaking existing prompt guards)
+    prompt_txt = GeminiBatchAnalyzer._build_post_pricing_preview_prompt("Mornington", [])
+    assert "do_not_call_consistent" in prompt_txt
+    assert "is_top_selection" in prompt_txt
+    assert "sex_pronouns" in prompt_txt
+    assert "horse to beat" in prompt_txt
+    assert "clear standout" in prompt_txt
+    assert "completes the quartet" in prompt_txt
+
+    # 2. Replay sanitized snippets modeled on actual Step 1 rejected logs:
+    # (A) Mornington R2 / R1 / Flemington R1: `banned_cliche:rounds out`
+    top4_morn = [
+        {"runner_number": 12, "name": "Cosmic Awe", "sex": "F", "last_twenty_starts": "2"},
+        {"runner_number": 4, "name": "Brandon Bay", "sex": "G", "last_twenty_starts": "3"},
+        {"runner_number": 7, "name": "Harbour Mist", "sex": "M", "last_twenty_starts": "213"},
+        {"runner_number": 2, "name": "Riverstone", "sex": "G", "last_twenty_starts": "432"},
+    ]
+    raw_rounds_out = (
+        "#12 Cosmic Awe produced a fast-finishing second on debut at Geelong and benefits from a 1.5kg claim here. "
+        "#4 Brandon Bay showed promise with his late-closing third last start. "
+        "#7 Harbour Mist draws neatly on speed, while #2 Riverstone rounds out the quartet."
+    )
+    assert "banned_cliche:rounds out" in GeminiBatchAnalyzer.get_race_preview_rejection_reasons(raw_rounds_out, top4_morn)
+    norm_ro, rep_ro = GeminiBatchAnalyzer.normalize_race_preview_candidate(raw_rounds_out, top4_morn)
+    assert rep_ro == ["cliche_swap:rounds_out"]
+    assert "#2 Riverstone completes the quartet." in norm_ro
+    assert "  " not in norm_ro and "the ." not in norm_ro and ", ." not in norm_ro
+    assert GeminiBatchAnalyzer.get_race_preview_rejection_reasons(norm_ro, top4_morn) == []
+
+    # (B) Murray Bridge R2: `#6(G):she` + possessive/object `her` -> `his`/`him`
+    top4_mb2 = [
+        {"runner_number": 6, "name": "Pure Crown", "sex": "G", "jockey": "Todd Pannell", "last_twenty_starts": "32"},
+        {"runner_number": 4, "name": "Favourite Chair", "sex": "M", "last_twenty_starts": "21"},
+        {"runner_number": 9, "name": "Creekside", "sex": "G", "last_twenty_starts": "43"},
+        {"runner_number": 1, "name": "Red Anchor", "sex": "G", "last_twenty_starts": "24"},
+    ]
+    raw_mb2 = (
+        "#6 Pure Crown was unlucky fresh and had excuses last time so she looks well-placed to break her maiden and this trip suits her well. "
+        "#4 Favourite Chair is worth following up after a sharp win at this track. "
+        "#9 Creekside maps neatly from gate three, while #1 Red Anchor brings solid third-up fitness."
+    )
+    assert any(r.startswith("gender_pronoun_mismatch:#6(G)") for r in GeminiBatchAnalyzer.get_race_preview_rejection_reasons(raw_mb2, top4_mb2))
+    norm_mb2, rep_mb2 = GeminiBatchAnalyzer.normalize_race_preview_candidate(raw_mb2, top4_mb2)
+    assert "gender_pronoun_fix:#6(G)" in rep_mb2
+    assert "so he looks well-placed to break his maiden and this trip suits him well." in norm_mb2
+    assert "  " not in norm_mb2 and "the ." not in norm_mb2
+    assert GeminiBatchAnalyzer.get_race_preview_rejection_reasons(norm_mb2, top4_mb2) == []
+
+    # (C) Canterbury Park R2: `#10(F):debutant` -> `debutante`
+    top4_cant2 = [
+        {"runner_number": 6, "name": "Hardanger", "sex": "F", "last_twenty_starts": "2"},
+        {"runner_number": 10, "name": "Lockheed", "sex": "F", "last_twenty_starts": ""},
+        {"runner_number": 3, "name": "Silver Crest", "sex": "G", "last_twenty_starts": "32"},
+        {"runner_number": 8, "name": "Bayside Belle", "sex": "M", "last_twenty_starts": "41"},
+    ]
+    raw_cant2 = (
+        "#6 Hardanger performed well when finishing a narrow second at Warwick Farm last start and looks well-placed to break her maiden. "
+        "#10 Lockheed enters the race as a debutant off two sharp trial wins. "
+        "#3 Silver Crest draws kindly on pace, while #8 Bayside Belle arrives off a fresh victory."
+    )
+    assert "gender_pronoun_mismatch:#10(F):debutant" in GeminiBatchAnalyzer.get_race_preview_rejection_reasons(raw_cant2, top4_cant2)
+    norm_c2, rep_c2 = GeminiBatchAnalyzer.normalize_race_preview_candidate(raw_cant2, top4_cant2)
+    assert "gender_pronoun_fix:#10(F)" in rep_c2
+    assert "as a debutante off two sharp trial wins." in norm_c2
+    assert GeminiBatchAnalyzer.get_race_preview_rejection_reasons(norm_c2, top4_cant2) == []
+
+    # 3. True semantic & ambiguous violations MUST remain REJECTED by the unchanged validator:
+    # (D) `top_pick_cue_on_non_top1` + `banned_cliche:is the top pick` (Warrnambool R6 / Murray Bridge R6)
+    raw_non_top1 = (
+        "#3 Le Beau Gosse is a progressive gelding who franked his jump-out form with a gutsy win at Geelong last month. "
+        "#1 Brave Mission is the top pick after finishing a narrow third in strong company. "
+        "#5 Coastal Run maps cleanly, while #8 Iron Vale brings proven wet-track splits."
+    )
+    top4_wb6 = [
+        {"runner_number": 3, "name": "Le Beau Gosse", "sex": "G", "last_twenty_starts": "1"},
+        {"runner_number": 1, "name": "Brave Mission", "sex": "G", "last_twenty_starts": "32"},
+        {"runner_number": 5, "name": "Coastal Run", "sex": "G", "last_twenty_starts": "24"},
+        {"runner_number": 8, "name": "Iron Vale", "sex": "M", "last_twenty_starts": "31"},
+    ]
+    norm_nt1, rep_nt1 = GeminiBatchAnalyzer.normalize_race_preview_candidate(raw_non_top1, top4_wb6)
+    assert rep_nt1 == []
+    reasons_nt1 = GeminiBatchAnalyzer.get_race_preview_rejection_reasons(norm_nt1, top4_wb6)
+    assert any(r.startswith("top_pick_cue_on_non_top1") for r in reasons_nt1)
+    assert "banned_cliche:is the top pick" in reasons_nt1
+
+    # (E) `false_consistent_claim` on `1x081` (Mornington R5 / Murray Bridge R1 & R3 / Sunshine Coast R6)
+    top4_fc = [
+        r1_unplaced,
+        {"runner_number": 4, "name": "Up And Under", "sex": "G", "last_twenty_starts": "213"},
+        {"runner_number": 3, "name": "Flaming Phoenix", "sex": "G", "last_twenty_starts": "1x081"},
+        {"runner_number": 9, "name": "Zeus Lightning", "sex": "G", "last_twenty_starts": "22"},
+    ]
+    raw_fc = (
+        "#5 Zeffirelli broke his maiden with a strong late run at Stony Creek and looks poised for the rise in trip. "
+        "#4 Up And Under has proven his ability on firm ground. "
+        "#3 Flaming Phoenix is a consistent performer at this level, while #9 Zeus Lightning draws neatly."
+    )
+    norm_fc, rep_fc = GeminiBatchAnalyzer.normalize_race_preview_candidate(raw_fc, top4_fc)
+    assert rep_fc == []
+    assert "false_consistent_claim:#3" in GeminiBatchAnalyzer.get_race_preview_rejection_reasons(norm_fc, top4_fc)
+
+    # (F) Ambiguous jockey pronoun: booked female jockey in sentence on a Gelding -> MUST NOT auto-rewrite!
+    top4_ambig = [
+        {"runner_number": 6, "name": "Pure Crown", "sex": "G", "jockey": "Rachel King", "last_twenty_starts": "32"},
+        {"runner_number": 4, "name": "Favourite Chair", "sex": "M", "last_twenty_starts": "21"},
+        {"runner_number": 9, "name": "Creekside", "sex": "G", "last_twenty_starts": "43"},
+        {"runner_number": 1, "name": "Red Anchor", "sex": "G", "last_twenty_starts": "24"},
+    ]
+    raw_ambig_jockey = (
+        "#6 Pure Crown links up with Rachel King aboard and she brings a strong local strike rate from gate two. "
+        "#4 Favourite Chair won sharply at this track last start. "
+        "#9 Creekside maps neatly from gate three, while #1 Red Anchor brings solid third-up fitness."
+    )
+    norm_ambig, rep_ambig = GeminiBatchAnalyzer.normalize_race_preview_candidate(raw_ambig_jockey, top4_ambig)
+    assert rep_ambig == []
+    assert norm_ambig == raw_ambig_jockey
+    assert any(r.startswith("gender_pronoun_mismatch:#6(G):she") for r in GeminiBatchAnalyzer.get_race_preview_rejection_reasons(norm_ambig, top4_ambig))
+
+    # 4. End-to-end `generate_post_pricing_previews()` distinct telemetry (`previews_repaired` vs `previews_rejected`)
+    clean_raw = (
+        "#12 Cosmic Awe steps up to 1400m after closing strongly at Geelong with a handy weight claim. "
+        "#4 Brandon Bay settled wide last start and maps far better from gate three. "
+        "#7 Harbour Mist owns strong track splits, while #2 Riverstone holds genuine place claims."
+    )
+    analyzer = GeminiBatchAnalyzer(api_key="dummy-key")
+    monkeypatch.setattr(analyzer, "_create_client", lambda *a, **kw: object())
+    monkeypatch.setattr(
+        analyzer,
+        "_call_gemini_with_retry",
+        lambda client, types, prompt: {
+            "previews": [
+                {"race_id": "r-clean", "race_preview": clean_raw},
+                {"race_id": "r-ro", "race_preview": raw_rounds_out},
+                {"race_id": "r-gen", "race_preview": raw_mb2},
+                {"race_id": "r-fc", "race_preview": raw_fc},
+            ]
+        },
+    )
+    races = [
+        {"race_id": "r-clean", "race_number": 1, "name": "R1", "distance": 1400, "track_condition": "Good4", "scored_runners": top4_morn},
+        {"race_id": "r-ro", "race_number": 2, "name": "R2", "distance": 1200, "track_condition": "Good4", "scored_runners": top4_morn},
+        {"race_id": "r-gen", "race_number": 3, "name": "R3", "distance": 1600, "track_condition": "Good4", "scored_runners": top4_mb2},
+        {"race_id": "r-fc", "race_number": 4, "name": "R4", "distance": 1400, "track_condition": "Good4", "scored_runners": top4_fc},
+    ]
+    with caplog.at_level(logging.INFO):
+        meta = analyzer.generate_post_pricing_previews("Mornington", races)
+    assert meta["previews_valid"] == 3
+    assert meta["previews_repaired"] == 2
+    assert meta["previews_rejected"] == 1
+    assert meta["repair_reasons"] == {"cliche_swap:rounds_out": 1, "gender_pronoun_fix": 1}
+    assert meta["rejection_reasons"] == {"false_consistent_claim": 1}
+    assert races[0]["race_preview"] == clean_raw
+    assert "#2 Riverstone completes the quartet." in races[1]["race_preview"]
+    assert "so he looks well-placed" in races[2]["race_preview"]
+    assert races[3]["race_preview"] is None
+    assert any("Repaired Gemini race_preview [Mornington R2]" in rec.message for rec in caplog.records)
+    assert any("Rejected Gemini race_preview [Mornington R4]" in rec.message for rec in caplog.records)
+
+    # 5. Edge-case guards: hyphenated `her <mod>-<word>` -> `his ...`, real object `finds her in good form` -> `finds him`,
+    #    opponent/possessive horse nouns (`beat a smart mare`, `mare's race`) left untouched, and `Entire` ('E') mapping
+    raw_hyphen_and_obj = (
+        "#6 Pure Crown uses her on-pace style, her well-timed run, her back-to-back wins, and her in-running position; "
+        "this trip finds her in good form. "
+        "#4 Favourite Chair won sharply at this track. #9 Creekside maps well, while #1 Red Anchor stays on."
+    )
+    norm_ho, rep_ho = GeminiBatchAnalyzer.normalize_race_preview_candidate(raw_hyphen_and_obj, top4_mb2)
+    assert "gender_pronoun_fix:#6(G)" in rep_ho
+    assert "his on-pace style" in norm_ho
+    assert "his well-timed run" in norm_ho
+    assert "his back-to-back wins" in norm_ho
+    assert "his in-running position" in norm_ho
+    assert "finds him in good form." in norm_ho
+    assert GeminiBatchAnalyzer.get_race_preview_rejection_reasons(norm_ho, top4_mb2) == []
+
+    raw_opponent_mare = (
+        "#6 Pure Crown beat a smart mare last start and previously ran well in a mare's race. "
+        "#4 Favourite Chair won sharply at this track. #9 Creekside maps well, while #1 Red Anchor stays on."
+    )
+    norm_om, rep_om = GeminiBatchAnalyzer.normalize_race_preview_candidate(raw_opponent_mare, top4_mb2)
+    assert rep_om == []
+    assert "beat a smart mare last start" in norm_om
+    assert "in a mare's race" in norm_om
+
+    entire_runner = {
+        "runner_number": 6,
+        "name": "Royal Sovereign",
+        "sex": "Entire",
+        "last_twenty_starts": "12",
+    }
+    entire_card = _build_runner_preview_fact_card(entire_runner, 1)
+    assert entire_card["sex"] == "E"
+    assert entire_card["sex_pronouns"] == "entire (he/his/debutant)"
+    top4_entire = [entire_runner] + top4_mb2[1:]
+    raw_entire = (
+        "#6 Royal Sovereign is a talented filly who arrives as a debutante after she trialled sharply. "
+        "#4 Favourite Chair won well last start. #9 Creekside maps neatly, while #1 Red Anchor holds place claims."
+    )
+    norm_ent, rep_ent = GeminiBatchAnalyzer.normalize_race_preview_candidate(raw_entire, top4_entire)
+    assert "gender_pronoun_fix:#6(E)" in rep_ent
+    assert "talented entire who arrives as a debutant after he trialled sharply." in norm_ent
+
+
+
+
 
 
 
