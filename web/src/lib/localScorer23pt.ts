@@ -79,6 +79,161 @@ export interface ManualRaceInput {
 }
 
 const clamp = (v: number, lo = 0.5, hi = 10) => Math.round(Math.max(lo, Math.min(hi, v)) * 100) / 100;
+const round1 = (v: number) => Math.round(v * 10) / 10;
+const round2 = (v: number) => Math.round(v * 100) / 100;
+const round4 = (v: number) => Math.round(v * 10000) / 10000;
+
+export interface PriceableRunnerInput {
+  runner_number: number;
+  name: string;
+  composite_score: number;
+  live_win?: number | null;
+  opening_win?: number | null;
+  is_scratched?: boolean;
+}
+
+export interface PricedRunnerResult {
+  rank: number;
+  runner_number: number;
+  name: string;
+  composite_score: number;
+  opening_win: number;
+  live_win: number;
+  rated_price: number;
+  is_value_overlay: boolean;
+  edge_pct: number;
+  probabilities: {
+    win: number;
+    top2: number;
+    top3: number;
+    top4: number;
+    top10: number;
+  };
+}
+
+/**
+ * Pure v1.2 Benter log-pool + Harville pricing kernel matching `pipeline/src/engine/pricing.py`.
+ * Excludes any `is_scratched` runners from market-vig normalization and probability calculation.
+ */
+export function priceScoredRunnersV12<T extends PriceableRunnerInput>(
+  runners: T[]
+): Array<T & PricedRunnerResult> {
+  const active = runners.filter((r) => !r.is_scratched);
+  const n = active.length;
+  if (n === 0) return [];
+
+  const rawMkt = active.map((r) => {
+    const lv = Number(r.live_win ?? 0);
+    return lv > 1 ? 1 / lv : 0;
+  });
+  const mktSum = rawMkt.reduce((a, b) => a + b, 0);
+  const useBenter = mktSum > 0.5;
+
+  let winProbs: number[];
+  if (useBenter) {
+    const posMkt = rawMkt.filter((v) => v > 0).map((v) => v / mktSum);
+    const fallbackP = posMkt.length > 0 ? Math.max(1e-6, Math.min(...posMkt) * 0.5) : 1e-4;
+    const etas = active.map((r, i) => {
+      const pMkt = rawMkt[i] > 0 ? rawMkt[i] / mktSum : fallbackP;
+      const comp = Number.isFinite(Number(r.composite_score)) ? Number(r.composite_score) : BENTER_COMPOSITE_CENTER;
+      return (
+        BENTER_A * Math.log(Math.max(pMkt, 1e-12)) +
+        BENTER_B * ((comp - BENTER_COMPOSITE_CENTER) / BENTER_COMPOSITE_SCALE)
+      );
+    });
+    const maxEta = Math.max(...etas);
+    const exps = etas.map((e) => Math.exp(Math.max(-500, Math.min(500, e - maxEta))));
+    const expSum = exps.reduce((a, b) => a + b, 0) || 1;
+    winProbs = exps.map((e) => e / expSum);
+  } else {
+    const mean = active.reduce((a, r) => a + Number(r.composite_score), 0) / n;
+    const std = Math.max(
+      4.0,
+      Math.sqrt(active.reduce((a, r) => a + (Number(r.composite_score) - mean) ** 2, 0) / Math.max(n, 1))
+    );
+    const exps = active.map((r) => Math.exp((Number(r.composite_score) - mean) / (std * 0.95)));
+    const expSum = exps.reduce((a, b) => a + b, 0) || 1;
+    winProbs = exps.map((e) => e / expSum);
+  }
+
+  const priced = active.map((r, i) => {
+    const pi = winProbs[i];
+    const p2nd = winProbs.reduce(
+      (acc, pj, j) => (j === i ? acc : acc + pj * (pi / Math.max(1 - pj, 1e-9))),
+      0
+    );
+    const top2 = Math.min(0.995, pi + p2nd);
+
+    let top3: number;
+    let top4: number;
+    if (n <= 2) {
+      top3 = 1;
+      top4 = 1;
+    } else {
+      let p3rd = 0;
+      for (let j = 0; j < n; j += 1) {
+        if (j === i) continue;
+        const pj = winProbs[j];
+        const rem1 = Math.max(1 - pj, 1e-9);
+        for (let k = 0; k < n; k += 1) {
+          if (k === i || k === j) continue;
+          const pk = winProbs[k];
+          const rem2 = Math.max(1 - pj - pk, 1e-9);
+          p3rd += pj * (pk / rem1) * (pi / rem2);
+        }
+      }
+      top3 = Math.min(0.995, Math.max(top2, top2 + p3rd));
+      if (n <= 4) {
+        top4 = 1;
+      } else {
+        const ratio = Math.max(0.35, Math.min(0.96, (1 - top3) / Math.max(1 - top2, 1e-6)));
+        top4 = Math.min(0.995, Math.max(top3, 1 - (1 - top3) * ratio));
+      }
+    }
+
+    const top10 =
+      n <= 10
+        ? 1
+        : Math.min(
+            0.999,
+            Math.max(top4, 1 - Math.max(1 - top4, 1e-6) * Math.pow((n - 10) / Math.max(n - 4, 1), 1.15))
+          );
+
+    const winRounded = round4(pi);
+    const pForPrice = useBenter ? pi : winRounded;
+    const liveWin = round2(Number(r.live_win ?? 0));
+    const openingWin = round2(Number(r.opening_win ?? 0));
+    const ratedPrice = round2(Math.min(151, Math.max(1.05, 1 / Math.max(pForPrice, 1e-4))));
+    const unclippedFair = pForPrice > 1e-9 ? 1 / pForPrice : Number.POSITIVE_INFINITY;
+    const isOverlay = Boolean(
+      liveWin >= MIN_WIN_ODDS && pForPrice > 0 && pForPrice > 1 / liveWin + 1e-9 && liveWin > unclippedFair
+    );
+    const edgePct = liveWin > 1 && pForPrice > 0 ? round1((pForPrice * liveWin - 1) * 100) : 0;
+
+    return {
+      ...r,
+      rank: i + 1,
+      opening_win: openingWin,
+      live_win: liveWin,
+      rated_price: ratedPrice,
+      is_value_overlay: isOverlay,
+      edge_pct: edgePct,
+      probabilities: {
+        win: winRounded,
+        top2: round4(top2),
+        top3: round4(top3),
+        top4: round4(top4),
+        top10: round4(top10),
+      },
+    };
+  });
+
+  priced.sort((a, b) => b.probabilities.win - a.probabilities.win);
+  priced.forEach((r, idx) => {
+    r.rank = idx + 1;
+  });
+  return priced;
+}
 
 function computeFluc(opening: number, live: number) {
   if (opening <= 1 || live <= 1) {
@@ -258,66 +413,10 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
     };
   });
 
-  // v1.2 Benter log-pool pricing (exact parity with pipeline/src/engine/pricing.py)
-  const rawMkt = scored.map((r) => (r.live_win > 1 ? 1 / r.live_win : 0));
-  const mktSum = rawMkt.reduce((a, b) => a + b, 0);
-  let winProbs: number[];
-  if (mktSum > 0.5) {
-    const posMkt = rawMkt.filter((v) => v > 0).map((v) => v / mktSum);
-    const fallbackP = posMkt.length > 0 ? Math.max(1e-6, Math.min(...posMkt) * 0.5) : 1e-4;
-    const etas = scored.map((r, i) => {
-      const pMkt = rawMkt[i] > 0 ? rawMkt[i] / mktSum : fallbackP;
-      return (
-        BENTER_A * Math.log(Math.max(pMkt, 1e-12)) +
-        BENTER_B * ((r.composite_score - BENTER_COMPOSITE_CENTER) / BENTER_COMPOSITE_SCALE)
-      );
-    });
-    const maxEta = Math.max(...etas);
-    const exps = etas.map((e) => Math.exp(Math.max(-500, Math.min(500, e - maxEta))));
-    const expSum = exps.reduce((a, b) => a + b, 0) || 1;
-    winProbs = exps.map((e) => e / expSum);
-  } else {
-    const mean = scored.reduce((a, r) => a + r.composite_score, 0) / fieldSize;
-    const std = Math.max(4.0, Math.sqrt(scored.reduce((a, r) => a + (r.composite_score - mean) ** 2, 0) / fieldSize));
-    const exps = scored.map((r) => Math.exp((r.composite_score - mean) / (std * 0.95)));
-    const expSum = exps.reduce((a, b) => a + b, 0) || 1;
-    winProbs = exps.map((e) => e / expSum);
-  }
-
-  // Harville Top 2 / 3 / 4 / 10
-  scored.forEach((r, i) => {
-    const pi = winProbs[i];
-    const p2nd = winProbs.reduce((acc, pj, j) => (j === i ? acc : acc + pj * (pi / Math.max(1 - pj, 1e-6))), 0);
-    const top2 = Math.min(0.995, pi + p2nd);
-    let p3rd = 0;
-    winProbs.forEach((pj, j) => {
-      if (j === i) return;
-      winProbs.forEach((pk, k) => {
-        if (k === i || k === j) return;
-        p3rd += pj * (pk / Math.max(1 - pj, 1e-6)) * (pi / Math.max(1 - pj - pk, 1e-6));
-      });
-    });
-    const top3 = fieldSize <= 3 ? 1 : Math.min(0.995, Math.max(top2, top2 + p3rd));
-    const ratio = Math.max(0.35, Math.min(0.96, (1 - top3) / Math.max(1 - top2, 1e-6)));
-    const top4 = fieldSize <= 4 ? 1 : Math.min(0.995, Math.max(top3, 1 - (1 - top3) * ratio));
-    const top10 = fieldSize <= 10 ? 1 : Math.min(0.999, Math.max(top4, 1 - (1 - top4) * ((fieldSize - 10) / Math.max(fieldSize - 4, 1))));
-
-    r.probabilities = {
-      win: Math.round(pi * 10000) / 10000,
-      top2: Math.round(top2 * 10000) / 10000,
-      top3: Math.round(top3 * 10000) / 10000,
-      top4: Math.round(top4 * 10000) / 10000,
-      top10: Math.round(top10 * 10000) / 10000,
-    };
-    r.rated_price = Math.round(Math.min(151, Math.max(1.05, 1 / Math.max(pi, 1e-4))) * 100) / 100;
-    // Compare live odds against unclipped model probability (never capped $151 rated_price)
-    const unclippedFair = pi > 1e-9 ? 1 / pi : Number.POSITIVE_INFINITY;
-    r.is_value_overlay = r.live_win > 1 && pi > 1e-9 && r.live_win > unclippedFair;
-    r.edge_pct = r.live_win > 1 && pi > 1e-9 ? Math.round(((r.live_win * pi) - 1) * 1000) / 10 : 0;
-  });
-
-  scored.sort((a, b) => b.probabilities.win - a.probabilities.win);
-  scored.forEach((r, idx) => (r.rank = idx + 1));
+  // v1.2 Benter log-pool + Harville pricing (exact parity with pipeline/src/engine/pricing.py)
+  const pricedScored = priceScoredRunnersV12(scored);
+  scored.length = 0;
+  scored.push(...pricedScored);
 
   const top1 = scored[0];
   const top_10: Top10Entry[] = scored.slice(0, 10).map((r) => ({
