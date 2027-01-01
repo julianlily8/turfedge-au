@@ -332,6 +332,30 @@ def normalize_horse_colour(raw: Any) -> str:
     return s.title()
 
 
+def sanitize_gear_label(raw: Any) -> str:
+    """
+    Strip stray literal square brackets and list-item quotes from Ladbrokes gear payloads
+    (e.g. `"[Tongue Tie]"` -> `"Tongue Tie"`, `["Blinkers", "Tongue Tie"]` -> `"Blinkers, Tongue Tie"`),
+    matching `FullFormCard.tsx`'s `sanitizeGearLabel()` behavior while keeping clean/empty values intact.
+    """
+    if raw is None or isinstance(raw, dict):
+        return ""
+    if isinstance(raw, (list, tuple)):
+        items: List[str] = []
+        for elem in raw:
+            cleaned = sanitize_gear_label(elem)
+            if cleaned:
+                items.append(cleaned)
+        return ", ".join(items)
+    text = str(raw).replace("[", "").replace("]", "")
+    parts: List[str] = []
+    for part in text.split(","):
+        p = part.strip().strip("'\"").strip()
+        if p:
+            parts.append(p)
+    return ", ".join(parts)
+
+
 def normalize_speedmap(raw_speedmap: Any) -> Tuple[str, Optional[float], int]:
     """
     Normalize Ladbrokes speedmap payload into `(speedmap_label, settling_lengths, settling_position)`.
@@ -859,7 +883,7 @@ class LadbrokesSource:
                     "apprentice_claim_kg": claim_kg,
                     "weight_allocated": allocated_w,
                     "weight_carried": max(48.0, total_w - claim_kg) if total_w == allocated_w and claim_kg > 0 else total_w,
-                    "gear": (r.get("gear") or "").strip(),
+                    "gear": sanitize_gear_label(r.get("gear")),
                     "sire": normalize_apostrophe_casing(r.get("sire")),
                     "dam": normalize_apostrophe_casing(r.get("dam")),
                     "breeding": (r.get("breeding") or "").strip(),

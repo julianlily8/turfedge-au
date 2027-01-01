@@ -971,7 +971,7 @@ def _is_picnic_or_non_tab_run(run: Dict[str, Any]) -> bool:
 
 def _score_structured_sectionals(runs: List[Dict[str, Any]]) -> Tuple[float, str]:
     """
-    Score Adjusted Sectionals (#6) from structured past-run dicts, heavily penalizing:
+    Score Adjusted Sectionals (#7) from structured past-run dicts, heavily penalizing:
       - beaten margins > 10.0L (and severe > 20.0L tail-offs)
       - last-place finishes in small fields (field_size <= 8)
       - non-TAB / picnic races (prize_money < $15,000)
@@ -1068,7 +1068,7 @@ def _score_structured_sectionals(runs: List[Dict[str, Any]]) -> Tuple[float, str
 
 def _score_structured_ctd(runs: List[Dict[str, Any]]) -> Tuple[float, str]:
     """
-    Score Class, Track & Distance (#23) from structured runs with discounts for non-TAB/picnic
+    Score Class, Track & Distance (#19) from structured runs with discounts for non-TAB/picnic
     purses (< $15,000), beaten margins > 10L / > 20L, and last-place finishes in small fields.
     """
     if not runs:
@@ -1535,7 +1535,7 @@ def score_race_23pt(
             hb_reason = track_meta.get("historical_bias", "Standard fair Australian circuit.")
         audit["historical_track_bias"] = {"score": clamp(hb_score), "has_data": True, "reason": hb_reason}
 
-        # 6. Adjusted Sectionals (structured last_twenty_starts / past_performances first, then string fallback)
+        # 7. Adjusted Sectionals (structured last_twenty_starts / past_performances first, then string fallback)
         if structured_runs:
             sec_score, sec_reason = _score_structured_sectionals(structured_runs)
             sec_has_data = True
@@ -1573,7 +1573,7 @@ def score_race_23pt(
         if not last_run_date and r.get("last_run_date"):
             last_run_date = str(r.get("last_run_date") or "").strip()[:10] or None
 
-        # 7. Recent Trials & Jumpouts (strictly post-last-race & <= 60d recency; real jumpout vs trial wording)
+        # 8. Recent Trials & Jumpouts (strictly post-last-race & <= 60d recency; real jumpout vs trial wording)
         raw_trials = filter_runs_before_date(r.get("trial_runs") or [], race_date)
         all_trials = list(raw_trials)
         for dt_run in detected_trials_from_runs:
@@ -1717,7 +1717,7 @@ def score_race_23pt(
         else:
             audit["recent_trials"] = {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
 
-        # 8. Pedigree & Sire/Dam Suitability
+        # 17. Pedigree & Sire/Dam Suitability
         if not sire_l:
             audit["pedigree_suitability"] = {"score": NEUTRAL_SCORE, "has_data": False, "reason": NO_DATA_LABEL}
         else:
@@ -1735,7 +1735,7 @@ def score_race_23pt(
             reason = f"{r.get('sire')} x {r.get('dam') or 'Dam'}" + (f" ({', '.join(ped_notes)})." if ped_notes else " — neutral distance/ground fit.")
             audit["pedigree_suitability"] = {"score": clamp(ped_score), "has_data": True, "reason": reason}
 
-        # 9. Jockey Recent Form (Bayesian shrinkage: 12% prior, k=25 pseudo-starts)
+        # 13. Jockey Recent Form (Bayesian shrinkage: 12% prior, k=25 pseudo-starts)
         j_stats = r.get("jockey_stats") or {}
         last50 = j_stats.get("last_50_starts") if isinstance(j_stats, dict) else None
         j_score = 5.2
@@ -1768,7 +1768,7 @@ def score_race_23pt(
             j_reason += " (standard riding profile)."
         audit["jockey_form"] = {"score": clamp(j_score), "has_data": not is_unknown_jockey, "reason": j_reason}
 
-        # 10. Trainer / Jockey-Trainer Partnership Form (Bayesian shrinkage: 12% prior, k=25 pseudo-starts)
+        # 16. Trainer / Jockey-Trainer Partnership Form (Bayesian shrinkage: 12% prior, k=25 pseudo-starts)
         # Note: Ladbrokes `jockey_stats.trainer` measures booked jockey–trainer combo starts (not trainer overall L50).
         tr_combo = j_stats.get("trainer") if isinstance(j_stats, dict) else None
         t_score = 5.2
@@ -1792,7 +1792,7 @@ def score_race_23pt(
             t_reason = f"Stable: {r.get('trainer')} (jockey-trainer sample < 5 rides; baseline)."
         audit["trainer_form"] = {"score": clamp(t_score), "has_data": bool(r.get("trainer")), "reason": t_reason}
 
-        # 11. Weight & Apprentice Claims
+        # 12. Weight & Apprentice Claims
         carried = float(r.get("weight_carried") or 57.0)
         claim = float(r.get("apprentice_claim_kg") or 0.0)
         w_diff = avg_weight - carried  # positive = lighter than field avg
@@ -1800,7 +1800,7 @@ def score_race_23pt(
         wt_reason = f"Carries {carried:.1f}kg (field avg {avg_weight:.1f}kg" + (f", -{claim:.1f}kg claim)." if claim > 0 else ").")
         audit["weight_claims"] = {"score": wt_score, "has_data": True, "reason": wt_reason}
 
-        # 13. Jockey–Horse Affinity (booked jockey's historical record on this specific horse; Bayes prior=12%, k=6)
+        # 14. Jockey–Horse Affinity (booked jockey's historical record on this specific horse; Bayes prior=12%, k=6)
         pp_stats = r.get("past_performance_stats") or {}
         hj_stat = r.get("jockey_horse_stats") or (pp_stats.get("jockey") if isinstance(pp_stats, dict) else None)
         if isinstance(hj_stat, dict) and int(hj_stat.get("number_of_starts") or hj_stat.get("starts") or 0) > 0:
@@ -1879,7 +1879,7 @@ def score_race_23pt(
                 "reason": "Course-specific jockey sample unavailable.",
             }
 
-        # 13. Speedmap & Pace Position
+        # 9. Speedmap & Pace Position
         if not sm_label:
             sm_score = NEUTRAL_SCORE
             sm_reason = "No speedmap settling position available."
@@ -1966,7 +1966,7 @@ def score_race_23pt(
                 ds_score, ds_reason = 5.0, f"{days_since} days since last start."
         audit["days_since_run"] = {"score": clamp(ds_score), "has_data": ds_has, "populated": ds_populated, "reason": ds_reason}
 
-        # 15. Gear Changes
+        # 11. Gear Changes
         if not gear:
             audit["gear_changes"] = {"score": NEUTRAL_SCORE, "has_data": False, "reason": "No gear listed."}
         else:
@@ -1979,7 +1979,7 @@ def score_race_23pt(
                 g_reason = f"Standard gear: {gear}."
             audit["gear_changes"] = {"score": clamp(g_score), "has_data": True, "reason": g_reason}
 
-        # 16. Injury & Vet History (Active vet/stewards warnings + Nationwide spell & soundness cadence)
+        # 20. Injury & Vet History (Active vet/stewards warnings + Nationwide spell & soundness cadence)
         vet_notes = list(r.get("vet_notes") or [])
         vet_clean_notes = list(r.get("vet_clean_notes") or [])
         stewards_notes = list(r.get("stewards_notes") or [])
@@ -2119,7 +2119,7 @@ def score_race_23pt(
             else:
                 audit["injury_history"] = {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
 
-        # 17. Stewards Comments (Nationwide Ladbrokes comments/runs + NSW Pre-Stewards excuses & warnings)
+        # 21. Stewards Comments (Nationwide Ladbrokes comments/runs + NSW Pre-Stewards excuses & warnings)
         if combined_preview_text and not any(combined_preview_text[:60] in sn for sn in stewards_notes):
             # Include preview blurb if it contains explicit in-running stewards/excuse/vet cues
             st_check_l = combined_preview_text.lower()
@@ -2190,7 +2190,7 @@ def score_race_23pt(
         else:
             audit["stewards_comments"] = {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
 
-        # 18. Trainer & Jockey Commentary (Ladbrokes daily tips blog + race preview + form indicators)
+        # 22. Trainer & Jockey Commentary (Ladbrokes daily tips blog + race preview + form indicators)
         form_comment = (r.get("form_comment") or "").strip()
         runner_in_race_comment = bool(race_comment and r.get("name") and r["name"].lower() in race_comment.lower())
         form_indicators = r.get("form_indicators") or []
@@ -2218,7 +2218,7 @@ def score_race_23pt(
         else:
             audit["trainer_jockey_commentary"] = {"score": NEUTRAL_SCORE, "has_data": False, "reason": NO_DATA_LABEL}
 
-        # 19. Target-Race Preparation Weighting
+        # 18. Target-Race Preparation Weighting
         prize = float(r.get("prize_money") or 0.0)
         race_prize = float(race.get("prize_money") or 50000.0)
         if prize > 0 and race_prize > 0:
@@ -2259,7 +2259,7 @@ def score_race_23pt(
         else:
             audit["youtube_transcripts"] = {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
 
-        # 25. Reputable Turf Press & Trackwork Intel (Allowlisted AU RSS feeds; STRICT pre-race cutoff & neutral fallback)
+        # 24. Reputable Turf Press & Trackwork Intel (Allowlisted AU RSS feeds; STRICT pre-race cutoff & neutral fallback)
         if news_intel and r.get("name") and r["name"].lower() in news_intel.lower():
             audit["turf_press_intel"] = {
                 "score": 6.3,
@@ -2277,7 +2277,7 @@ def score_race_23pt(
         else:
             audit["turf_press_intel"] = {"score": NEUTRAL_SCORE, "has_data": False, "populated": False, "reason": NO_DATA_LABEL}
 
-        # 21. Live Market Firming / Drifting % (strictly real_move_pct excluding scratching deductions & $151 cap)
+        # 25. Live Market Firming / Drifting % (strictly real_move_pct excluding scratching deductions & $151 cap)
         if fluc["opening_win"] > 1.0 and fluc["live_win"] > 1.0:
             if fluc.get("opening_win_raw", fluc["opening_win"]) >= LADBROKES_PRICE_CAP and fluc["live_win"] >= LADBROKES_PRICE_CAP:
                 mf_score = NEUTRAL_SCORE
@@ -2303,7 +2303,7 @@ def score_race_23pt(
         else:
             audit["market_fluc"] = {"score": NEUTRAL_SCORE, "has_data": False, "reason": "Opening/live odds not yet available."}
 
-        # 22. Barrier Draw & Track Geometry
+        # 6. Barrier Draw & Track Geometry
         if barrier <= 0:
             bar_score, bar_reason = NEUTRAL_SCORE, "Barrier not assigned."
         elif barrier_pct <= 0.35:
@@ -2317,7 +2317,7 @@ def score_race_23pt(
             bar_reason = f"Wide gate (Barrier {barrier}/{field_size}) risks covering extra ground."
         audit["barrier_geometry"] = {"score": clamp(bar_score), "has_data": barrier > 0, "reason": bar_reason}
 
-        # 23. Class, Track & Distance Record (structured starts first, then string fallback)
+        # 19. Class, Track & Distance Record (structured starts first, then string fallback)
         if structured_runs:
             ctd_score, ctd_reason = _score_structured_ctd(structured_runs)
             ctd_has_data = True
