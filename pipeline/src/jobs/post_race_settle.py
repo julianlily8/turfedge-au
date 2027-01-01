@@ -17,7 +17,7 @@ from pipeline.src.engine.settlement import settle_meeting_quaddie, settle_race
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.jobs.pre_jump_analyze import parse_utc_timestamp
-from pipeline.src.sources.betfair_bsp import BetfairBspSource
+from pipeline.src.sources.betfair_bsp import BetfairBspSource, normalize_horse_name
 from pipeline.src.sources.ladbrokes import LadbrokesSource
 from pipeline.src.sources.weather import has_valid_weather_wind
 
@@ -140,18 +140,89 @@ def _settled_within_hours(race: Dict[str, Any], now_utc: datetime, hours: float 
     return age_hours <= hours
 
 
-def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHttpClient) -> None:
+def _merge_existing_bsp_lookup(
+    race: Dict[str, Any],
+    existing_settlement: Optional[Dict[str, Any]],
+    fresh_bsp_lookup: Dict[str, Dict[str, Any]],
+) -> Dict[str, Dict[str, Any]]:
+    """
+    Preserve already-populated valid Betfair BSP values on previously synced races when a
+    subsequent post-race settlement run is CDN 403-blocked (`fresh_bsp_lookup == {}`),
+    while allowing non-empty fresh fetches to update/populate BSP cleanly.
+    """
+    merged: Dict[str, Dict[str, Any]] = {}
+    win_by_rn = race.get("betfair_bsp_by_runner") or {}
+    place_by_rn = race.get("betfair_place_bsp_by_runner") or {}
+    if isinstance(win_by_rn, dict) and win_by_rn:
+        for sr in race.get("scored_runners") or []:
+            rn = str(sr.get("runner_number") or "")
+            norm = normalize_horse_name(sr.get("name") or "")
+            if not rn or not norm:
+                continue
+            raw_win = win_by_rn.get(rn)
+            if raw_win is not None and float(raw_win or 0.0) > 1.0:
+                raw_pl = place_by_rn.get(rn) if isinstance(place_by_rn, dict) else None
+                merged[norm] = {
+                    "win_bsp": round(float(raw_win), 2),
+                    "place_bsp": round(float(raw_pl), 2) if (raw_pl is not None and float(raw_pl or 0.0) > 1.0) else None,
+                }
+
+    if isinstance(existing_settlement, dict):
+        candidates = [
+            existing_settlement.get("win_all"),
+            existing_settlement.get("win_overlay"),
+            (existing_settlement.get("shadow_v1_0") or {}).get("win_all"),
+            (existing_settlement.get("shadow_v1_0") or {}).get("win_overlay"),
+        ]
+        for bet in candidates:
+            if not isinstance(bet, dict):
+                continue
+            raw_bsp = bet.get("betfair_bsp")
+            norm = normalize_horse_name(bet.get("runner_name") or "")
+            if norm and raw_bsp is not None and float(raw_bsp or 0.0) > 1.0 and norm not in merged:
+                merged[norm] = {"win_bsp": round(float(raw_bsp), 2), "place_bsp": None}
+
+    if fresh_bsp_lookup:
+        for norm, fresh_entry in fresh_bsp_lookup.items():
+            if not isinstance(fresh_entry, dict):
+                continue
+            prev = merged.get(norm)
+            if isinstance(prev, dict):
+                combined = dict(prev)
+                for k, v in fresh_entry.items():
+                    if v is not None:
+                        combined[k] = v
+                merged[norm] = combined
+            else:
+                merged[norm] = dict(fresh_entry)
+    return merged
+
+
+def run_settlement_for_date(
+    date_str: str,
+    store: FirestoreStore,
+    http: PoliteHttpClient,
+    betfair: Optional[BetfairBspSource] = None,
+) -> Dict[str, Any]:
     races = store.query_by_field("races", "date", date_str)
     if not races:
         logger.info("No races found for settlement on %s.", date_str)
-        return
+        return {
+            "date": date_str,
+            "settled_updates": 0,
+            "progressive_bias_updates": 0,
+            "backfilled_results": 0,
+            "cleaned_baseline": 0,
+            "bsp_cdn_blocked": bool(getattr(betfair, "cdn_blocked", False)),
+            "bsp_skipped_after_403": int(getattr(betfair, "skipped_after_403", 0)),
+        }
 
     now_utc = datetime.now(timezone.utc)
     ladbrokes = LadbrokesSource(http)
-    betfair = BetfairBspSource(http)
+    betfair = betfair if betfair is not None else BetfairBspSource(http)
 
-    # Fetch Betfair daily BSP CSV once per date — gracefully warn/skip on Cloudflare 403 or unpublished 404
-    # so BSP network blocks never fail or mask race settlement success.
+    # Fetch Betfair daily BSP CSV once per date — short-circuits across dates on first CDN 403/challenge
+    # so BSP network blocks never fail, stall, or spam race settlement.
     try:
         bsp_lookup = betfair.fetch_daily_bsp(date_str)
     except Exception as exc:
@@ -321,11 +392,12 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
             **race,
             **({"final_track_condition": final_track_condition} if final_track_condition else {}),
         }
+        effective_bsp_lookup = _merge_existing_bsp_lookup(race, existing_settlement, bsp_lookup)
         settlement_doc = settle_race(
             race_for_settle,
             results=results,
             dividends=dividends,
-            bsp_lookup=bsp_lookup,
+            bsp_lookup=effective_bsp_lookup,
             scratched_numbers=scratched_numbers,
             top_fluc_by_runner=top_fluc_by_runner,
             final_sp_by_runner=final_sp_by_runner,
@@ -428,14 +500,29 @@ def run_settlement_for_date(date_str: str, store: FirestoreStore, http: PoliteHt
 
         store.set_doc("meetings", meeting_doc_id, update_m, merge=True)
 
+    bsp_cdn_blocked = bool(getattr(betfair, "cdn_blocked", False))
+    bsp_skipped_after_403 = int(getattr(betfair, "skipped_after_403", 0))
     logger.info(
-        "Post-race settlement finished for %s (%d race(s) settled/enriched, %d progressive bias update(s), %d historical result(s) backfilled, %d non-analyzed baseline settlement(s) cleaned).",
+        "Post-race settlement finished for %s (%d race(s) settled/enriched, %d progressive bias update(s), "
+        "%d historical result(s) backfilled, %d non-analyzed baseline settlement(s) cleaned; "
+        "bsp_cdn_blocked=%s, bsp_skipped_after_403=%d).",
         date_str,
         settled_updates,
         progressive_bias_updates,
         backfilled_results,
         cleaned_baseline,
+        bsp_cdn_blocked,
+        bsp_skipped_after_403,
     )
+    return {
+        "date": date_str,
+        "settled_updates": settled_updates,
+        "progressive_bias_updates": progressive_bias_updates,
+        "backfilled_results": backfilled_results,
+        "cleaned_baseline": cleaned_baseline,
+        "bsp_cdn_blocked": bsp_cdn_blocked,
+        "bsp_skipped_after_403": bsp_skipped_after_403,
+    }
 
 
 def _log_coverage_audit(store: FirestoreStore) -> None:
@@ -528,8 +615,18 @@ def main() -> None:
         # and next-morning Betfair BSP CSV reconciliation are always caught.
         dates = [(today - timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(4)]
 
+    betfair = BetfairBspSource(http)
     for d in dates:
-        run_settlement_for_date(d, store=store, http=http)
+        run_settlement_for_date(d, store=store, http=http, betfair=betfair)
+
+    bsp_meta = betfair.telemetry_summary()
+    logger.info(
+        "Post-race settlement run summary: dates=%s bsp_cdn_blocked=%s bsp_requests_made=%d bsp_skipped_after_403=%d",
+        dates,
+        bsp_meta["bsp_cdn_blocked"],
+        bsp_meta["bsp_requests_made"],
+        bsp_meta["bsp_skipped_after_403"],
+    )
 
     if args.audit:
         _log_coverage_audit(store)

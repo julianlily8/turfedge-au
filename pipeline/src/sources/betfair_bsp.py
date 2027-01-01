@@ -23,11 +23,75 @@ def normalize_horse_name(name: str) -> str:
     return s
 
 
+_CDN_CHALLENGE_MARKERS = (
+    "<html",
+    "<!doctype html",
+    "cloudflare",
+    "cf-ray",
+    "attention required",
+    "just a moment",
+    "access denied",
+)
+
+
+_CDN_403_STATUS_RE = re.compile(
+    r"(?:\bhttp[^\s]*\s+403\b|\bstatus[^0-9]*403\b|\b403\s+client\s+error\b|\b403\s+forbidden\b)",
+    re.IGNORECASE,
+)
+
+
+def _is_cdn_block_exception(exc: Exception) -> bool:
+    resp = getattr(exc, "response", None)
+    if getattr(resp, "status_code", None) == 403:
+        return True
+    msg = str(exc).lower()
+    return bool(_CDN_403_STATUS_RE.search(msg)) or "forbidden" in msg or "cloudflare" in msg or "access denied" in msg
+
+
+def _is_cdn_challenge_html(text: Optional[str]) -> bool:
+    if not text:
+        return False
+    first_line = text.lstrip("\ufeff \t\r\n").split("\n", 1)[0].lower()
+    if "selection_name" in first_line and "bsp" in first_line:
+        return False
+    head = text[:800].lower()
+    return any(marker in head for marker in _CDN_CHALLENGE_MARKERS)
+
+
 class BetfairBspSource:
     """Downloads official zero-key Betfair daily Australian Win & Place BSP CSV promo files."""
 
     def __init__(self, http: PoliteHttpClient) -> None:
         self.http = http
+        self.cdn_blocked: bool = False
+        self.cdn_block_reason: Optional[str] = None
+        self.skipped_after_403: int = 0
+        self.requests_made: int = 0
+        self._block_logged: bool = False
+
+    def telemetry_summary(self) -> Dict[str, Any]:
+        return {
+            "bsp_cdn_blocked": self.cdn_blocked,
+            "bsp_skipped_after_403": self.skipped_after_403,
+            "bsp_requests_made": self.requests_made,
+            "bsp_block_reason": self.cdn_block_reason,
+        }
+
+    def _mark_cdn_blocked(self, date_str: str, url: str, reason: str, remaining_files: int) -> None:
+        self.cdn_blocked = True
+        if not self.cdn_block_reason:
+            self.cdn_block_reason = reason
+        if remaining_files > 0:
+            self.skipped_after_403 += remaining_files
+        if not self._block_logged:
+            self._block_logged = True
+            logger.info(
+                "Betfair BSP CSV endpoint returned CDN 403/challenge for %s (%s): %s — "
+                "short-circuiting remaining Betfair BSP fetches for this run (bsp_cdn_blocked=true).",
+                date_str,
+                url,
+                reason,
+            )
 
     @staticmethod
     def _expected_menu_date_tokens(dt: datetime) -> List[str]:
@@ -74,6 +138,11 @@ class BetfairBspSource:
         dt = datetime.strptime(date_str, "%Y-%m-%d")
         expected_tokens = self._expected_menu_date_tokens(dt)
         candidate_dates = [dt, dt + timedelta(days=1)]
+        planned_files = [("win", d) for d in candidate_dates] + [("place", d) for d in candidate_dates]
+
+        if self.cdn_blocked:
+            self.skipped_after_403 += len(planned_files)
+            return {}
 
         lookup: Dict[str, Dict[str, Any]] = {}
         bf_headers = {
@@ -82,86 +151,99 @@ class BetfairBspSource:
         }
 
         win_files_loaded: List[str] = []
-        for cand_dt in candidate_dates:
-            ddmmyyyy = cand_dt.strftime("%d%m%Y")
-            win_url = f"{BETFAIR_BSP_BASE}/dwbfpricesauswin{ddmmyyyy}.csv"
-            try:
-                text = self.http.get_text(win_url, headers=bf_headers, allow_404=True)
-            except Exception as exc:
-                logger.warning("Betfair Win BSP CSV skipped for %s (%s): %s", date_str, win_url, exc)
-                continue
-            if not text or "<html" in text[:400].lower():
-                continue
-            file_hits = 0
-            for row in csv.DictReader(io.StringIO(text)):
-                if not self._row_matches_au_date(row, dt, expected_tokens):
-                    continue
-                sel_name = normalize_horse_name(row.get("selection_name") or "")
-                if not sel_name:
-                    continue
-                try:
-                    bsp = float(row.get("bsp") or 0)
-                except ValueError:
-                    bsp = 0.0
-                if bsp <= 0:
-                    continue
-                lookup[sel_name] = {
-                    "selection_name": row.get("selection_name") or "",
-                    "menu_hint": row.get("menu_hint") or "",
-                    "event_name": row.get("event_name") or "",
-                    "event_dt": row.get("event_dt") or "",
-                    "win_bsp": round(bsp, 2),
-                    "win_lose": int(row.get("win_lose") or 0),
-                    "ppwap": round(float(row.get("ppwap") or 0), 2) if row.get("ppwap") else None,
-                    "place_bsp": None,
-                }
-                file_hits += 1
-            if file_hits > 0:
-                win_files_loaded.append(f"{ddmmyyyy}({file_hits})")
-
-        if lookup:
-            logger.info("Loaded %d Betfair Win BSP records for %s (files: %s)", len(lookup), date_str, ", ".join(win_files_loaded))
-        else:
-            logger.info("Betfair Win BSP CSV not yet published/accessible for %s", date_str)
-
         place_hits = 0
-        for cand_dt in candidate_dates:
+
+        for idx, (kind, cand_dt) in enumerate(planned_files):
+            remaining = len(planned_files) - idx - 1
+            if self.cdn_blocked:
+                self.skipped_after_403 += 1
+                continue
+
             ddmmyyyy = cand_dt.strftime("%d%m%Y")
-            place_url = f"{BETFAIR_BSP_BASE}/dwbfpricesausplace{ddmmyyyy}.csv"
+            url = f"{BETFAIR_BSP_BASE}/dwbfpricesaus{kind}{ddmmyyyy}.csv"
+            self.requests_made += 1
             try:
-                place_csv = self.http.get_text(place_url, headers=bf_headers, allow_404=True)
+                text = self.http.get_text(url, headers=bf_headers, allow_404=True)
             except Exception as exc:
-                logger.warning("Betfair Place BSP CSV skipped for %s (%s): %s", date_str, place_url, exc)
+                if _is_cdn_block_exception(exc):
+                    self._mark_cdn_blocked(date_str, url, str(exc), remaining_files=remaining)
+                    break
+                logger.warning(
+                    "Betfair %s BSP CSV skipped for %s (%s): %s",
+                    kind.title(),
+                    date_str,
+                    url,
+                    exc,
+                )
                 continue
-            if not place_csv or "<html" in place_csv[:400].lower():
+
+            if not text:
                 continue
-            for row in csv.DictReader(io.StringIO(place_csv)):
-                if not self._row_matches_au_date(row, dt, expected_tokens):
-                    continue
-                sel_name = normalize_horse_name(row.get("selection_name") or "")
-                if not sel_name:
-                    continue
-                try:
-                    pbsp = float(row.get("bsp") or 0)
-                except ValueError:
-                    pbsp = 0.0
-                if pbsp <= 0:
-                    continue
-                if sel_name in lookup:
-                    lookup[sel_name]["place_bsp"] = round(pbsp, 2)
-                else:
+            if _is_cdn_challenge_html(text):
+                self._mark_cdn_blocked(date_str, url, "CDN HTML challenge response", remaining_files=remaining)
+                break
+
+            if kind == "win":
+                file_hits = 0
+                for row in csv.DictReader(io.StringIO(text)):
+                    if not self._row_matches_au_date(row, dt, expected_tokens):
+                        continue
+                    sel_name = normalize_horse_name(row.get("selection_name") or "")
+                    if not sel_name:
+                        continue
+                    try:
+                        bsp = float(row.get("bsp") or 0)
+                    except ValueError:
+                        bsp = 0.0
+                    if bsp <= 0:
+                        continue
                     lookup[sel_name] = {
                         "selection_name": row.get("selection_name") or "",
                         "menu_hint": row.get("menu_hint") or "",
                         "event_name": row.get("event_name") or "",
                         "event_dt": row.get("event_dt") or "",
-                        "win_bsp": None,
-                        "win_lose": 0,
-                        "ppwap": None,
-                        "place_bsp": round(pbsp, 2),
+                        "win_bsp": round(bsp, 2),
+                        "win_lose": int(row.get("win_lose") or 0),
+                        "ppwap": round(float(row.get("ppwap") or 0), 2) if row.get("ppwap") else None,
+                        "place_bsp": None,
                     }
-                place_hits += 1
-        if place_hits:
-            logger.info("Loaded %d Betfair Place BSP records for %s", place_hits, date_str)
+                    file_hits += 1
+                if file_hits > 0:
+                    win_files_loaded.append(f"{ddmmyyyy}({file_hits})")
+            else:
+                for row in csv.DictReader(io.StringIO(text)):
+                    if not self._row_matches_au_date(row, dt, expected_tokens):
+                        continue
+                    sel_name = normalize_horse_name(row.get("selection_name") or "")
+                    if not sel_name:
+                        continue
+                    try:
+                        pbsp = float(row.get("bsp") or 0)
+                    except ValueError:
+                        pbsp = 0.0
+                    if pbsp <= 0:
+                        continue
+                    if sel_name in lookup:
+                        lookup[sel_name]["place_bsp"] = round(pbsp, 2)
+                    else:
+                        lookup[sel_name] = {
+                            "selection_name": row.get("selection_name") or "",
+                            "menu_hint": row.get("menu_hint") or "",
+                            "event_name": row.get("event_name") or "",
+                            "event_dt": row.get("event_dt") or "",
+                            "win_bsp": None,
+                            "win_lose": 0,
+                            "ppwap": None,
+                            "place_bsp": round(pbsp, 2),
+                        }
+                    place_hits += 1
+
+        if not self.cdn_blocked:
+            if lookup:
+                logger.info("Loaded %d Betfair Win BSP records for %s (files: %s)", len(lookup), date_str, ", ".join(win_files_loaded))
+            else:
+                logger.info("Betfair Win BSP CSV not yet published/accessible for %s", date_str)
+            if place_hits:
+                logger.info("Loaded %d Betfair Place BSP records for %s", place_hits, date_str)
 
         return lookup
