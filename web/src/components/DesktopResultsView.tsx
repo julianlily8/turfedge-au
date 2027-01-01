@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import type { OddsOverrideMap } from '../lib/profitability';
 import type { HistoryScope } from '../lib/historyScope';
+import { normalizeApostropheCasing } from '../lib/plainLabels';
 import type {
   AllDimensionBreakdowns,
   BreakdownDimension,
@@ -1184,7 +1185,7 @@ export function DesktopResultsView({
                               <div className="flex items-center gap-2.5">
                                 {row.runnerNumber !== null && (
                                   <JockeySilk
-                                    runnerName={row.runnerName}
+                                    runnerName={normalizeApostropheCasing(row.runnerName)}
                                     runnerNumber={row.runnerNumber}
                                     silkUrl={row.silkUrl}
                                     size={30}
@@ -1193,7 +1194,7 @@ export function DesktopResultsView({
                                 <div className="min-w-0">
                                   <div className="truncate font-semibold text-[var(--ink)]">
                                     {row.runnerNumber !== null ? `#${row.runnerNumber} ` : ''}
-                                    {row.runnerName}
+                                    {normalizeApostropheCasing(row.runnerName)}
                                   </div>
                                   <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
                                     {row.livePrice ? `Live $${row.livePrice.toFixed(2)}` : ''}
@@ -1319,7 +1320,7 @@ export function DesktopResultsView({
                       <div className="flex min-w-0 items-start gap-2.5">
                         {row.runnerNumber !== null && (
                           <JockeySilk
-                            runnerName={row.runnerName}
+                            runnerName={normalizeApostropheCasing(row.runnerName)}
                             runnerNumber={row.runnerNumber}
                             silkUrl={row.silkUrl}
                             size={30}
@@ -1329,7 +1330,7 @@ export function DesktopResultsView({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="truncate text-xs font-bold text-[var(--ink)]">
                               {row.runnerNumber !== null ? `#${row.runnerNumber} ` : ''}
-                              {row.runnerName}
+                              {normalizeApostropheCasing(row.runnerName)}
                             </span>
                             <span
                               className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${

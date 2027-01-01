@@ -17,7 +17,11 @@ import {
   type FormGroupName,
 } from '../lib/plainLabels';
 import { computeRaceNoVigEdges } from '../lib/modelMetrics';
-import { buildRunnerSelectionBlurb, normalizeRunnerGenderPronouns } from '../lib/topFour';
+import {
+  buildRunnerSelectionBlurb,
+  cleanEditorialBlurb,
+  normalizeRunnerGenderPronouns,
+} from '../lib/topFour';
 import { JockeySilk } from './JockeySilk';
 import { RecentStartsList } from './RecentStartsList';
 
@@ -95,7 +99,10 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
   const noVigEdge = race?.scored_runners?.length
     ? computeRaceNoVigEdges(race.scored_runners).get(runner.runner_number) ?? null
     : null;
-  const aiNoteTrimmed = normalizeRunnerGenderPronouns((runner.ai_note || '').trim(), runner.sex);
+  const aiNoteCleaned = cleanEditorialBlurb(runner.ai_note, runner.name);
+  const aiNoteTrimmed = aiNoteCleaned
+    ? normalizeRunnerGenderPronouns(aiNoteCleaned, runner.sex)
+    : '';
   const winProbPct = runner.probabilities.win * 100;
   const winProbLabel =
     winProbPct > 0 && winProbPct < 0.5 ? '<1%' : `${Math.round(winProbPct)}%`;

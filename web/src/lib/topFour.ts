@@ -327,8 +327,8 @@ export function cleanEditorialBlurb(raw?: string | null, horseName?: string): st
     )
     .replace(/^easy in early betting\b/i, 'Eased in early betting');
 
-  // Normalize ALL-CAPS horse names & broken apostrophe title-casing while preserving G1/G2/G3/LR/BM70/NZ/etc.
-  s = expandTrackCodesInProse(normalizeApostropheCasing(normalizeUpstreamAllCaps(s)));
+  // Expand AU track codes (DEAG -> Deagon) BEFORE ALL-CAPS horse-name normalization so 4-letter codes aren't title-cased first
+  s = normalizeApostropheCasing(normalizeUpstreamAllCaps(expandTrackCodesInProse(s)));
 
   // Strip any bare trailing colon, dangling prepositions, and chopped participial tails (", having beaten")
   s = trimDanglingTrailingPrepositions(s.replace(/\s*:\s*$/, '').trim());

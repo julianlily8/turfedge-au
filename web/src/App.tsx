@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   BarChart3,
@@ -29,12 +29,34 @@ import {
   type HistoryScope,
 } from './lib/historyScope';
 import { TabToday } from './components/TabToday';
-import { TabUpcoming, type RaceDeepLinkTarget } from './components/TabUpcoming';
-import { TabProfitability } from './components/TabProfitability';
-import { TabModel } from './components/TabModel';
+import type { RaceDeepLinkTarget } from './components/TabUpcoming';
 import { FormlineLogo } from './components/FormlineLogo';
-import { HowRatingsWorkModal } from './components/HowRatingsWorkModal';
 import type { TodayTierFilter } from './components/DesktopTodayView';
+
+const TabUpcoming = lazy(() =>
+  import('./components/TabUpcoming').then((m) => ({ default: m.TabUpcoming }))
+);
+const TabProfitability = lazy(() =>
+  import('./components/TabProfitability').then((m) => ({ default: m.TabProfitability }))
+);
+const TabModel = lazy(() =>
+  import('./components/TabModel').then((m) => ({ default: m.TabModel }))
+);
+const HowRatingsWorkModal = lazy(() =>
+  import('./components/HowRatingsWorkModal').then((m) => ({ default: m.HowRatingsWorkModal }))
+);
+
+function TabLoadingFallback() {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="flex min-h-[420px] items-center justify-center rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-8 text-sm text-[var(--ink-muted)]"
+    >
+      Loading view…
+    </div>
+  );
+}
 
 type AppTab = 'today' | 'upcoming' | 'profitability' | 'model';
 
@@ -515,59 +537,65 @@ export default function App() {
         )}
         {activeTab === 'upcoming' && (
           <div key="tab-upcoming">
-            <TabUpcoming
-              dates={scopedDates}
-              selectedDate={selectedDate}
-              onDateChange={setSelectedDate}
-              historyScope={historyScope}
-              onHistoryScopeChange={handleHistoryScopeChange}
-              hiddenEarlierDatesCount={hiddenEarlierDatesCount}
-              tierFilter={tierFilter}
-              onTierFilterChange={setTierFilter}
-              deepLinkTarget={deepLinkTarget}
-              onConsumeDeepLink={() => setDeepLinkTarget(null)}
-              meetings={meetings}
-              races={races}
-              loading={loadingRaces}
-              error={raceDayError}
-              onRetry={() => void loadRaceDay(selectedDate, false, true)}
-              onOpenRatingsHelp={() => setShowRatingsModal(true)}
-            />
+            <Suspense fallback={<TabLoadingFallback />}>
+              <TabUpcoming
+                dates={scopedDates}
+                selectedDate={selectedDate}
+                onDateChange={setSelectedDate}
+                historyScope={historyScope}
+                onHistoryScopeChange={handleHistoryScopeChange}
+                hiddenEarlierDatesCount={hiddenEarlierDatesCount}
+                tierFilter={tierFilter}
+                onTierFilterChange={setTierFilter}
+                deepLinkTarget={deepLinkTarget}
+                onConsumeDeepLink={() => setDeepLinkTarget(null)}
+                meetings={meetings}
+                races={races}
+                loading={loadingRaces}
+                error={raceDayError}
+                onRetry={() => void loadRaceDay(selectedDate, false, true)}
+                onOpenRatingsHelp={() => setShowRatingsModal(true)}
+              />
+            </Suspense>
           </div>
         )}
         {activeTab === 'profitability' && (
           <div key="tab-profitability">
-            <TabProfitability
-              settlements={settlements}
-              auditMeetings={auditMeetings}
-              auditRaces={auditRaces}
-              selectedDate={selectedDate}
-              historyScope={historyScope}
-              onHistoryScopeChange={handleHistoryScopeChange}
-              loading={loadingSettlements}
-              loadingAuditRaces={loadingAuditRaces}
-              onRequestAuditRaces={handleRequestAuditRaces}
-              isDark={isDark}
-              onOpenRatingsHelp={() => setShowRatingsModal(true)}
-              onNavigateModel={() => navigateTab('model')}
-            />
+            <Suspense fallback={<TabLoadingFallback />}>
+              <TabProfitability
+                settlements={settlements}
+                auditMeetings={auditMeetings}
+                auditRaces={auditRaces}
+                selectedDate={selectedDate}
+                historyScope={historyScope}
+                onHistoryScopeChange={handleHistoryScopeChange}
+                loading={loadingSettlements}
+                loadingAuditRaces={loadingAuditRaces}
+                onRequestAuditRaces={handleRequestAuditRaces}
+                isDark={isDark}
+                onOpenRatingsHelp={() => setShowRatingsModal(true)}
+                onNavigateModel={() => navigateTab('model')}
+              />
+            </Suspense>
           </div>
         )}
         {activeTab === 'model' && (
           <div key="tab-model">
-            <TabModel
-              settlements={settlements}
-              auditMeetings={auditMeetings}
-              auditRaces={auditRaces}
-              historyScope={historyScope}
-              onHistoryScopeChange={handleHistoryScopeChange}
-              loadingSettlements={loadingSettlements}
-              loadingAuditRaces={loadingAuditRaces}
-              onRequestAuditRaces={handleRequestAuditRaces}
-              isDark={isDark}
-              onOpenRace={handleOpenRaceFromModel}
-              onNavigateResults={() => navigateTab('profitability')}
-            />
+            <Suspense fallback={<TabLoadingFallback />}>
+              <TabModel
+                settlements={settlements}
+                auditMeetings={auditMeetings}
+                auditRaces={auditRaces}
+                historyScope={historyScope}
+                onHistoryScopeChange={handleHistoryScopeChange}
+                loadingSettlements={loadingSettlements}
+                loadingAuditRaces={loadingAuditRaces}
+                onRequestAuditRaces={handleRequestAuditRaces}
+                isDark={isDark}
+                onOpenRace={handleOpenRaceFromModel}
+                onNavigateResults={() => navigateTab('profitability')}
+              />
+            </Suspense>
           </div>
         )}
       </main>
@@ -606,7 +634,11 @@ export default function App() {
         </nav>
       )}
 
-      <HowRatingsWorkModal open={showRatingsModal} onClose={() => setShowRatingsModal(false)} />
+      {showRatingsModal && (
+        <Suspense fallback={null}>
+          <HowRatingsWorkModal open={showRatingsModal} onClose={() => setShowRatingsModal(false)} />
+        </Suspense>
+      )}
     </div>
   );
 }

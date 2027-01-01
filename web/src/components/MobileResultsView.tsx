@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { Calendar, ChevronDown, ChevronUp, RotateCcw, Search, X } from 'lucide-react';
 import type { OddsOverrideMap } from '../lib/profitability';
 import type { HistoryScope } from '../lib/historyScope';
+import { normalizeApostropheCasing } from '../lib/plainLabels';
 import type {
   AllDimensionBreakdowns,
   BreakdownDimension,
@@ -935,7 +936,7 @@ export function MobileResultsView({
                           <div className="flex flex-wrap items-center gap-1.5">
                             <span className="truncate text-xs font-bold text-[var(--ink)]">
                               {row.runnerNumber !== null ? `#${row.runnerNumber} ` : ''}
-                              {row.runnerName}
+                              {normalizeApostropheCasing(row.runnerName)}
                             </span>
                             <span
                               className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${

@@ -15,6 +15,8 @@ import {
 import { FullFormCard } from '../components/FullFormCard';
 import { SpeedMapAccordion } from '../components/SpeedMapAccordion';
 import { DesktopRaceView } from '../components/DesktopRaceView';
+import { DesktopTodayView } from '../components/DesktopTodayView';
+import { DesktopResultsView } from '../components/DesktopResultsView';
 import { MobileRaceView } from '../components/MobileRaceView';
 import { RunnerAuditDrawer } from '../components/RunnerAuditDrawer';
 import { RecentStartsList, buildExpandedDetailRows } from '../components/RecentStartsList';
@@ -636,5 +638,295 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
     expect(ffLegacyHtml).toContain("King&#x27;s Legacy");
     expect(ffLegacyHtml).toContain("Don&#x27;t Doubt");
     expect(ffLegacyHtml).not.toContain("They&#x27;Reallsisters");
+  });
+
+  it('cleans raw RunnerAuditDrawer ai_note via cleanEditorialBlurb (stripping boilerplate, fixing ALL-CAPS/apostrophes, expanding DEAG, preserving margins/gear)', () => {
+    const rawAiRunner = makeRunner({
+      runner_number: 4,
+      name: 'Chasing Glory',
+      sex: 'F',
+      ai_note: "BEST BET: Beat THEY'REALLSISTERS at DEAG by 1.5L carrying 56.5kg with blinkers applied.",
+      form_comment: '',
+    });
+    const race = {
+      race_id: 'drawer-clean-r1',
+      date: '2026-12-31',
+      meeting_name: 'Eagle Farm',
+      race_number: 3,
+      distance: 1400,
+      track_condition: 'Good4',
+      scored_runners: [rawAiRunner],
+    } as unknown as RaceDoc;
+
+    const html = renderToStaticMarkup(
+      createElement(RunnerAuditDrawer, {
+        runner: rawAiRunner,
+        race,
+        onClose: () => {},
+      })
+    );
+    expect(html).not.toContain('BEST BET:');
+    expect(html).not.toContain('THEY&#x27;REALLSISTERS');
+    expect(html).not.toContain('They&#x27;Reallsisters');
+    expect(html).not.toContain('DEAG');
+    expect(html).toContain('Beat They&#x27;reallsisters at Deagon by 1.5L carrying 56.5kg with blinkers applied.');
+  });
+
+  it('normalizes apostrophe casing on DesktopTodayView and DesktopResultsView while preserving O\'Donnell and D\'Argento', () => {
+    const todayHtml = renderToStaticMarkup(
+      createElement(DesktopTodayView, {
+        dates: ['2026-12-31'],
+        selectedDate: '2026-12-31',
+        onDateChange: () => {},
+        tierFilter: 'All',
+        onTierFilterChange: () => {},
+        tierCounts: { All: 1, Metro: 1, Provincial: 0, 'Country Feature': 0 },
+        loading: false,
+        error: null,
+        totalMeetings: 1,
+        upcomingCount: 1,
+        awaitingResult: [],
+        resultedCount: 1,
+        abandonedCount: 0,
+        allMeetingsAreMain: true,
+        includeLongshots: false,
+        onToggleLongshots: () => {},
+        mainTracksOnly: true,
+        onToggleMainTracksOnly: () => {},
+        dayRecap: {
+          resultedCount: 1,
+          topPickWins: 1,
+          topPickTop4: 1,
+          flatWinPnl: 25,
+          flatWinStake: 10,
+          flatWinPotPct: 250,
+          biggestFirmingWinner: {
+            meetingSlug: 'ascot',
+            meetingName: 'Ascot',
+            raceId: 'asct-r1',
+            raceNumber: 1,
+            runnerNumber: 4,
+            runnerName: "They'Reallsisters",
+            openingWin: 5.0,
+            liveWin: 3.5,
+            movePct: 42.9,
+            sp: 3.5,
+          },
+          bestModelHits: [
+            {
+              meetingSlug: 'ascot',
+              meetingName: 'Ascot',
+              raceId: 'asct-r1',
+              raceNumber: 1,
+              runnerNumber: 2,
+              runnerName: "D'Argento",
+              winOdds: 4.0,
+              ratedPrice: 3.2,
+              edgePct: 12.5,
+            },
+          ],
+        } as any,
+        nextToJump: [
+          {
+            meetingSlug: 'ascot',
+            meetingName: 'Ascot',
+            state: 'WA',
+            tier: 'Metro',
+            raceId: 'asct-r2',
+            raceNumber: 2,
+            raceName: 'BM66',
+            distance: 1400,
+            trackCondition: 'Good4',
+            advertisedStart: '2026-12-31T06:00:00Z',
+            minutesToJump: 15,
+            countdown: { urgency: 'soon', label: '15m', minutes: 15 },
+            activeCount: 10,
+            topPick: {
+              runnerNumber: 7,
+              name: "They'Reallsisters",
+              liveWin: 3.2,
+              ratedPrice: 2.8,
+              silkUrl: '',
+            },
+          },
+        ] as any,
+        bestLeans: {
+          items: [
+            {
+              meetingSlug: 'ascot',
+              meetingName: 'Ascot',
+              state: 'WA',
+              tier: 'Metro',
+              raceId: 'asct-r2',
+              raceNumber: 2,
+              runnerNumber: 2,
+              runnerName: "D'Argento",
+              barrier: 3,
+              jockey: 'J. McDonald',
+              silkUrl: '',
+              liveWin: 4.0,
+              ratedPrice: 3.2,
+              fairOdds: 3.6,
+              edgePct: 12.5,
+              isLongshot: false,
+              isSecondary: false,
+            },
+          ],
+          hiddenLongshotsCount: 0,
+          hiddenSecondaryCount: 0,
+          totalVisibleCount: 1,
+        } as any,
+        movers: {
+          firmers: [
+            {
+              meetingSlug: 'ascot',
+              meetingName: 'Ascot',
+              state: 'WA',
+              tier: 'Metro',
+              raceId: 'asct-r2',
+              raceNumber: 2,
+              runnerNumber: 5,
+              runnerName: "O'Donnell",
+              silkUrl: '',
+              openingWin: 6.0,
+              openingWinAdj: 6.0,
+              liveWin: 4.0,
+              ratedPrice: 3.8,
+              movePct: 50.0,
+              direction: 'firming',
+              hasDeductionAdj: false,
+              effectiveDeductionCents: 0,
+            },
+          ],
+          drifters: [],
+        } as any,
+        meetingSnapshots: [],
+        onJumpToRace: () => {},
+        onNavigateTab: () => {},
+      } as any)
+    );
+    expect(todayHtml).toContain('They&#x27;reallsisters');
+    expect(todayHtml).not.toContain('They&#x27;Reallsisters');
+    expect(todayHtml).toContain('D&#x27;Argento');
+    expect(todayHtml).toContain('O&#x27;Donnell');
+
+    const resultsHtml = renderToStaticMarkup(
+      createElement(DesktopResultsView, {
+        historyScope: 'v1.2_live',
+        onHistoryScopeChange: () => {},
+        coreOnly: true,
+        onToggleCoreOnly: () => {},
+        timeframe: 'all',
+        onTimeframeChange: () => {},
+        timeframeCounts: { today: 0, '7d': 2, '30d': 2, all: 2 },
+        showLegacyOverlay: false,
+        onToggleLegacyOverlay: () => {},
+        showTrackedExotics: false,
+        onToggleTrackedExotics: () => {},
+        passiveExotics: [],
+        exoticsEquitySeries: null,
+        summary: {
+          resultedRaces: 2,
+          stakedBets: 2,
+          wins: 1,
+          losses: 1,
+          skippedCount: 0,
+          voidCount: 0,
+          totalStaked: 20,
+          totalReturn: 35,
+          netProfit: 15,
+          potPct: 75,
+          strikeRatePct: 50,
+          avgWinOdds: 3.5,
+          biggestWin: { netProfit: 25, odds: 3.5, label: 'Ascot R1' },
+          longestLosingRun: 1,
+          bspSampleCount: 0,
+          bspNetProfit: null,
+          bspPotPct: null,
+        },
+        equitySeries: {
+          points: [],
+          hasLegacySeries: false,
+          legacyPairedCount: 0,
+          legacyNetProfit: 0,
+          legacyPotPct: 0,
+          recentForm: [],
+        },
+        breakdowns: { state: [], odds: [], condition: [], distance: [] },
+        dailyEntries: [],
+        ticketRows: [
+          {
+            settlement: { id: 'res-1', date: '2026-12-31', meeting_name: 'Ascot', race_number: 1 } as any,
+            settlementId: 'res-1',
+            date: '2026-12-31',
+            meetingName: 'Ascot',
+            raceNumber: 1,
+            state: 'WA',
+            trackCondition: 'Good 4',
+            conditionBand: 'Good',
+            distanceBand: '1200-1400m',
+            oddsBand: '$3-$5',
+            runnerNumber: 4,
+            runnerName: "They'Reallsisters",
+            silkUrl: '',
+            outcome: 'W',
+            finishLabel: '1st',
+            skipLabel: null,
+            livePrice: 3.5,
+            spPrice: 3.5,
+            ratedPrice: 3.1,
+            settledOdds: 3.5,
+            stake: 10,
+            effectiveReturn: 35,
+            netProfit: 25,
+            overrideKey: 'res-1:win_all',
+            hasOverride: false,
+          },
+          {
+            settlement: { id: 'res-2', date: '2026-12-31', meeting_name: 'Ascot', race_number: 2 } as any,
+            settlementId: 'res-2',
+            date: '2026-12-31',
+            meetingName: 'Ascot',
+            raceNumber: 2,
+            state: 'WA',
+            trackCondition: 'Good 4',
+            conditionBand: 'Good',
+            distanceBand: '1200-1400m',
+            oddsBand: '$3-$5',
+            runnerNumber: 7,
+            runnerName: "O'Donnell",
+            silkUrl: '',
+            outcome: 'L',
+            finishLabel: '4th',
+            skipLabel: null,
+            livePrice: 4.0,
+            spPrice: 4.0,
+            ratedPrice: 3.8,
+            settledOdds: 4.0,
+            stake: 10,
+            effectiveReturn: 0,
+            netProfit: -10,
+            overrideKey: 'res-2:win_all',
+            hasOverride: false,
+          },
+        ],
+        totalRaceCountInScope: 2,
+        outcomeFilter: 'all',
+        onOutcomeFilterChange: () => {},
+        sliceFilter: { state: [], oddsBand: [], conditionBand: [], distanceBand: [], date: null },
+        onToggleSlice: () => {},
+        onClearAllFilters: () => {},
+        searchQuery: '',
+        onSearchQueryChange: () => {},
+        overrides: {},
+        onUpdateOverride: () => {},
+        onResetOverrides: () => {},
+        isDark: false,
+        onOpenRatingsHelp: () => {},
+      })
+    );
+    expect(resultsHtml).toContain('They&#x27;reallsisters');
+    expect(resultsHtml).not.toContain('They&#x27;Reallsisters');
+    expect(resultsHtml).toContain('O&#x27;Donnell');
   });
 });

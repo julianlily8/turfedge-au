@@ -10,6 +10,7 @@ import {
 } from 'lucide-react';
 import type { TodayTierFilter, TodayViewProps } from './DesktopTodayView';
 import { V1_2_LIVE_START_DATE } from '../lib/historyScope';
+import { normalizeApostropheCasing } from '../lib/plainLabels';
 import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { JockeySilk } from './JockeySilk';
 
@@ -257,7 +258,7 @@ export function MobileTodayView({
                       </div>
                       <div className="mt-0.5 text-xs font-bold text-[var(--ink)]">
                         #{dayRecap.biggestFirmingWinner.runnerNumber}{' '}
-                        {dayRecap.biggestFirmingWinner.runnerName} ({dayRecap.biggestFirmingWinner.meetingName} R
+                        {normalizeApostropheCasing(dayRecap.biggestFirmingWinner.runnerName)} ({dayRecap.biggestFirmingWinner.meetingName} R
                         {dayRecap.biggestFirmingWinner.raceNumber})
                       </div>
                       <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
@@ -351,7 +352,7 @@ export function MobileTodayView({
                                     />
                                     <div className="min-w-0">
                                       <div className="truncate text-xs font-semibold text-[var(--ink)]">
-                                        #{item.topPick.runnerNumber} {item.topPick.name}
+                                        #{item.topPick.runnerNumber} {normalizeApostropheCasing(item.topPick.name)}
                                       </div>
                                       <div className="text-[10px] tabular-nums text-[var(--ink-muted)]">
                                         ${item.topPick.liveWin.toFixed(2)} · Rated $
@@ -446,7 +447,7 @@ export function MobileTodayView({
                               />
                               <div className="min-w-0">
                                 <div className="truncate text-xs font-bold text-[var(--ink)]">
-                                  #{item.runnerNumber} {item.runnerName}
+                                  #{item.runnerNumber} {normalizeApostropheCasing(item.runnerName)}
                                 </div>
                                 <div className="text-[11px] text-[var(--ink-muted)]">
                                   {item.meetingName} R{item.raceNumber} · ${item.liveWin.toFixed(2)}
@@ -540,7 +541,7 @@ export function MobileTodayView({
                         />
                         <div className="min-w-0">
                           <div className="truncate text-xs font-bold text-[var(--ink)]">
-                            #{item.runnerNumber} {item.runnerName}
+                            #{item.runnerNumber} {normalizeApostropheCasing(item.runnerName)}
                           </div>
                           <div className="text-[11px] text-[var(--ink-muted)]">
                             {item.meetingName} R{item.raceNumber} · Mkt ${item.liveWin.toFixed(2)} · Rated $
@@ -640,7 +641,7 @@ export function MobileTodayView({
                           <div className="min-w-0">
                             <div className="flex items-center gap-1.5 leading-tight">
                               <span className="truncate text-xs font-bold text-[var(--ink)]">
-                                #{m.runnerNumber} {m.runnerName}
+                                #{m.runnerNumber} {normalizeApostropheCasing(m.runnerName)}
                               </span>
                               {m.isTopPick && (
                                 <span
@@ -777,7 +778,7 @@ export function MobileTodayView({
                                 className="block w-full rounded border border-[var(--hairline)] bg-[var(--surface-band)]/50 px-2.5 py-1.5 text-left text-[11px] leading-relaxed"
                               >
                                 <strong className="text-[var(--ink)]">
-                                  R{pm.raceNumber} #{pm.runnerNumber} {pm.runnerName}:
+                                  R{pm.raceNumber} #{pm.runnerNumber} {normalizeApostropheCasing(pm.runnerName)}:
                                 </strong>{' '}
                                 <span className="text-[var(--ink-muted)]">{pm.snippet}</span>
                               </button>

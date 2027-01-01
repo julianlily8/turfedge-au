@@ -19,6 +19,7 @@ import type {
   NextToJumpItem,
 } from '../lib/todayAnalytics';
 import { V1_2_LIVE_START_DATE, type HistoryScope } from '../lib/historyScope';
+import { normalizeApostropheCasing } from '../lib/plainLabels';
 import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { JockeySilk } from './JockeySilk';
 
@@ -337,7 +338,7 @@ export function DesktopTodayView({
                       Biggest Firming Winner
                     </div>
                     <div className="mt-1 text-sm font-bold text-[var(--ink)]">
-                      #{dayRecap.biggestFirmingWinner.runnerNumber} {dayRecap.biggestFirmingWinner.runnerName}
+                      #{dayRecap.biggestFirmingWinner.runnerNumber} {normalizeApostropheCasing(dayRecap.biggestFirmingWinner.runnerName)}
                     </div>
                     <div className="mt-0.5 text-xs tabular-nums text-[var(--ink-muted)]">
                       {dayRecap.biggestFirmingWinner.meetingName} R{dayRecap.biggestFirmingWinner.raceNumber} · $
@@ -365,7 +366,7 @@ export function DesktopTodayView({
                           className="flex w-full items-center justify-between gap-2 text-left text-xs hover:underline"
                         >
                           <span className="truncate font-semibold text-[var(--ink)]">
-                            #{hit.runnerNumber} {hit.runnerName}{' '}
+                            #{hit.runnerNumber} {normalizeApostropheCasing(hit.runnerName)}{' '}
                             <span className="font-normal text-[var(--ink-muted)]">
                               ({hit.meetingName} R{hit.raceNumber})
                             </span>
@@ -448,7 +449,7 @@ export function DesktopTodayView({
                                 />
                                 <div className="min-w-0">
                                   <div className="truncate text-xs font-semibold text-[var(--ink)]">
-                                    #{item.topPick.runnerNumber} {item.topPick.name}
+                                    #{item.topPick.runnerNumber} {normalizeApostropheCasing(item.topPick.name)}
                                   </div>
                                   <div className="text-[10px] tabular-nums text-[var(--ink-muted)]">
                                     Mkt ${item.topPick.liveWin.toFixed(2)} · Rated $
@@ -515,7 +516,7 @@ export function DesktopTodayView({
                             </span>
                             {item.topPick && (
                               <span className="text-[11px] text-[var(--ink-muted)]">
-                                · #{item.topPick.runnerNumber} {item.topPick.name}
+                                · #{item.topPick.runnerNumber} {normalizeApostropheCasing(item.topPick.name)}
                               </span>
                             )}
                           </button>
@@ -626,7 +627,7 @@ export function DesktopTodayView({
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5 leading-tight">
                                 <span className="truncate text-xs font-bold text-[var(--ink)]">
-                                  #{item.runnerNumber} {item.runnerName}
+                                  #{item.runnerNumber} {normalizeApostropheCasing(item.runnerName)}
                                 </span>
                                 {item.isTopPick && (
                                   <span className="shrink-0 rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-white">
@@ -753,7 +754,7 @@ export function DesktopTodayView({
                               <div className="min-w-0">
                                 <div className="flex items-center gap-1.5 leading-tight">
                                   <span className="truncate text-xs font-bold text-[var(--ink)]">
-                                    #{m.runnerNumber} {m.runnerName}
+                                    #{m.runnerNumber} {normalizeApostropheCasing(m.runnerName)}
                                   </span>
                                   {m.isTopPick && (
                                     <span
@@ -959,7 +960,7 @@ export function DesktopTodayView({
                                 className="block w-full rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-left text-[11.5px] leading-relaxed text-[var(--ink)] hover:border-[#0D3B4C]"
                               >
                                 <span className="font-semibold">
-                                  R{pm.raceNumber} #{pm.runnerNumber} {pm.runnerName}:
+                                  R{pm.raceNumber} #{pm.runnerNumber} {normalizeApostropheCasing(pm.runnerName)}:
                                 </span>{' '}
                                 <span className="text-[var(--ink-muted)]">{pm.snippet}</span>
                               </button>
@@ -1057,7 +1058,7 @@ export function DesktopTodayView({
                                   className="block w-full rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-left text-[11px] leading-relaxed text-[var(--ink)] hover:border-[#0D3B4C]"
                                 >
                                   <span className="font-semibold">
-                                    R{pm.raceNumber} #{pm.runnerNumber} {pm.runnerName}:
+                                    R{pm.raceNumber} #{pm.runnerNumber} {normalizeApostropheCasing(pm.runnerName)}:
                                   </span>{' '}
                                   <span className="text-[var(--ink-muted)]">{pm.snippet}</span>
                                 </button>
