@@ -92,6 +92,8 @@ def build_pre_jump_channel_yield_summary(
     yt_total_cached_sentiments: int,
     ra_cache_hits: int,
     ra_cache_misses: int,
+    news_google_blocked: bool = False,
+    news_google_skipped: int = 0,
 ) -> Dict[str, Any]:
     """Aggregate compact end-of-run yield counters for pre-jump analysis (log-only)."""
     return {
@@ -108,6 +110,8 @@ def build_pre_jump_channel_yield_summary(
             "matched_articles": int(news_matched_articles),
             "meetings_matched": int(news_meetings_matched),
             "zero_match_meetings": int(news_zero_match_meetings),
+            "google_news_blocked": bool(news_google_blocked),
+            "google_news_skipped": int(news_google_skipped),
         },
         "youtube_cached": {
             "meetings_with_urls": int(yt_meetings_with_urls),
@@ -552,6 +556,8 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
         news_matched_articles=pj_counts["news_matched_articles"],
         news_meetings_matched=pj_counts["news_meetings_matched"],
         news_zero_match_meetings=pj_counts["news_zero_match_meetings"],
+        news_google_blocked=bool(getattr(news_rss, "google_news_blocked", False)),
+        news_google_skipped=int(getattr(news_rss, "google_news_skipped_after_block", 0)),
         yt_meetings_with_urls=pj_counts["yt_meetings_with_urls"],
         yt_meetings_with_sentiments=pj_counts["yt_meetings_with_sentiments"],
         yt_total_cached_sentiments=pj_counts["yt_total_cached_sentiments"],

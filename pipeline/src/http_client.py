@@ -86,11 +86,13 @@ class PoliteHttpClient:
         params: Optional[Dict[str, Any]] = None,
         headers: Optional[Dict[str, str]] = None,
         allow_404: bool = False,
+        max_retries: Optional[int] = None,
     ) -> Optional[requests.Response]:
         host = urlparse(url).netloc.lower()
         req_headers = self._build_headers(url, headers)
+        effective_max_retries = self.max_retries if max_retries is None else max(0, int(max_retries))
 
-        for attempt in range(self.max_retries + 1):
+        for attempt in range(effective_max_retries + 1):
             self._wait_for_slot(host)
             try:
                 resp = self.session.get(
@@ -100,8 +102,8 @@ class PoliteHttpClient:
                     timeout=self.timeout_seconds,
                 )
             except (requests.Timeout, requests.ConnectionError) as exc:
-                if attempt >= self.max_retries:
-                    logger.error("HTTP network failure after %d retries for %s: %s", self.max_retries, url, exc)
+                if attempt >= effective_max_retries:
+                    logger.error("HTTP network failure after %d retries for %s: %s", effective_max_retries, url, exc)
                     raise
                 sleep_s = self.base_backoff_seconds * (2 ** attempt) + random.uniform(0.3, 1.5)
                 logger.warning("Network error for %s (%s). Backing off %.1fs...", url, exc, sleep_s)
@@ -112,7 +114,7 @@ class PoliteHttpClient:
                 return None
 
             if resp.status_code in (429, 500, 502, 503, 504):
-                if attempt >= self.max_retries:
+                if attempt >= effective_max_retries:
                     resp.raise_for_status()
                 retry_after = resp.headers.get("Retry-After")
                 if retry_after and retry_after.isdigit():
@@ -124,7 +126,7 @@ class PoliteHttpClient:
                     resp.status_code,
                     host,
                     attempt + 1,
-                    self.max_retries,
+                    effective_max_retries,
                     sleep_s,
                 )
                 time.sleep(sleep_s)
@@ -153,8 +155,15 @@ class PoliteHttpClient:
         params: Optional[Dict[str, Any]] = None,
         headers: Optional[Dict[str, str]] = None,
         allow_404: bool = False,
+        max_retries: Optional[int] = None,
     ) -> Optional[str]:
-        resp = self.get(url, params=params, headers=headers, allow_404=allow_404)
+        resp = self.get(
+            url,
+            params=params,
+            headers=headers,
+            allow_404=allow_404,
+            max_retries=max_retries,
+        )
         if resp is None:
             return None
         return resp.text

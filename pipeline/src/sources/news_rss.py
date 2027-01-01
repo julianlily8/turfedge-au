@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import email.utils
 import html
+import inspect
 import logging
 import re
 import xml.etree.ElementTree as ET
@@ -588,17 +589,132 @@ def load_archived_pre_race_intel(
     return valid_rss, valid_yt
 
 
+_GN_STATUS_429_RE = re.compile(
+    r"(?:\bhttp[^\s]*\s+429\b|\bstatus[^0-9]*429\b|\b429\s+client\s+error\b|\btoo\s+many\s+requests\b)",
+    re.IGNORECASE,
+)
+_GN_STATUS_503_RE = re.compile(
+    r"(?:\bhttp[^\s]*\s+503\b|\bstatus[^0-9]*503\b|\b503\s+server\s+error\b|\bservice\s+unavailable\b)",
+    re.IGNORECASE,
+)
+
+
+def _extract_google_news_throttle_status(exc: Exception) -> Optional[int]:
+    """Return 429 or 503 if `exc` represents a Google News rate-limit/service-unavailable response, else None."""
+    resp = getattr(exc, "response", None)
+    status_code = getattr(resp, "status_code", None)
+    if status_code in (429, 503):
+        return int(status_code)
+    msg = str(exc)
+    if _GN_STATUS_429_RE.search(msg):
+        return 429
+    if _GN_STATUS_503_RE.search(msg):
+        return 503
+    return None
+
+
+def _callable_accepts_kwarg(fn: Any, kwarg_name: str) -> bool:
+    """Return True if `fn` accepts `kwarg_name` explicitly or via `**kwargs`."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind == inspect.Parameter.VAR_KEYWORD or param.name == kwarg_name:
+            return True
+    return False
+
+
 class NewsRssSource:
     """
     Zero-key reputable Australian racing news RSS/Atom aggregator.
     Strictly allowlisted to racing.com, punters.com.au, racenet.com.au,
     justhorseracing.com.au, smh.com.au/sport/racing, theage.com.au/sport/racing, and breednet.com.au.
     Enforces strict pubDate < cutoff_utc and post-race wrap exclusion for zero lookahead bias.
+    Includes a run-scoped host circuit-breaker for `news.google.com` (`1x HTTP 429` or `2x consecutive HTTP 503`)
+    so Google News throttling fast-fails without stalling pre-jump/ingest windows while direct RSS feeds
+    and archived articles continue uninterrupted.
     """
 
-    def __init__(self, http: PoliteHttpClient) -> None:
+    def __init__(
+        self,
+        http: PoliteHttpClient,
+        google_news_503_threshold: int = 2,
+    ) -> None:
         self.http = http
         self.last_matched_articles: List[Dict[str, Any]] = []
+        self.google_news_blocked: bool = False
+        self.google_news_block_reason: Optional[str] = None
+        self.google_news_skipped_after_block: int = 0
+        self.google_news_requests_made: int = 0
+        self._google_news_consecutive_503: int = 0
+        self._google_news_503_threshold: int = max(1, int(google_news_503_threshold))
+        self._google_news_block_logged: bool = False
+
+    def telemetry_summary(self) -> Dict[str, Any]:
+        return {
+            "google_news_blocked": self.google_news_blocked,
+            "google_news_skipped_after_block": self.google_news_skipped_after_block,
+            "google_news_requests_made": self.google_news_requests_made,
+            "google_news_block_reason": self.google_news_block_reason,
+        }
+
+    def _trip_google_news_breaker(self, context_label: str, reason: str) -> None:
+        self.google_news_blocked = True
+        if not self.google_news_block_reason:
+            self.google_news_block_reason = reason
+        if not self._google_news_block_logged:
+            self._google_news_block_logged = True
+            logger.info(
+                "Google News RSS throttled/unavailable (%s) during %s — "
+                "short-circuiting remaining news.google.com queries for this run "
+                "(google_news_blocked=true); direct RSS & archived articles remain active.",
+                reason,
+                context_label,
+            )
+
+    def _fetch_google_news_xml(self, gn_url: str, context_label: str) -> Optional[str]:
+        """Fetch a `news.google.com` RSS query with `max_retries=0` fast-fail and run-scoped circuit-breaker."""
+        if self.google_news_blocked:
+            self.google_news_skipped_after_block += 1
+            return None
+
+        self.google_news_requests_made += 1
+        req_kwargs: Dict[str, Any] = {
+            "headers": {"Accept": "application/rss+xml, application/xml, text/xml, */*"},
+            "allow_404": True,
+        }
+        if _callable_accepts_kwarg(self.http.get_text, "max_retries"):
+            req_kwargs["max_retries"] = 0
+
+        try:
+            xml_text = self.http.get_text(gn_url, **req_kwargs)
+            self._google_news_consecutive_503 = 0
+            return xml_text
+        except Exception as exc:
+            throttle_status = _extract_google_news_throttle_status(exc)
+            if throttle_status == 429:
+                self._trip_google_news_breaker(context_label, f"HTTP 429: {exc}")
+                return None
+            if throttle_status == 503:
+                self._google_news_consecutive_503 += 1
+                if self._google_news_consecutive_503 >= self._google_news_503_threshold:
+                    self._trip_google_news_breaker(
+                        context_label,
+                        f"{self._google_news_consecutive_503}x consecutive HTTP 503: {exc}",
+                    )
+                else:
+                    logger.info(
+                        "Google News RSS returned transient HTTP 503 (%d/%d) during %s; "
+                        "direct RSS & archived articles remain active.",
+                        self._google_news_consecutive_503,
+                        self._google_news_503_threshold,
+                        context_label,
+                    )
+                return None
+            self._google_news_consecutive_503 = 0
+            logger.warning("Google News RSS fetch failed for %s: %s", context_label, exc)
+            return None
 
     def fetch_daily_articles(
         self,
@@ -610,7 +726,7 @@ class NewsRssSource:
         anchor = (cutoff_utc or datetime.now(timezone.utc)).astimezone(timezone.utc)
         all_articles: List[Dict[str, Any]] = []
 
-        # 1) Direct allowlisted publisher RSS feeds
+        # 1) Direct allowlisted publisher RSS feeds (always independent of news.google.com breaker)
         for label, url in DIRECT_RSS_FEEDS:
             try:
                 xml_text = self.http.get_text(
@@ -636,23 +752,16 @@ class NewsRssSource:
         date_scope = f" after:{prev_day_utc} before:{next_day_utc}" if historical else f" before:{next_day_utc}"
         q_broad = f"({GOOGLE_NEWS_SITE_FILTER}) (tips OR preview OR trackwork OR trial OR barrier OR gear OR market){date_scope}"
         gn_url = f"https://news.google.com/rss/search?q={quote_plus(q_broad)}&hl=en-AU&gl=AU&ceid=AU:en"
-        try:
-            xml_text = self.http.get_text(
-                gn_url,
-                headers={"Accept": "application/rss+xml, application/xml, text/xml, */*"},
-                allow_404=True,
+        xml_text = self._fetch_google_news_xml(gn_url, context_label="broad daily query")
+        if xml_text:
+            parsed = parse_racing_rss_feed(
+                xml_text,
+                feed_label="AU Turf Press RSS",
+                cutoff_utc=anchor,
+                lookback_hours=lookback_hours,
+                racing_scoped_feed=True,
             )
-            if xml_text:
-                parsed = parse_racing_rss_feed(
-                    xml_text,
-                    feed_label="AU Turf Press RSS",
-                    cutoff_utc=anchor,
-                    lookback_hours=lookback_hours,
-                    racing_scoped_feed=True,
-                )
-                all_articles.extend(parsed)
-        except Exception as exc:
-            logger.warning("Allowlisted broad racing RSS fetch failed: %s", exc)
+            all_articles.extend(parsed)
 
         logger.info("Fetched %d pre-cutoff allowlisted AU turf RSS article(s) (cutoff < %s).", len(all_articles), anchor.isoformat())
         return all_articles
@@ -693,24 +802,17 @@ class NewsRssSource:
                 if q_idx > 0 and venue_hits_total >= 4:
                     break
                 gn_url = f"https://news.google.com/rss/search?q={quote_plus(q_venue)}&hl=en-AU&gl=AU&ceid=AU:en"
-                try:
-                    xml_text = self.http.get_text(
-                        gn_url,
-                        headers={"Accept": "application/rss+xml, application/xml, text/xml, */*"},
-                        allow_404=True,
+                xml_text = self._fetch_google_news_xml(gn_url, context_label=f"{venue_clean} q{q_idx + 1}")
+                if xml_text:
+                    venue_articles = parse_racing_rss_feed(
+                        xml_text,
+                        feed_label=f"AU Turf Press ({venue_clean})",
+                        cutoff_utc=anchor,
+                        lookback_hours=lookback_hours,
+                        racing_scoped_feed=True,
                     )
-                    if xml_text:
-                        venue_articles = parse_racing_rss_feed(
-                            xml_text,
-                            feed_label=f"AU Turf Press ({venue_clean})",
-                            cutoff_utc=anchor,
-                            lookback_hours=lookback_hours,
-                            racing_scoped_feed=True,
-                        )
-                        venue_hits_total += len(venue_articles)
-                        combined_pool.extend(venue_articles)
-                except Exception as exc:
-                    logger.warning("Meeting-scoped RSS fetch failed for %s: %s", venue_clean, exc)
+                    venue_hits_total += len(venue_articles)
+                    combined_pool.extend(venue_articles)
 
         matched = match_articles_to_meeting(
             combined_pool,
