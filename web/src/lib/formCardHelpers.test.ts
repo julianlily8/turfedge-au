@@ -3,6 +3,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import {
   buildBioSummary,
+  buildRaceRestrictionPills,
   cleanSpeedmapData,
   computeCareerSummary,
   computeRacePace,
@@ -504,7 +505,7 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
     expect(dHtml).toContain('Debutant with blinkers applied.');
     expect(dHtml).not.toContain('Debutante');
 
-    // FullFormCard: no redundant bottom "Full Breakdown →", dynamic md:col-span-5, and Today: 3rd Up badge
+    // FullFormCard: no redundant bottom "Full Breakdown →", uniform 3×5 grid (zero col-span-5), header Rating, inline Prep strip, and Today: 3rd Up badge
     const thirdUpRunner = makeRunner({
       runner_number: 5,
       name: 'Third Up Runner',
@@ -522,8 +523,107 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
     );
     expect(ffHtml).toContain('Model Breakdown →');
     expect(ffHtml).not.toContain('Full Breakdown →');
-    expect(ffHtml).toContain('md:col-span-5');
+    expect(ffHtml).toContain('md:grid-cols-5');
+    expect(ffHtml).not.toContain('col-span-5');
+    expect(ffHtml).toContain('data-testid="full-form-rating-badge"');
+    expect(ffHtml).toContain('data-testid="prep-strip"');
     expect(ffHtml).toContain('Today: 3rd Up');
+  });
+
+  it('splits age, sex, and class pills cleanly in buildRaceRestrictionPills with deduplication and honest named-cup fallbacks', () => {
+    const structured = buildRaceRestrictionPills({
+      type: 'race',
+      date: '2026-12-20',
+      track: 'SANH',
+      age_restriction: '3YO',
+      sex_restriction: 'F&M',
+      class_code: 'BM62',
+    });
+    expect(structured).toMatchObject({
+      agePill: '3YO',
+      sexPill: 'F&M',
+      classPill: 'BM62',
+      isRawFallback: false,
+    });
+
+    // Legacy class_label deduplication (no [F&M] [F&M BM62])
+    const legacyFm = buildRaceRestrictionPills({
+      type: 'race',
+      date: '2026-12-15',
+      track: 'RAND',
+      class_label: 'F&M BM62',
+    });
+    expect(legacyFm).toMatchObject({
+      agePill: null,
+      sexPill: 'F&M',
+      classPill: 'BM62',
+    });
+
+    const legacy3yo = buildRaceRestrictionPills({
+      type: 'race',
+      date: '2026-12-15',
+      track: 'FLEM',
+      class_label: '3YO MDN',
+    });
+    expect(legacy3yo).toMatchObject({
+      agePill: '3YO',
+      sexPill: null,
+      classPill: 'MDN',
+    });
+
+    const legacy2yoCg = buildRaceRestrictionPills({
+      type: 'race',
+      date: '2026-12-15',
+      track: 'CAUL',
+      class_label: '2YO C&G BM70',
+    });
+    expect(legacy2yoCg).toMatchObject({
+      agePill: '2YO',
+      sexPill: 'C&G',
+      classPill: 'BM70',
+    });
+
+    // Open start omits blank age/sex pills completely
+    const openStart = buildRaceRestrictionPills({
+      type: 'race',
+      date: '2026-12-15',
+      track: 'GEEL',
+      class_code: 'CL1',
+    });
+    expect(openStart).toMatchObject({
+      agePill: null,
+      sexPill: null,
+      classPill: 'CL1',
+    });
+
+    // Regional qualifier stays attached to classPill while sex separates cleanly
+    const provStart = buildRaceRestrictionPills({
+      type: 'race',
+      date: '2026-12-15',
+      track: 'KGR',
+      sex_restriction: 'F&M',
+      class_code: 'CL1',
+      qualifiers: ['PROV'],
+    });
+    expect(provStart).toMatchObject({
+      agePill: null,
+      sexPill: 'F&M',
+      classPill: 'PROV CL1',
+    });
+
+    // Named cup/feature fallback preserved honestly with zero fabricated grades
+    const namedCup = buildRaceRestrictionPills({
+      type: 'race',
+      date: '2026-12-15',
+      track: 'ALB',
+      class_raw: 'GRANDSTAND CUP',
+    });
+    expect(namedCup).toMatchObject({
+      agePill: null,
+      sexPill: null,
+      classPill: 'GRANDSTAND CUP',
+      isRawFallback: true,
+    });
   });
 
   it('renders Rated InfoPopover on MobileRaceView and shows mobile class pill + touch-accessible BM vs 0-XX info in RecentStartsList', () => {

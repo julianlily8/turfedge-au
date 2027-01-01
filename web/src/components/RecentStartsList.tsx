@@ -15,6 +15,7 @@ import {
 } from '../lib/plainLabels';
 import {
   buildRaLongFormUrl,
+  buildRaceRestrictionPills,
   expandVenueCode,
   formatOrdinalPosition,
   formatRecentStartClassDisplay,
@@ -249,7 +250,7 @@ export function RecentStartsList({
                           : null;
                       const marginText = formatStartMarginDisplay(st.margin_l, st.finish_pos);
                       const trackCondText = st.track_condition ? formatTrackCondition(st.track_condition) : null;
-                      const clsDisplay = !isTrial ? formatRecentStartClassDisplay(st) : null;
+                      const restrictionPills = !isTrial ? buildRaceRestrictionPills(st) : null;
                       const spShort =
                         st.starting_price !== undefined && st.starting_price > 1
                           ? `$${st.starting_price.toFixed(2)}`
@@ -314,23 +315,41 @@ export function RecentStartsList({
                                 {trackCondText}
                               </span>
                             )}
-                            {clsDisplay && (
-                              <span className="inline-flex shrink-0 items-center gap-0.5">
-                                <span
-                                  data-testid="recent-start-class-pill"
-                                  title={clsDisplay.tooltip}
-                                  className={`inline-block max-w-[130px] truncate rounded px-1 py-0.5 text-[10px] font-medium sm:max-w-none ${
-                                    clsDisplay.isRawFallback
-                                      ? 'border border-dashed border-[var(--hairline)] bg-[var(--surface)] italic text-[var(--ink-muted)]'
-                                      : 'bg-[var(--surface-band)] text-[var(--ink-muted)]'
-                                  }`}
-                                >
-                                  {clsDisplay.pillText}
-                                </span>
-                                {!(expandableDetails && hasDetailCells) && clsDisplay.tooltip && (
+                            {restrictionPills && (
+                              <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
+                                {restrictionPills.agePill && (
+                                  <span
+                                    data-testid="recent-start-age-pill"
+                                    className="inline-block rounded bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)]"
+                                  >
+                                    {restrictionPills.agePill}
+                                  </span>
+                                )}
+                                {restrictionPills.sexPill && (
+                                  <span
+                                    data-testid="recent-start-sex-pill"
+                                    className="inline-block rounded bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)]"
+                                  >
+                                    {restrictionPills.sexPill}
+                                  </span>
+                                )}
+                                {restrictionPills.classPill && (
+                                  <span
+                                    data-testid="recent-start-class-pill"
+                                    title={restrictionPills.tooltip}
+                                    className={`inline-block max-w-[130px] truncate rounded px-1.5 py-0.5 text-[10px] leading-none sm:max-w-none ${
+                                      restrictionPills.isRawFallback
+                                        ? 'border border-dashed border-[var(--hairline)] bg-[var(--surface)] italic font-medium text-[var(--ink-muted)]'
+                                        : 'bg-[#0D3B4C]/10 font-semibold text-[var(--ink)] dark:bg-sky-400/15 dark:text-sky-100'
+                                    }`}
+                                  >
+                                    {restrictionPills.classPill}
+                                  </span>
+                                )}
+                                {!(expandableDetails && hasDetailCells) && restrictionPills.tooltip && (
                                   <InfoPopover
                                     label="Class condition explained"
-                                    content={clsDisplay.tooltip}
+                                    content={restrictionPills.tooltip}
                                   />
                                 )}
                               </span>

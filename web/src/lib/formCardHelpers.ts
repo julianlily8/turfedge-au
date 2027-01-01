@@ -8,8 +8,23 @@ export interface CleanSpeedmap {
   hasData: boolean;
 }
 
+export interface RaceRestrictionPills {
+  /** Age restriction micro-pill (e.g. '2YO', '3YO', '3YO+') or null for open-age starts */
+  agePill: string | null;
+  /** Sex restriction micro-pill (e.g. 'F&M', 'C&G', 'Fillies', 'Mares') or null for open-sex starts */
+  sexPill: string | null;
+  /** Primary class pill (including regional qualifier such as 'PROV CL1' or raw named feature) */
+  classPill: string | null;
+  /** Full descriptive label for expanded detail cell */
+  detailText: string;
+  /** Helpful tooltip explaining BM vs 0-XX rating band, qualifiers, or full custom race name */
+  tooltip?: string;
+  /** True when rendered from unclassified `class_raw` fallback */
+  isRawFallback: boolean;
+}
+
 export interface RecentStartClassDisplay {
-  /** Compact pill text shown inline (e.g. '3YO HCP', 'F&M BM64', '0-55', or truncated class_raw fallback) */
+  /** Compact combined text (e.g. '3YO HCP', 'F&M BM64', '0-55', or truncated class_raw fallback) */
   pillText: string;
   /** Full descriptive label for expanded detail cell */
   detailText: string;
@@ -19,49 +34,57 @@ export interface RecentStartClassDisplay {
   isRawFallback: boolean;
 }
 
-/**
- * Formats structured class/age/sex/qualifier fields (and normalizes legacy `class_label` rows)
- * consistently across Desktop & Mobile Recent Starts.
- * Never collapses `0-55` into `BM55` — explains the distinction cleanly via tooltip.
- */
-export function formatRecentStartClassDisplay(st: RecentStart): RecentStartClassDisplay | null {
-  const cleanSpaceBand = (s: string) => s.replace(/\b0\s*-\s*(\d{2})\b/g, '0-$1').replace(/\s+/g, ' ').trim();
-  const code = cleanSpaceBand(st.class_code || '');
-  const age = (st.age_restriction || '').trim();
-  const sex = (st.sex_restriction || '').trim();
-  const quals = Array.isArray(st.qualifiers) ? st.qualifiers.filter(Boolean) : [];
-  const rawName = (st.class_raw || '').trim();
-  const legacy = cleanSpaceBand(st.class_label || '');
+const AGE_TOKEN_RE = /(?<![A-Za-z0-9])(2YO\s*&\s*3YO|2\s*&\s*3YO|[2345]YO\+?|2Y|3Y|4Y|5Y)(?![A-Za-z0-9])/i;
+const SEX_TOKEN_RE = /\b(F\s*&\s*M|C\s*&\s*G|E\s*&\s*G|FILLIES|MARES|COLTS|GELDINGS)\b/i;
 
-  let pillText = '';
-  let detailText = '';
-  let isRawFallback = false;
+function normalizeAgeToken(raw?: string | null): string | null {
+  const s = (raw || '').trim();
+  if (!s) return null;
+  const compact = s.replace(/\s+/g, '').toUpperCase();
+  if (compact === '2YO&3YO' || compact === '2&3YO') return '2&3YO';
+  if (/^[2345]Y$/.test(compact)) return `${compact}O`;
+  if (/^[2345]YO\+?$/.test(compact)) return compact;
+  return s;
+}
 
-  if (code) {
-    const regionQ = quals.find((q) => q === 'MID' || q === 'PROV' || q === 'CTRY' || q === 'HWY');
-    const parts = [regionQ, age, sex, code].filter(Boolean);
-    pillText = parts.join(' ');
-    const extraQuals = quals.filter((q) => q !== regionQ);
-    detailText = extraQuals.length > 0 ? `${pillText} (${extraQuals.join(', ')})` : pillText;
-  } else if (legacy) {
-    pillText = legacy;
-    detailText = legacy;
-  } else if (rawName) {
-    isRawFallback = true;
-    pillText = rawName.length > 18 ? `${rawName.slice(0, 17).trimEnd()}…` : rawName;
-    detailText = rawName;
-  } else {
-    return null;
-  }
+function normalizeSexToken(raw?: string | null): string | null {
+  const s = (raw || '').trim();
+  if (!s) return null;
+  const compact = s.replace(/\s+/g, '').toUpperCase();
+  if (compact === 'F&M') return 'F&M';
+  if (compact === 'C&G') return 'C&G';
+  if (compact === 'E&G') return 'E&G';
+  if (compact === 'FILLIES') return 'Fillies';
+  if (compact === 'MARES') return 'Mares';
+  if (compact === 'COLTS') return 'Colts';
+  if (compact === 'GELDINGS') return 'Geldings';
+  return s;
+}
 
+function stripTokenOnce(text: string, re: RegExp): { stripped: string; matched: string | null } {
+  const m = text.match(re);
+  if (!m) return { stripped: text, matched: null };
+  const stripped = text
+    .replace(re, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[-·/\s]+|[-·/\s]+$/g, '')
+    .trim();
+  return { stripped, matched: m[1] };
+}
+
+function buildClassTooltip(
+  combinedLabel: string,
+  rawName: string,
+  isRawFallback: boolean
+): string | undefined {
   const tooltipBits: string[] = [];
   if (isRawFallback && rawName) {
     tooltipBits.push(`Named race: ${rawName}`);
-  } else if (rawName && rawName.toLowerCase() !== pillText.toLowerCase()) {
+  } else if (rawName && rawName.toLowerCase() !== combinedLabel.toLowerCase()) {
     tooltipBits.push(`Official condition: ${rawName}`);
   }
-  const bandMatch = pillText.match(/\b0-(\d{2})\b/);
-  const bmMatch = pillText.match(/\bBM(\d{2,3})\b/i);
+  const bandMatch = combinedLabel.match(/\b0-(\d{2})\b/);
+  const bmMatch = combinedLabel.match(/\bBM(\d{2,3})\b/i);
   if (bandMatch) {
     tooltipBits.push(
       `0-${bandMatch[1]}: Max-rating band (horses rated ${bandMatch[1]} or below) — distinct from BM${bandMatch[1]} which has no upper cap.`
@@ -70,29 +93,133 @@ export function formatRecentStartClassDisplay(st: RecentStart): RecentStartClass
     tooltipBits.push(
       `BM${bmMatch[1]}: Benchmark ${bmMatch[1]} handicap (higher-rated horses may still enter with extra weight — unlike 0-${bmMatch[1]} max-rating bands).`
     );
-  } else if (/\bRL\b/.test(pillText)) {
+  } else if (/\bRL\b/.test(combinedLabel)) {
     tooltipBits.push(
       'RL: Restricted Listed race (distinct from open Listed / LR black-type races).'
     );
-  } else if (/\b(?:LR|Listed)\b/i.test(pillText)) {
+  } else if (/\b(?:LR|Listed)\b/i.test(combinedLabel)) {
     tooltipBits.push(
       'Listed (LR): Open Listed black-type race (one tier below Group 3 — distinct from Restricted Listed / RL).'
     );
-  } else if (/\bWESTSPEED\s+PLAT\b/i.test(pillText)) {
+  } else if (/\bWESTSPEED\s+PLAT\b/i.test(combinedLabel)) {
     tooltipBits.push(
       'Westspeed Platinum: WA restricted-scheme race for Westspeed Platinum-nominated horses.'
     );
-  } else if (/\b0MWLY\b/i.test(pillText)) {
+  } else if (/\b0MWLY\b/i.test(combinedLabel)) {
     tooltipBits.push(
       '0MWLY: No Metropolitan Wins in the Last Year (WA restricted-class race).'
     );
   }
+  return tooltipBits.length > 0 ? tooltipBits.join(' · ') : undefined;
+}
+
+/**
+ * Splits a recent start's race restriction & class tokens into separate, deduplicated pills
+ * in Australian reading order: `[age]` -> `[sex]` -> `[class]` (e.g. `[3YO]` `[F&M]` `[BM62]`).
+ * - Open-age / open-sex starts return `agePill: null` / `sexPill: null` (zero blank pills).
+ * - Deduplicates legacy `class_label` rows (e.g. `F&M BM62` -> `sexPill: 'F&M'`, `classPill: 'BM62'`).
+ * - Regional qualifiers (`MID`, `PROV`, `CTRY`, `HWY`) remain attached to `classPill` (e.g. `PROV CL1`).
+ * - Ungraded named cups/features (`class_raw` only) are preserved honestly without fabricating grades.
+ */
+export function buildRaceRestrictionPills(st: RecentStart): RaceRestrictionPills | null {
+  const cleanSpaceBand = (s: string) => s.replace(/\b0\s*-\s*(\d{2})\b/g, '0-$1').replace(/\s+/g, ' ').trim();
+  const code = cleanSpaceBand(st.class_code || '');
+  let agePill = normalizeAgeToken(st.age_restriction);
+  let sexPill = normalizeSexToken(st.sex_restriction);
+  const quals = Array.isArray(st.qualifiers) ? st.qualifiers.filter(Boolean) : [];
+  const rawName = (st.class_raw || '').trim();
+  const legacy = cleanSpaceBand(st.class_label || '');
+
+  let classPill: string | null = null;
+  let detailText = '';
+  let isRawFallback = false;
+
+  const extractAndStripFromCore = (input: string): string => {
+    let working = input;
+    const ageRes = stripTokenOnce(working, AGE_TOKEN_RE);
+    if (ageRes.matched) {
+      if (!agePill) {
+        if (ageRes.stripped.length > 0) {
+          agePill = normalizeAgeToken(ageRes.matched);
+          working = ageRes.stripped;
+        }
+      } else {
+        working = ageRes.stripped;
+      }
+    }
+    const sexRes = stripTokenOnce(working, SEX_TOKEN_RE);
+    if (sexRes.matched) {
+      if (!sexPill) {
+        if (sexRes.stripped.length > 0) {
+          sexPill = normalizeSexToken(sexRes.matched);
+          working = sexRes.stripped;
+        }
+      } else {
+        working = sexRes.stripped;
+      }
+    }
+    return working.trim();
+  };
+
+  if (code) {
+    const regionQ = quals.find((q) => q === 'MID' || q === 'PROV' || q === 'CTRY' || q === 'HWY');
+    const coreClass = extractAndStripFromCore(code);
+    const classParts = [regionQ, coreClass].filter(Boolean);
+    classPill = classParts.length > 0 ? classParts.join(' ') : null;
+    const combined = [agePill, sexPill, classPill].filter(Boolean).join(' ');
+    const extraQuals = quals.filter((q) => q !== regionQ);
+    detailText = extraQuals.length > 0 ? `${combined} (${extraQuals.join(', ')})` : combined;
+  } else if (legacy) {
+    const coreClass = extractAndStripFromCore(legacy);
+    classPill = coreClass || null;
+    detailText = [agePill, sexPill, classPill].filter(Boolean).join(' ');
+  } else if (rawName) {
+    isRawFallback = true;
+    // Strip only already-structured age/sex tokens to avoid double-printing; never fabricate grades
+    let displayRaw = rawName;
+    if (agePill) {
+      const strippedAge = stripTokenOnce(displayRaw, AGE_TOKEN_RE).stripped;
+      if (strippedAge) displayRaw = strippedAge;
+    }
+    if (sexPill) {
+      const strippedSex = stripTokenOnce(displayRaw, SEX_TOKEN_RE).stripped;
+      if (strippedSex) displayRaw = strippedSex;
+    }
+    classPill = displayRaw.length > 18 ? `${displayRaw.slice(0, 17).trimEnd()}…` : displayRaw;
+    detailText = rawName;
+  } else if (agePill || sexPill) {
+    detailText = [agePill, sexPill].filter(Boolean).join(' ');
+  } else {
+    return null;
+  }
+
+  const combinedForTooltip = [agePill, sexPill, classPill].filter(Boolean).join(' ');
+  const tooltip = buildClassTooltip(combinedForTooltip, rawName, isRawFallback);
 
   return {
-    pillText,
+    agePill,
+    sexPill,
+    classPill,
     detailText,
-    tooltip: tooltipBits.length > 0 ? tooltipBits.join(' · ') : undefined,
+    tooltip,
     isRawFallback,
+  };
+}
+
+/**
+ * Formats structured class/age/sex/qualifier fields (and normalizes legacy `class_label` rows)
+ * consistently across Desktop & Mobile Recent Starts.
+ * Never collapses `0-55` into `BM55` — explains the distinction cleanly via tooltip.
+ */
+export function formatRecentStartClassDisplay(st: RecentStart): RecentStartClassDisplay | null {
+  const pills = buildRaceRestrictionPills(st);
+  if (!pills) return null;
+  const pillText = [pills.agePill, pills.sexPill, pills.classPill].filter(Boolean).join(' ');
+  return {
+    pillText,
+    detailText: pills.detailText,
+    tooltip: pills.tooltip,
+    isRawFallback: pills.isRawFallback,
   };
 }
 

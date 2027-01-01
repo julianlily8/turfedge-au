@@ -7,6 +7,7 @@ import { FullFormCard, sanitizeGearLabel } from './FullFormCard';
 import { InfoPopover } from './InfoPopover';
 import { MobileModelView } from './MobileModelView';
 import { MobileTodayView } from './MobileTodayView';
+import { RecentStartsList } from './RecentStartsList';
 import { RunnerAuditDrawer } from './RunnerAuditDrawer';
 import { TabToday } from './TabToday';
 import { TrackedExoticsAccordion } from './TrackedExoticsAccordion';
@@ -340,6 +341,131 @@ describe('FullFormCard gear sanitization', () => {
     );
     expect(html).toContain('Gear: Tongue Tie');
     expect(html).not.toContain('Gear: [Tongue Tie]');
+  });
+
+  it('renders header Formline Rating, inline Prep strip (omitting absent 3rd Up), and uniform 3x5 grid ordering', () => {
+    const race = makeRace({ date: '2026-12-31', model_version: 'v1.2' });
+    const baseRunner = {
+      ...race.scored_runners[0],
+      gear: '[Tongue Tie]',
+      composite_score: 62.4,
+      rated_price: 4.08,
+      form_stats: {
+        first_up: '3: 1-1-0',
+        second_up: '2: 0-1-1',
+        track: '2: 1-0-0',
+        distance: '4: 2-1-0',
+        track_distance: '1: 1-0-0',
+        firm: '0: 0-0-0',
+        good: '5: 2-1-1',
+        soft: '2: 0-1-0',
+        heavy: '1: 0-0-0',
+        synthetic: '0: 0-0-0',
+      },
+    };
+    const htmlNoThird = renderToStaticMarkup(
+      createElement(FullFormCard, {
+        runner: baseRunner,
+        race,
+        trackCondition: 'Good 4',
+        onOpenBreakdown: () => {},
+      })
+    );
+
+    expect(htmlNoThird).toContain('data-testid="full-form-rating-badge"');
+    expect(htmlNoThird).toContain('Formline Rating 62 / 100 · Rated $4.08');
+    expect(htmlNoThird).toContain('data-testid="prep-strip"');
+    expect(htmlNoThird).toContain('data-testid="prep-item-first_up"');
+    expect(htmlNoThird).toContain('data-testid="prep-item-second_up"');
+    expect(htmlNoThird).not.toContain('data-testid="prep-item-third_up"');
+    expect(htmlNoThird).toContain('grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-5');
+    expect(htmlNoThird).not.toContain('col-span-5');
+    expect(htmlNoThird).not.toContain('col-span-2');
+    expect(htmlNoThird).toContain('Gear: Tongue Tie');
+
+    // Verify exact 3x5 row ordering: Row 1 (Win %) -> Row 2 (Trk/Dist) -> Row 3 (Firm)
+    const winIdx = htmlNoThird.indexOf('data-testid="stat-tile-win"');
+    const trkDistIdx = htmlNoThird.indexOf('data-testid="stat-tile-trk_dist"');
+    const firmIdx = htmlNoThird.indexOf('data-testid="stat-tile-firm"');
+    expect(winIdx).toBeGreaterThan(-1);
+    expect(trkDistIdx).toBeGreaterThan(winIdx);
+    expect(firmIdx).toBeGreaterThan(trkDistIdx);
+
+    // When 3rd Up IS populated, inline Prep strip shows it cleanly
+    const htmlWithThird = renderToStaticMarkup(
+      createElement(FullFormCard, {
+        runner: {
+          ...baseRunner,
+          form_stats: { ...baseRunner.form_stats, third_up: '2: 1-0-1' },
+        },
+        race,
+        trackCondition: 'Good 4',
+        onOpenBreakdown: () => {},
+      })
+    );
+    expect(htmlWithThird).toContain('data-testid="prep-item-third_up"');
+    expect(htmlWithThird).toContain('2: 1-0-1');
+  });
+});
+
+describe('RecentStartsList separate Age/Sex/Class pills', () => {
+  it('renders [3YO] and [F&M] ahead of [BM62] as separate spans with zero duplicate F&M BM62 and omits empty pills on open starts', () => {
+    const race = makeRace({ date: '2026-12-31', model_version: 'v1.2' });
+    const runner = {
+      ...race.scored_runners[0],
+      recent_history: [
+        {
+          type: 'race' as const,
+          date: '2026-12-20',
+          track: 'SANH',
+          distance_m: 1400,
+          track_condition: 'Good 4',
+          age_restriction: '3YO',
+          sex_restriction: 'F&M',
+          class_code: 'BM62',
+          class_label: '3YO F&M BM62',
+          finish_pos: 1,
+          field_size: 10,
+          margin_l: 0.5,
+        },
+        {
+          type: 'race' as const,
+          date: '2026-12-06',
+          track: 'FLEM',
+          distance_m: 1400,
+          track_condition: 'Good 4',
+          class_code: 'CL1',
+          finish_pos: 3,
+          field_size: 12,
+          margin_l: 1.4,
+        },
+      ],
+    };
+
+    const html = renderToStaticMarkup(
+      createElement(RecentStartsList, {
+        runner,
+        raceDateIso: '2026-12-31',
+        singleLineDesktop: true,
+        expandableDetails: true,
+      })
+    );
+
+    const ageIdx = html.indexOf('data-testid="recent-start-age-pill"');
+    const sexIdx = html.indexOf('data-testid="recent-start-sex-pill"');
+    const clsIdx = html.indexOf('data-testid="recent-start-class-pill"');
+    expect(ageIdx).toBeGreaterThan(-1);
+    expect(sexIdx).toBeGreaterThan(ageIdx);
+    expect(clsIdx).toBeGreaterThan(sexIdx);
+    expect(html).toContain('>3YO<');
+    expect(html).toContain('>F&amp;M<');
+    expect(html).toContain('>BM62<');
+    expect(html).not.toContain('>F&amp;M BM62<');
+    expect(html).not.toContain('>3YO F&amp;M BM62<');
+    // Only 1 age pill & 1 sex pill rendered (open CL1 start omits both)
+    expect(html.match(/data-testid="recent-start-age-pill"/g)).toHaveLength(1);
+    expect(html.match(/data-testid="recent-start-sex-pill"/g)).toHaveLength(1);
+    expect(html.match(/data-testid="recent-start-class-pill"/g)).toHaveLength(2);
   });
 });
 

@@ -73,19 +73,12 @@ export function FullFormCard({
   const jckyHorseVal = formatStatBucket(runner.past_performance_stats?.jockey);
   const jckyTrnrVal = formatStatBucket(runner.jockey_stats?.trainer);
 
+  const firstUpVal = formatFormStatValue(fs?.first_up);
+  const secondUpVal = formatFormStatValue(fs?.second_up);
   const thirdUpVal = formatFormStatValue(fs?.third_up);
   const fourthUpVal = formatFormStatValue(fs?.fourth_up);
-  const hasThirdUpTile = thirdUpVal !== '—';
-  const hasFourthUpTile = fourthUpVal !== '—';
-  const extraPrepCount = (hasThirdUpTile ? 1 : 0) + (hasFourthUpTile ? 1 : 0);
-  // Dynamically fill the entire bottom row cleanly on BOTH 6-col desktop and 4-col mobile!
-  // Preceding desktop slots: 12 (rows 1-2) + 7 + extraPrepCount = 19 + extraPrepCount -> remaining cols = 6 - ((19 + extra) % 6)
-  // extra=0 -> 19 -> rem 1 -> md:col-span-5; extra=1 -> 20 -> rem 2 -> md:col-span-4; extra=2 -> 21 -> rem 3 -> md:col-span-3
-  const formlineMdSpan =
-    extraPrepCount === 0 ? 'md:col-span-5' : extraPrepCount === 1 ? 'md:col-span-4' : 'md:col-span-3';
-  // Preceding mobile slots (all 1-col): 17 + extraPrepCount -> rem mod 4: extra=0 -> 17 (rem 1 -> col-span-3), extra=1 -> 18 (rem 2 -> col-span-2), extra=2 -> 19 (rem 3 -> col-span-1)
-  const formlineMobileSpan =
-    extraPrepCount === 0 ? 'col-span-3' : extraPrepCount === 1 ? 'col-span-2' : 'col-span-1';
+  const hasThirdUp = thirdUpVal !== '—';
+  const hasFourthUp = fourthUpVal !== '—';
 
   const formatPrepOrdinal = (n: number): string => {
     if (n === 1) return '1st Up';
@@ -93,54 +86,59 @@ export function FullFormCard({
     if (n === 3) return '3rd Up';
     return `${n}th Up`;
   };
-  const showPrepHeaderBadge =
-    activePrepNum !== null &&
-    ((activePrepNum === 3 && !hasThirdUpTile) ||
-      (activePrepNum === 4 && !hasFourthUpTile) ||
-      activePrepNum >= 5);
 
+  // Header rating badge (null-safe so missing rating/price never prints NaN or dangling separators)
+  const hasComposite = Number.isFinite(compositeInt) && compositeInt > 0;
+  const hasRatedPrice =
+    typeof runner.rated_price === 'number' &&
+    Number.isFinite(runner.rated_price) &&
+    runner.rated_price > 1;
+  const headerRatingText =
+    hasComposite && hasRatedPrice
+      ? `Formline Rating ${compositeInt} / 100 · Rated $${runner.rated_price.toFixed(2)}`
+      : hasComposite
+      ? `Formline Rating ${compositeInt} / 100`
+      : hasRatedPrice
+      ? `Rated $${runner.rated_price.toFixed(2)}`
+      : null;
+
+  // Compact inline Prep strip items (omit 3rd/4th Up when absent — never fabricate 0: 0-0-0)
+  const prepItems: Array<{ key: string; label: string; value: string; active: boolean }> = [
+    { key: 'first_up', label: '1st Up', value: firstUpVal, active: activePrepNum === 1 },
+    { key: 'second_up', label: '2nd Up', value: secondUpVal, active: activePrepNum === 2 },
+    ...(hasThirdUp
+      ? [{ key: 'third_up', label: '3rd Up', value: thirdUpVal, active: activePrepNum === 3 }]
+      : []),
+    ...(hasFourthUp
+      ? [{ key: 'fourth_up', label: '4th Up', value: fourthUpVal, active: activePrepNum === 4 }]
+      : []),
+  ];
+
+  // Uniform 3×5 Career & Conditions Profile Grid (zero col-span overrides)
   const statTiles: Array<{
     key: string;
     label: string;
-    mobileLabel?: string;
     value: string;
-    mobileValue?: string;
     highlight?: boolean;
-    formlineSlot?: boolean;
-    spanClass?: string;
   }> = [
-    { key: 'career', label: 'Career', value: career.careerText, spanClass: 'md:col-span-2' },
-    { key: 'win', label: 'Win', value: career.winPctText },
-    { key: 'place', label: 'Place', value: career.placePctText },
-    { key: 'prize', label: 'Prizemoney', value: career.prizeMoneyText, spanClass: 'md:col-span-2' },
+    // Row 1: Career Summary
+    { key: 'win', label: 'Win %', value: career.winPctText },
+    { key: 'place', label: 'Place %', value: career.placePctText },
+    { key: 'career', label: 'Career', value: career.careerText },
     { key: 'avg', label: 'Avg $', value: career.avgPrizeText },
+    { key: 'prize', label: 'Prizemoney', value: career.prizeMoneyText },
+    // Row 2: Track & Connections
+    { key: 'trk_dist', label: 'Trk/Dist', value: formatFormStatValue(fs?.track_distance), highlight: true },
     { key: 'track', label: 'Track', value: formatFormStatValue(fs?.track), highlight: true },
     { key: 'distance', label: 'Distance', value: formatFormStatValue(fs?.distance), highlight: true },
-    { key: 'trk_dist', label: 'Trk/Dist', value: formatFormStatValue(fs?.track_distance), highlight: true },
-    { key: 'jcky_horse', label: 'Jcky/Horse', value: jckyHorseVal, highlight: true },
-    { key: 'jcky_trnr', label: 'Jcky/Trnr', value: jckyTrnrVal },
-    { key: 'first_up', label: '1st Up', value: formatFormStatValue(fs?.first_up), highlight: activePrepNum === 1 },
-    { key: 'second_up', label: '2nd Up', value: formatFormStatValue(fs?.second_up), highlight: activePrepNum === 2 },
-    ...(hasThirdUpTile
-      ? [{ key: 'third_up', label: '3rd Up', value: thirdUpVal, highlight: activePrepNum === 3 }]
-      : []),
-    ...(hasFourthUpTile
-      ? [{ key: 'fourth_up', label: '4th Up', value: fourthUpVal, highlight: activePrepNum === 4 }]
-      : []),
+    { key: 'jcky_horse', label: 'Jcky / Horse', value: jckyHorseVal, highlight: true },
+    { key: 'jcky_trnr', label: 'Jcky / Trnr', value: jckyTrnrVal },
+    // Row 3: Going / Surfaces
     { key: 'firm', label: 'Firm', value: formatFormStatValue(fs?.firm), highlight: activeCondKey === 'firm' },
     { key: 'good', label: 'Good', value: formatFormStatValue(fs?.good), highlight: activeCondKey === 'good' },
     { key: 'soft', label: 'Soft', value: formatFormStatValue(fs?.soft), highlight: activeCondKey === 'soft' },
     { key: 'heavy', label: 'Heavy', value: formatFormStatValue(fs?.heavy), highlight: activeCondKey === 'heavy' },
     { key: 'synthetic', label: 'Synthetic', value: formatFormStatValue(fs?.synthetic), highlight: activeCondKey === 'synthetic' },
-    {
-      key: 'formline',
-      label: 'Formline Rating',
-      mobileLabel: 'Rating',
-      value: `${compositeInt} / 100 · Rated $${runner.rated_price.toFixed(2)}`,
-      mobileValue: `${compositeInt} / 100`,
-      formlineSlot: true,
-      spanClass: `${formlineMobileSpan} ${formlineMdSpan}`,
-    },
   ];
 
   const gearText = sanitizeGearLabel(runner.gear);
@@ -231,15 +229,23 @@ export function FullFormCard({
         )}
       </div>
 
-      {/* 3. Career & Conditions Stat Grid (6-col Desktop / 4-col Mobile) */}
+      {/* 3. Career & Conditions Profile (Header Rating + Inline Prep Strip + Uniform 3×5 Grid) */}
       <div>
-        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
           <div className="flex flex-wrap items-center gap-1.5">
             <span>Career &amp; Conditions Profile</span>
-            {showPrepHeaderBadge && activePrepNum !== null && (
+            {headerRatingText && (
+              <span
+                data-testid="full-form-rating-badge"
+                className="rounded bg-[var(--rated-bg)] px-2 py-0.5 text-[10.5px] font-bold normal-case tracking-normal tabular-nums text-[var(--rated-text)]"
+              >
+                {headerRatingText}
+              </span>
+            )}
+            {activePrepNum !== null && (
               <span
                 data-testid="today-prep-stage-badge"
-                className="rounded border border-[var(--rated-border)]/60 bg-[var(--rated-bg)] px-1.5 py-0.5 text-[9.5px] font-bold normal-case tracking-normal text-[var(--rated-text)]"
+                className="rounded bg-[var(--value-tint)] px-1.5 py-0.5 text-[10px] font-bold normal-case tracking-normal text-[var(--brand-coral-text)]"
               >
                 Today: {formatPrepOrdinal(activePrepNum)}
               </span>
@@ -249,56 +255,71 @@ export function FullFormCard({
             Highlighted = today&apos;s track, distance, prep &amp; going
           </span>
         </div>
-        <div className="grid grid-cols-4 gap-1.5 md:grid-cols-6">
+
+        {/* Compact Inline Prep Strip (zero orphaned grid boxes) */}
+        <div
+          data-testid="prep-strip"
+          className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-1.5 text-[11px] tabular-nums"
+        >
+          <span className="text-[9.5px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+            Prep
+          </span>
+          {prepItems.map((p) => {
+            const isActivePrep = Boolean(p.active && p.value !== '—');
+            return (
+              <span
+                key={p.key}
+                data-testid={`prep-item-${p.key}`}
+                data-highlighted={isActivePrep ? 'true' : 'false'}
+                className={`inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 ${
+                  isActivePrep
+                    ? 'bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
+                    : 'text-[var(--ink)]'
+                }`}
+              >
+                <span
+                  className={`text-[10px] font-semibold uppercase tracking-wide ${
+                    isActivePrep ? 'text-[var(--brand-coral-text)]' : 'text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {p.label}
+                </span>
+                <span className="font-bold">{p.value}</span>
+              </span>
+            );
+          })}
+        </div>
+
+        {/* Uniform 3×5 Equal-Width Stat Grid */}
+        <div
+          data-testid="career-conditions-grid"
+          className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-5"
+        >
           {statTiles.map((t) => {
             const isHighlighted = Boolean(t.highlight && t.value !== '—');
             return (
-            <div
-              key={t.key}
-              data-testid={`stat-tile-${t.key}`}
-              data-highlighted={isHighlighted ? 'true' : 'false'}
-              className={`min-w-0 rounded border px-2 py-1.5 tabular-nums ${t.spanClass || ''} ${
-                t.formlineSlot
-                  ? 'border-[var(--rated-border)] bg-[var(--rated-bg)]'
-                  : isHighlighted
-                  ? 'border-[var(--rated-border)]/70 bg-[var(--surface)] ring-1 ring-inset ring-[var(--rated-border)]/25'
-                  : 'border-[var(--hairline)] bg-[var(--surface)]'
-              }`}
-            >
               <div
-                className={`truncate text-[9.5px] font-semibold uppercase tracking-wide ${
-                  t.formlineSlot
-                    ? 'text-[var(--rated-text)]'
-                    : isHighlighted
-                    ? 'text-[var(--brand-coral-text)]'
-                    : 'text-[var(--ink-muted)]'
+                key={t.key}
+                data-testid={`stat-tile-${t.key}`}
+                data-highlighted={isHighlighted ? 'true' : 'false'}
+                className={`min-w-0 rounded border px-2.5 py-1.5 tabular-nums ${
+                  isHighlighted
+                    ? 'border-[#E05A2B]/40 bg-[var(--surface)] ring-1 ring-inset ring-[#E05A2B]/20'
+                    : 'border-[var(--hairline)] bg-[var(--surface)]'
                 }`}
               >
-                {t.mobileLabel ? (
-                  <>
-                    <span className="md:hidden">{t.mobileLabel}</span>
-                    <span className="hidden md:inline">{t.label}</span>
-                  </>
-                ) : (
-                  t.label
-                )}
+                <div
+                  className={`truncate text-[9.5px] font-semibold uppercase tracking-wide ${
+                    isHighlighted ? 'text-[var(--brand-coral-text)]' : 'text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {t.label}
+                </div>
+                <div className="mt-0.5 truncate text-[11.5px] font-bold text-[var(--ink)] md:text-xs">
+                  {t.value}
+                </div>
               </div>
-              <div
-                className={`mt-0.5 truncate text-[11.5px] font-bold md:text-xs ${
-                  t.formlineSlot ? 'text-[var(--rated-text)]' : 'text-[var(--ink)]'
-                }`}
-              >
-                {t.mobileValue ? (
-                  <>
-                    <span className="md:hidden">{t.mobileValue}</span>
-                    <span className="hidden md:inline">{t.value}</span>
-                  </>
-                ) : (
-                  t.value
-                )}
-              </div>
-            </div>
-          );
+            );
           })}
         </div>
       </div>
