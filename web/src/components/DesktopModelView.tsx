@@ -178,7 +178,7 @@ export function DesktopModelView({
               type="button"
               onClick={() => onToggleCoreOnly(true)}
               className={`min-h-[40px] rounded px-3 text-xs font-semibold transition xl:min-h-[32px] ${
-                coreOnly ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                coreOnly ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
               }`}
             >
               Main Tracks
@@ -187,7 +187,7 @@ export function DesktopModelView({
               type="button"
               onClick={() => onToggleCoreOnly(false)}
               className={`min-h-[40px] rounded px-3 text-xs font-semibold transition xl:min-h-[32px] ${
-                !coreOnly ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                !coreOnly ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
               }`}
             >
               All Tracks
@@ -223,7 +223,7 @@ export function DesktopModelView({
               disabled={loadingAuditRaces}
               onClick={onRequestAuditRaces}
               data-testid="load-full-audit-btn"
-              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-[#0D3B4C] bg-[var(--rated-bg)] px-3 text-xs font-semibold text-[var(--rated-text)] transition hover:bg-[#0D3B4C] hover:text-white disabled:opacity-60 xl:min-h-[32px]"
+              className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md border border-[#0D3B4C] bg-[var(--rated-bg)] px-3 text-xs font-semibold text-[var(--rated-text)] transition hover:bg-[var(--brand-petrol-btn)] hover:text-white disabled:opacity-60 xl:min-h-[32px]"
             >
               <Database className="h-3.5 w-3.5" />
               {loadingAuditRaces ? 'Loading Full-Field Audit…' : 'Load Full-Field Factor Audit'}
@@ -246,7 +246,7 @@ export function DesktopModelView({
         data-testid="model-verdict-banner"
         className="card-lift rounded-lg border border-[var(--rated-border)] bg-[var(--rated-bg)]/75 px-4 py-3 text-xs leading-relaxed text-[var(--ink)]"
       >
-        <span className="mr-1.5 inline-block rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
+        <span className="mr-1.5 inline-block rounded bg-[var(--brand-petrol-btn)] px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wider text-white">
           Verdict
         </span>
         {verdictSentence}
@@ -283,7 +283,7 @@ export function DesktopModelView({
                 onClick={() => onCalibrationModeChange('top_picks')}
                 className={`min-h-[36px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[30px] ${
                   calibrationMode === 'top_picks'
-                    ? 'bg-[#0D3B4C] text-white'
+                    ? 'bg-[var(--brand-petrol-btn)] text-white'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                 }`}
               >
@@ -297,7 +297,7 @@ export function DesktopModelView({
                 }}
                 className={`min-h-[36px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[30px] ${
                   calibrationMode === 'all_runners'
-                    ? 'bg-[#0D3B4C] text-white'
+                    ? 'bg-[var(--brand-petrol-btn)] text-white'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                 }`}
               >
@@ -920,7 +920,7 @@ export function DesktopModelView({
                 <div className="h-1.5 w-28 overflow-hidden rounded-full bg-[var(--hairline)]">
                   <div
                     style={{ width: `${raceGoalPct}%` }}
-                    className="h-full rounded-full bg-[#0D3B4C]"
+                    className="h-full rounded-full bg-[var(--brand-petrol-btn)]"
                   />
                 </div>
                 <span className="rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]">
@@ -953,7 +953,7 @@ export function DesktopModelView({
                   <button
                     type="button"
                     onClick={onRequestAuditRaces}
-                    className="mt-2.5 min-h-[38px] rounded-md bg-[#0D3B4C] px-3.5 text-xs font-semibold text-white"
+                    className="mt-2.5 min-h-[38px] rounded-md bg-[var(--brand-petrol-btn)] px-3.5 text-xs font-semibold text-white"
                   >
                     Load Full-Field Factor Audit
                   </button>

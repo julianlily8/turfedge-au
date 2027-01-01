@@ -381,7 +381,7 @@ export function DesktopResultsView({
               onClick={() => onToggleCoreOnly(true)}
               className={`min-h-[40px] rounded px-3 text-xs font-semibold transition xl:min-h-[32px] ${
                 coreOnly
-                  ? 'bg-[#0D3B4C] text-white shadow-xs'
+                  ? 'bg-[var(--brand-petrol-btn)] text-white shadow-xs'
                   : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
               }`}
             >
@@ -392,7 +392,7 @@ export function DesktopResultsView({
               onClick={() => onToggleCoreOnly(false)}
               className={`min-h-[40px] rounded px-3 text-xs font-semibold transition xl:min-h-[32px] ${
                 !coreOnly
-                  ? 'bg-[#0D3B4C] text-white shadow-xs'
+                  ? 'bg-[var(--brand-petrol-btn)] text-white shadow-xs'
                   : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
               }`}
             >
@@ -574,7 +574,7 @@ export function DesktopResultsView({
                     onClick={() => setChartMode('top_picks')}
                     className={`min-h-[40px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[32px] ${
                       effectiveChartMode === 'top_picks'
-                        ? 'bg-[#0D3B4C] text-white'
+                        ? 'bg-[var(--brand-petrol-btn)] text-white'
                         : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                     }`}
                   >
@@ -585,7 +585,7 @@ export function DesktopResultsView({
                     onClick={() => setChartMode('exotics')}
                     className={`min-h-[40px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[32px] ${
                       effectiveChartMode === 'exotics'
-                        ? 'bg-[#0D3B4C] text-white'
+                        ? 'bg-[var(--brand-petrol-btn)] text-white'
                         : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                     }`}
                   >
@@ -611,7 +611,7 @@ export function DesktopResultsView({
                       onClick={() => onTimeframeChange(tf.key)}
                       className={`min-h-[40px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[32px] ${
                         active
-                          ? 'bg-[#0D3B4C] text-white'
+                          ? 'bg-[var(--brand-petrol-btn)] text-white'
                           : disabled
                           ? 'cursor-not-allowed text-[var(--ink-muted)]/40'
                           : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
@@ -693,7 +693,7 @@ export function DesktopResultsView({
                   }}
                   className={`rounded px-2 py-0.5 text-[10.5px] font-semibold transition ${
                     exoticsViewMode === 'individual'
-                      ? 'bg-[#0D3B4C] text-white'
+                      ? 'bg-[var(--brand-petrol-btn)] text-white'
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                   }`}
                 >
@@ -706,7 +706,7 @@ export function DesktopResultsView({
                   onClick={() => setExoticsViewMode('bundled')}
                   className={`rounded px-2 py-0.5 text-[10.5px] font-semibold transition ${
                     exoticsViewMode === 'bundled'
-                      ? 'bg-[#0D3B4C] text-white'
+                      ? 'bg-[var(--brand-petrol-btn)] text-white'
                       : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                   }`}
                 >
@@ -1024,7 +1024,7 @@ export function DesktopResultsView({
                     onClick={() => setActiveDimension(dim.key)}
                     className={`min-h-[40px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[32px] ${
                       active
-                        ? 'bg-[#0D3B4C] text-white'
+                        ? 'bg-[var(--brand-petrol-btn)] text-white'
                         : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                     }`}
                   >
@@ -1043,7 +1043,7 @@ export function DesktopResultsView({
                   <button
                     type="button"
                     onClick={onClearAllFilters}
-                    className="mt-2 min-h-[34px] rounded-md bg-[#0D3B4C] px-3 text-xs font-semibold text-white"
+                    className="mt-2 min-h-[34px] rounded-md bg-[var(--brand-petrol-btn)] px-3 text-xs font-semibold text-white"
                   >
                     Clear Filters
                   </button>
@@ -1259,7 +1259,7 @@ export function DesktopResultsView({
                     onClick={() => onOutcomeFilterChange(pill.key)}
                     className={`min-h-[40px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[32px] ${
                       active
-                        ? 'bg-[#0D3B4C] text-white'
+                        ? 'bg-[var(--brand-petrol-btn)] text-white'
                         : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                     }`}
                   >
@@ -1341,7 +1341,7 @@ export function DesktopResultsView({
               <button
                 type="button"
                 onClick={onClearAllFilters}
-                className="mt-3 min-h-[38px] rounded-md bg-[#0D3B4C] px-3.5 text-xs font-semibold text-white hover:bg-[#092A37]"
+                className="mt-3 min-h-[38px] rounded-md bg-[var(--brand-petrol-btn)] px-3.5 text-xs font-semibold text-white hover:bg-[var(--brand-petrol-hover)]"
               >
                 Clear Filters
               </button>
@@ -1602,10 +1602,14 @@ export function DesktopResultsView({
                                       className="flex items-center gap-2"
                                       onClick={(e) => e.stopPropagation()}
                                     >
-                                      <label className="text-[11px] font-medium text-[var(--ink-muted)]">
+                                      <label
+                                        htmlFor={`override-desktop-${row.overrideKey}`}
+                                        className="text-[11px] font-medium text-[var(--ink-muted)]"
+                                      >
                                         Dividend override ($):
                                       </label>
                                       <input
+                                        id={`override-desktop-${row.overrideKey}`}
                                         type="number"
                                         step="0.05"
                                         min="1.01"
@@ -1779,10 +1783,14 @@ export function DesktopResultsView({
                         )}
                         {row.outcome !== 'SKIPPED' && row.outcome !== 'VOID' && (
                           <div className="mt-2 flex items-center justify-between gap-2">
-                            <label className="text-[11px] font-medium text-[var(--ink-muted)]">
+                            <label
+                              htmlFor={`override-tablet-${row.overrideKey}`}
+                              className="text-[11px] font-medium text-[var(--ink-muted)]"
+                            >
                               Dividend override ($)
                             </label>
                             <input
+                              id={`override-tablet-${row.overrideKey}`}
                               type="number"
                               step="0.05"
                               min="1.01"
@@ -1859,7 +1867,7 @@ export function DesktopResultsView({
                         onClick={() => setCurrentPage(item)}
                         className={`min-h-[34px] min-w-[32px] rounded border px-2 text-xs font-semibold tabular-nums transition ${
                           item === safePage
-                            ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
+                            ? 'border-[#0D3B4C] bg-[var(--brand-petrol-btn)] text-white'
                             : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
                         }`}
                       >

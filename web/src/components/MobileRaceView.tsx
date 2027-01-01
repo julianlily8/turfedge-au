@@ -662,7 +662,7 @@ export function MobileRaceView({
                           ? `Open Model Breakdown · Rated $${runner.rated_price.toFixed(2)} vs margin-removed fair $${noVigEdge.fairOdds.toFixed(2)}`
                           : 'Open 25-factor Model Breakdown'
                       }
-                      className="font-display flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-[14px] font-bold text-[var(--rated-text)] active:bg-[#0D3B4C] active:text-white"
+                      className="font-display flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-[14px] font-bold text-[var(--rated-text)] active:bg-[var(--brand-petrol-btn)] active:text-white"
                     >
                       ${runner.rated_price.toFixed(2)}
                     </button>

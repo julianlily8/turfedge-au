@@ -147,7 +147,7 @@ export function MobileTodayView({
                 onClick={() => onTierFilterChange(pill.key)}
                 className={`min-h-[36px] shrink-0 rounded-md px-2.5 text-xs font-semibold ${
                   active
-                    ? 'bg-[#0D3B4C] text-white'
+                    ? 'bg-[var(--brand-petrol-btn)] text-white'
                     : 'bg-[var(--surface)] text-[var(--ink-muted)]'
                 }`}
               >
@@ -258,7 +258,7 @@ export function MobileTodayView({
             <button
               type="button"
               onClick={onRetry}
-              className="min-h-[38px] shrink-0 rounded-md bg-[#0D3B4C] px-3 text-xs font-semibold text-white"
+              className="min-h-[38px] shrink-0 rounded-md bg-[var(--brand-petrol-btn)] px-3 text-xs font-semibold text-white"
             >
               Retry
             </button>
@@ -303,7 +303,7 @@ export function MobileTodayView({
                   aria-selected={active}
                   onClick={() => setSubTab(tab.key)}
                   className={`min-h-[40px] rounded-md px-1 text-[11px] font-semibold transition ${
-                    active ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                    active ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
                   }`}
                 >
                   {tab.label}
@@ -343,8 +343,11 @@ export function MobileTodayView({
                       }
                       className="mt-3 block w-full rounded-md bg-[var(--pos-bg)]/60 p-3 text-left"
                     >
-                      <div className="text-[10px] font-bold uppercase text-[var(--pos)]">
-                        Biggest Firming Winner
+                      <div
+                        title="Implied-probability lift ((adj. open ÷ current) − 1) across all winners on the card, not limited to Top Picks"
+                        className="text-[10px] font-bold uppercase text-[var(--pos)]"
+                      >
+                        Biggest Firming Winner (Field-Wide)
                       </div>
                       <div className="mt-0.5 text-xs font-bold text-[var(--ink)]">
                         #{dayRecap.biggestFirmingWinner.runnerNumber}{' '}
@@ -354,7 +357,7 @@ export function MobileTodayView({
                       <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
                         ${dayRecap.biggestFirmingWinner.openingWin.toFixed(2)} → $
                         {dayRecap.biggestFirmingWinner.liveWin.toFixed(2)} (+
-                        {dayRecap.biggestFirmingWinner.movePct.toFixed(0)}%)
+                        {dayRecap.biggestFirmingWinner.movePct.toFixed(0)}% prob. lift)
                         {dayRecap.biggestFirmingWinner.sp
                           ? ` · SP $${dayRecap.biggestFirmingWinner.sp.toFixed(2)}`
                           : ''}
@@ -366,7 +369,7 @@ export function MobileTodayView({
                     <button
                       type="button"
                       onClick={() => onNavigateTab('profitability')}
-                      className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-md bg-[#0D3B4C] text-xs font-semibold text-white"
+                      className="inline-flex min-h-[42px] items-center justify-center gap-1 rounded-md bg-[var(--brand-petrol-btn)] text-xs font-semibold text-white"
                     >
                       Results <ArrowRight className="h-3.5 w-3.5" />
                     </button>
@@ -630,7 +633,7 @@ export function MobileTodayView({
                     aria-pressed={mainTracksOnly}
                     className={`min-h-[38px] flex-1 rounded-md text-xs font-semibold ${
                       mainTracksOnly
-                        ? 'bg-[#0D3B4C] text-white'
+                        ? 'bg-[var(--brand-petrol-btn)] text-white'
                         : 'bg-[var(--surface-band)] text-[var(--ink-muted)]'
                     }`}
                   >
@@ -643,7 +646,7 @@ export function MobileTodayView({
                     data-testid="toggle-longshots"
                     className={`min-h-[38px] flex-1 rounded-md text-xs font-semibold ${
                       includeLongshots
-                        ? 'bg-[#0D3B4C] text-white'
+                        ? 'bg-[var(--brand-petrol-btn)] text-white'
                         : 'bg-[var(--surface-band)] text-[var(--ink-muted)]'
                     }`}
                   >
@@ -736,7 +739,7 @@ export function MobileTodayView({
                     type="button"
                     onClick={() => setMoverMode('firmers')}
                     className={`min-h-[38px] rounded text-xs font-semibold ${
-                      moverMode === 'firmers' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                      moverMode === 'firmers' ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
                     }`}
                   >
                     Firmers ({movers.firmers.length})
@@ -745,7 +748,7 @@ export function MobileTodayView({
                     type="button"
                     onClick={() => setMoverMode('drifters')}
                     className={`min-h-[38px] rounded text-xs font-semibold ${
-                      moverMode === 'drifters' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                      moverMode === 'drifters' ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
                     }`}
                   >
                     Drifters ({movers.drifters.length})

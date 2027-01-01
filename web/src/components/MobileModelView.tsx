@@ -115,7 +115,7 @@ export function MobileModelView({
             type="button"
             onClick={() => onToggleCoreOnly(true)}
             className={`min-h-[38px] rounded px-2.5 text-xs font-semibold ${
-              coreOnly ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+              coreOnly ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
             }`}
           >
             Main Tracks
@@ -124,7 +124,7 @@ export function MobileModelView({
             type="button"
             onClick={() => onToggleCoreOnly(false)}
             className={`min-h-[38px] rounded px-2.5 text-xs font-semibold ${
-              !coreOnly ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+              !coreOnly ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
             }`}
           >
             All Tracks
@@ -157,7 +157,7 @@ export function MobileModelView({
         data-testid="model-verdict-banner"
         className="card-lift rounded-lg border border-[var(--rated-border)] bg-[var(--rated-bg)]/75 px-3 py-2.5 text-xs leading-relaxed text-[var(--ink)]"
       >
-        <span className="mr-1.5 inline-block rounded bg-[#0D3B4C] px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-white">
+        <span className="mr-1.5 inline-block rounded bg-[var(--brand-petrol-btn)] px-1.5 py-0.5 text-[9.5px] font-bold uppercase tracking-wider text-white">
           Verdict
         </span>
         {verdictSentence}
@@ -186,7 +186,7 @@ export function MobileModelView({
               aria-selected={active}
               onClick={() => setSubTab(tab.key)}
               className={`min-h-[40px] rounded-md text-xs font-semibold transition ${
-                active ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                active ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
               }`}
             >
               {tab.label}
@@ -213,7 +213,7 @@ export function MobileModelView({
                 type="button"
                 onClick={() => onCalibrationModeChange('top_picks')}
                 className={`min-h-[34px] rounded px-2 text-[11px] font-semibold ${
-                  calibrationMode === 'top_picks' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                  calibrationMode === 'top_picks' ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
                 }`}
               >
                 Top Picks
@@ -225,7 +225,7 @@ export function MobileModelView({
                   onCalibrationModeChange('all_runners');
                 }}
                 className={`min-h-[34px] rounded px-2 text-[11px] font-semibold ${
-                  calibrationMode === 'all_runners' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                  calibrationMode === 'all_runners' ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
                 }`}
               >
                 All
@@ -575,7 +575,7 @@ export function MobileModelView({
               <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--hairline)]">
                 <div
                   style={{ width: `${raceGoalPct}%` }}
-                  className="h-full rounded-full bg-[#0D3B4C]"
+                  className="h-full rounded-full bg-[var(--brand-petrol-btn)]"
                 />
               </div>
             </div>

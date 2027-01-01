@@ -388,7 +388,20 @@ def run_morning_ingest(
 
         logger.info("Ingesting %s (%s, %s) — %d races", meeting["display_name"], meeting["state"], meeting["tier"], len(meeting["races"]))
 
-        weather = weather_src.fetch_track_weather(meeting["track_meta"])
+        meeting_start_times = [
+            str(r.get("start_time") or r.get("advertised_start") or "")
+            for r in (meeting.get("races") or [])
+            if isinstance(r, dict) and (r.get("start_time") or r.get("advertised_start"))
+        ]
+        try:
+            weather = weather_src.fetch_track_weather(
+                meeting["track_meta"],
+                target_date=date_str,
+                state=meeting.get("state"),
+                race_start_times=meeting_start_times,
+            )
+        except TypeError:
+            weather = weather_src.fetch_track_weather(meeting["track_meta"])
         if has_valid_weather_wind(weather):
             yield_counts["weather_valid_meetings"] += 1
         else:

@@ -4,13 +4,76 @@ import logging
 import math
 from datetime import datetime
 from typing import Any, Dict, List, Optional
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pipeline.src.http_client import PoliteHttpClient
 
 logger = logging.getLogger(__name__)
 
 SYDNEY_TZ = ZoneInfo("Australia/Sydney")
+
+STATE_TIMEZONES: Dict[str, str] = {
+    "NSW": "Australia/Sydney",
+    "ACT": "Australia/Sydney",
+    "VIC": "Australia/Melbourne",
+    "TAS": "Australia/Hobart",
+    "QLD": "Australia/Brisbane",
+    "SA": "Australia/Adelaide",
+    "WA": "Australia/Perth",
+    "NT": "Australia/Darwin",
+}
+
+
+def resolve_venue_timezone(
+    state: Optional[str] = None,
+    track_meta: Optional[Dict[str, Any]] = None,
+) -> str:
+    """Resolve IANA timezone for an AU racing venue from state or track metadata."""
+    meta = track_meta or {}
+    explicit_tz = str(meta.get("timezone") or "").strip()
+    if explicit_tz:
+        try:
+            ZoneInfo(explicit_tz)
+            return explicit_tz
+        except (ZoneInfoNotFoundError, KeyError, ValueError) as exc:
+            logger.debug("Invalid explicit venue timezone %r; falling back to state lookup: %s", explicit_tz, exc)
+    st = str(state or meta.get("state") or "").strip().upper()
+    return STATE_TIMEZONES.get(st, "Australia/Sydney")
+
+
+def compute_median_local_jump_hour(
+    race_start_times: Optional[List[str]],
+    tz_name: str,
+    default_hour: int = 14,
+) -> int:
+    """Compute rounded median local jump hour (0..23) across a meeting's race start timestamps."""
+    if not race_start_times:
+        return default_hour
+    try:
+        tz = ZoneInfo(tz_name)
+    except (ZoneInfoNotFoundError, KeyError, ValueError):
+        tz = SYDNEY_TZ
+    local_hours: List[float] = []
+    for raw in race_start_times:
+        if not raw or not isinstance(raw, str):
+            continue
+        s = raw.strip()
+        if s.endswith(" UTC"):
+            s = s[:-4].strip().replace(" ", "T").replace(" +0000", "Z")
+        try:
+            dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=tz)
+            loc = dt.astimezone(tz)
+            local_hours.append(loc.hour + loc.minute / 60.0)
+        except ValueError:
+            continue
+    if not local_hours:
+        return default_hour
+    local_hours.sort()
+    mid = len(local_hours) // 2
+    med = local_hours[mid] if len(local_hours) % 2 == 1 else (local_hours[mid - 1] + local_hours[mid]) / 2.0
+    return max(0, min(23, int(round(med))))
 
 COMPASS_TO_DEG = {
     "N": 0, "NNE": 22.5, "NE": 45, "ENE": 67.5,
@@ -131,6 +194,7 @@ def _extract_open_meteo_slot(
     probs: List[Any] = hourly.get("precipitation_probability") or []
     speeds: List[Any] = hourly.get("wind_speed_10m") or []
     dirs: List[Any] = hourly.get("wind_direction_10m") or []
+    gusts: List[Any] = hourly.get("wind_gusts_10m") or []
 
     n = min(len(speeds), len(dirs))
     if n == 0:
@@ -188,14 +252,20 @@ def _extract_open_meteo_slot(
     valid_probs = [v for v in prob_vals if v is not None]
     rain_chance = int(max(valid_probs)) if valid_probs else (60 if rain_mm >= 1.0 else 10)
 
+    gust_val = _safe_float_or_none(gusts[chosen_idx]) if chosen_idx < len(gusts) else None
+    gust_round = round(gust_val, 1) if gust_val is not None else None
+
     wind_impact = compute_wind_straight_impact(dir_val, speed_val, bearing)
     temp_str = f"{temp_round:.0f}°C" if temp_round is not None else "N/A°C"
+    gust_suffix = f" (gusts {gust_round:.0f} km/h)" if gust_round is not None else ""
     return {
         "source": source_label,
         "temperature_c": temp_round,
         "rain_chance_pct": rain_chance,
         "rain_expected_mm": rain_mm,
-        "summary": f"{temp_str}, {rain_mm:.1f}mm forecast, {speed_val:.0f} km/h {wind_impact['wind_compass']}",
+        "wind_gusts_kmh": gust_round,
+        "wind_gusts_10m": gust_round,
+        "summary": f"{temp_str}, {rain_mm:.1f}mm forecast, {speed_val:.0f} km/h {wind_impact['wind_compass']}{gust_suffix}",
         **wind_impact,
     }
 
@@ -225,15 +295,33 @@ class WeatherSource:
     def __init__(self, http: PoliteHttpClient) -> None:
         self.http = http
 
-    def fetch_track_weather(self, track_meta: Dict[str, Any], target_date: Optional[str] = None) -> Dict[str, Any]:
-        today_syd = datetime.now(SYDNEY_TZ).strftime("%Y-%m-%d")
+    def fetch_track_weather(
+        self,
+        track_meta: Dict[str, Any],
+        target_date: Optional[str] = None,
+        *,
+        state: Optional[str] = None,
+        race_start_times: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
+        tz_name = resolve_venue_timezone(state=state, track_meta=track_meta)
+        try:
+            venue_tz = ZoneInfo(tz_name)
+        except (ZoneInfoNotFoundError, KeyError, ValueError):
+            venue_tz = SYDNEY_TZ
+        today_local = datetime.now(venue_tz).strftime("%Y-%m-%d")
         eff_date = (target_date or "").strip()[:10]
-        if eff_date and eff_date < today_syd:
-            return self.fetch_historical_track_weather(track_meta, eff_date)
+        if eff_date and eff_date < today_local:
+            return self.fetch_historical_track_weather(
+                track_meta,
+                eff_date,
+                state=state,
+                race_start_times=race_start_times,
+            )
 
         lat = float(track_meta.get("lat", -33.8688))
         lon = float(track_meta.get("lon", 151.2093))
         bearing = float(track_meta.get("home_straight_bearing", 0))
+        pref_hour = compute_median_local_jump_hour(race_start_times, tz_name, default_hour=14)
 
         # Primary: Open-Meteo Best-Match directly (BOM native hourly endpoint consistently returns HTTP 403 on cloud runners)
         om_url = "https://api.open-meteo.com/v1/forecast"
@@ -244,8 +332,8 @@ class WeatherSource:
                     "latitude": lat,
                     "longitude": lon,
                     "hourly": "temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
-                    "forecast_days": 1,
-                    "timezone": "Australia/Sydney",
+                    "forecast_days": 2,
+                    "timezone": tz_name,
                 },
             ),
         ]
@@ -256,9 +344,12 @@ class WeatherSource:
                     data.get("hourly") or {},
                     bearing=bearing,
                     source_label=label,
-                    target_date=eff_date or today_syd,
+                    target_date=eff_date or today_local,
+                    preferred_hour=pref_hour,
                 )
                 if parsed is not None:
+                    parsed["timezone"] = tz_name
+                    parsed["preferred_hour"] = pref_hour
                     return parsed
                 logger.warning("%s returned null wind slots for lat=%s lon=%s; trying next provider.", label, lat, lon)
             except Exception as exc:
@@ -267,12 +358,21 @@ class WeatherSource:
         logger.error("All weather providers failed for lat=%s lon=%s", lat, lon)
         return _unavailable_weather(bearing)
 
-    def fetch_historical_track_weather(self, track_meta: Dict[str, Any], date_str: str) -> Dict[str, Any]:
+    def fetch_historical_track_weather(
+        self,
+        track_meta: Dict[str, Any],
+        date_str: str,
+        *,
+        state: Optional[str] = None,
+        race_start_times: Optional[List[str]] = None,
+    ) -> Dict[str, Any]:
         """Fetch historical race-afternoon weather for a specific past YYYY-MM-DD via Open-Meteo Archive / Forecast past_days."""
         lat = float(track_meta.get("lat", -33.8688))
         lon = float(track_meta.get("lon", 151.2093))
         bearing = float(track_meta.get("home_straight_bearing", 0))
         d_clean = str(date_str).strip()[:10]
+        tz_name = resolve_venue_timezone(state=state, track_meta=track_meta)
+        pref_hour = compute_median_local_jump_hour(race_start_times, tz_name, default_hour=14)
 
         hist_attempts = [
             (
@@ -283,8 +383,8 @@ class WeatherSource:
                     "longitude": lon,
                     "start_date": d_clean,
                     "end_date": d_clean,
-                    "hourly": "temperature_2m,precipitation,wind_speed_10m,wind_direction_10m",
-                    "timezone": "Australia/Sydney",
+                    "hourly": "temperature_2m,precipitation,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
+                    "timezone": tz_name,
                 },
             ),
             (
@@ -293,10 +393,10 @@ class WeatherSource:
                 {
                     "latitude": lat,
                     "longitude": lon,
-                    "hourly": "temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_direction_10m",
+                    "hourly": "temperature_2m,precipitation,precipitation_probability,wind_speed_10m,wind_direction_10m,wind_gusts_10m",
                     "past_days": 14,
                     "forecast_days": 1,
-                    "timezone": "Australia/Sydney",
+                    "timezone": tz_name,
                 },
             ),
         ]
@@ -308,8 +408,11 @@ class WeatherSource:
                     bearing=bearing,
                     source_label=label,
                     target_date=d_clean,
+                    preferred_hour=pref_hour,
                 )
                 if parsed is not None:
+                    parsed["timezone"] = tz_name
+                    parsed["preferred_hour"] = pref_hour
                     return parsed
                 logger.warning("%s returned null wind slots for %s (lat=%s lon=%s)", label, d_clean, lat, lon)
             except Exception as exc:

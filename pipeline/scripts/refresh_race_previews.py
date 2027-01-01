@@ -52,7 +52,13 @@ def run_refresh_race_previews(
             "samples": [],
         }
 
-    _, races, _, store = load_collections(snapshot_json=snapshot_json, apply_mode=apply_mode)
+    _, races, _, store = load_collections(
+        snapshot_json=snapshot_json,
+        apply_mode=apply_mode,
+        start_date=start,
+        end_date=end,
+        collections=("races",),
+    )
     target_races = [
         r
         for r in races

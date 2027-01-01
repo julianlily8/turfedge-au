@@ -852,7 +852,10 @@ def settle_race(
 
             top_fluc_val = top_fluc_map.get(rn)
             if not top_fluc_val:
-                top_fluc_val = extract_pre_jump_top_fluc(runner_by_num.get(rn))
+                top_fluc_val = extract_pre_jump_top_fluc(
+                    runner_by_num.get(rn),
+                    scratched_runners=race.get("scratched_runners"),
+                )
             if not top_fluc_val:
                 tf_cands = [
                     float(v)

@@ -786,6 +786,8 @@ class LadbrokesSource:
         preview_by_num = extract_runner_preview_comments(race_comment_raw, runners_raw)
 
         runners: List[Dict[str, Any]] = []
+        emergency_runners: List[Dict[str, Any]] = []
+        has_any_drawn_barrier = any(int(x.get("barrier") or 0) > 0 for x in runners_raw)
         for r in runners_raw:
             odds = r.get("odds") or {}
             raw_flucs_arr = r.get("flucs") or r.get("price_flucs") or r.get("Flucs") or []
@@ -874,14 +876,29 @@ class LadbrokesSource:
 
             colour_val = normalize_horse_colour(r.get("colour"))
             sm_label, sm_lengths, sm_pos = normalize_speedmap(speedmap)
+            raw_barrier = int(r.get("barrier") or 0)
+            is_scratched_flag = bool(r.get("is_scratched", False))
+            explicit_emergency = bool(
+                r.get("is_emergency")
+                or r.get("emergency")
+                or r.get("is_reserve")
+                or r.get("emergency_indicator")
+                or re.search(r"\(\s*em\d*\s*\)\s*$", str(r.get("name") or ""), re.IGNORECASE)
+            )
+            is_unpromoted_emergency = bool(
+                (not is_scratched_flag)
+                and raw_barrier == 0
+                and (explicit_emergency or (has_any_drawn_barrier and r_num > 0))
+            )
 
-            runners.append(
-                {
+            runner_rec = {
                     "entrant_id": r.get("entrant_id") or "",
                     "runner_number": r_num,
                     "name": normalize_apostrophe_casing(r.get("name")),
-                    "barrier": int(r.get("barrier") or 0),
-                    "is_scratched": bool(r.get("is_scratched", False)),
+                    "barrier": raw_barrier,
+                    "is_scratched": is_scratched_flag,
+                    "is_emergency": explicit_emergency or is_unpromoted_emergency,
+                    **({"is_unpromoted_emergency": True} if is_unpromoted_emergency else {}),
                     "jockey": normalize_person_name(raw_jockey) or "TBA",
                     "trainer": normalize_person_name(raw_trainer) or "Unknown",
                     "trainer_location": (r.get("trainer_location") or "").strip(),
@@ -937,10 +954,14 @@ class LadbrokesSource:
                         else {}
                     ),
                     **({"scratch_time_utc": scratch_time_utc} if scratch_time_utc else {}),
-                }
-            )
+            }
+            if is_unpromoted_emergency:
+                emergency_runners.append(runner_rec)
+            else:
+                runners.append(runner_rec)
 
         runners.sort(key=lambda x: x["runner_number"])
+        emergency_runners.sort(key=lambda x: x["runner_number"])
 
         scratched_runners: List[Dict[str, Any]] = []
         scratched_numbers: List[int] = []
@@ -1077,6 +1098,7 @@ class LadbrokesSource:
             "relegated_numbers": relegated_numbers,
             "promoted_numbers": promoted_numbers,
             "runners": runners,
+            "emergency_runners": emergency_runners,
             "scratched_runners": scratched_runners,
             "scratched_numbers": scratched_numbers,
             "results": parsed_results,

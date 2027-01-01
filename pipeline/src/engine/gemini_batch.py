@@ -423,6 +423,8 @@ def _build_runner_preview_fact_card(runner: Dict[str, Any], pick_rank: int) -> D
     }
 
     raw_sex = str(runner.get("sex") or "").strip().upper()[:1]
+    raw_jockey = str(runner.get("jockey") or "").strip()
+    raw_trainer = str(runner.get("trainer") or "").strip()
     card: Dict[str, Any] = {
         "pick_rank": pick_rank,
         "is_top_selection": pick_rank == 1,
@@ -439,6 +441,10 @@ def _build_runner_preview_fact_card(runner: Dict[str, Any], pick_rank: int) -> D
         "do_not_praise_class_drop": last_beaten_heavy,
         "do_not_call_consistent": _runner_has_unplaced_in_last4(runner),
     }
+    if raw_jockey and raw_jockey.lower() not in ("tba", "tbc", "unknown", "none", "not notified"):
+        card["jockey"] = raw_jockey
+    if raw_trainer and raw_trainer.lower() not in ("tba", "tbc", "unknown", "none"):
+        card["trainer"] = raw_trainer
     if last_start_summary:
         card["last_start"] = last_start_summary
     if compact_splits:
@@ -767,7 +773,7 @@ class GeminiBatchAnalyzer:
                 if pat.search(txt):
                     reasons.append(f"banned_cliche:{label}")
 
-        # Programmatic per-runner checks: gender-pronoun parity & false "consistent" claims
+        # Programmatic per-runner checks: gender-pronoun parity (with human-jockey-cue exemption) & false "consistent" claims
         runner_by_num = {
             int(r["runner_number"]): r
             for r in top4_runners[:4]
@@ -775,19 +781,31 @@ class GeminiBatchAnalyzer:
         }
         if has_extra and isinstance(extra_allowed_runner, dict):
             runner_by_num[extra_num] = extra_allowed_runner
+        human_name_pats = _extract_human_name_tokens(list(runner_by_num.values()))
         for seg_num, seg_txt in _extract_runner_segments(txt):
             r_obj = runner_by_num.get(seg_num)
             if not r_obj:
                 continue
             sx = str(r_obj.get("sex") or "").strip().upper()[:1]
-            if sx in ("F", "M"):
-                bad_m = _GENDER_MALE_PRONOUN_RE.search(seg_txt)
-                if bad_m:
-                    reasons.append(f"gender_pronoun_mismatch:#{seg_num}({sx}):{bad_m.group(0).lower()}")
-            elif sx in ("G", "C", "H", "R"):
-                bad_f = _GENDER_FEMALE_PRONOUN_RE.search(seg_txt)
-                if bad_f:
-                    reasons.append(f"gender_pronoun_mismatch:#{seg_num}({sx}):{bad_f.group(0).lower()}")
+            if sx in ("F", "M", "G", "C", "H", "E", "R"):
+                for sent_piece in re.split(r"(?<=[.!?])\s+", seg_txt):
+                    if not sent_piece.strip():
+                        continue
+                    has_human_cue = bool(_PREVIEW_HUMAN_CONTEXT_RE.search(sent_piece)) or any(
+                        p.search(sent_piece) for p in human_name_pats
+                    )
+                    if has_human_cue:
+                        continue
+                    if sx in ("F", "M"):
+                        bad_m = _GENDER_MALE_PRONOUN_RE.search(sent_piece)
+                        if bad_m:
+                            reasons.append(f"gender_pronoun_mismatch:#{seg_num}({sx}):{bad_m.group(0).lower()}")
+                            break
+                    else:
+                        bad_f = _GENDER_FEMALE_PRONOUN_RE.search(sent_piece)
+                        if bad_f:
+                            reasons.append(f"gender_pronoun_mismatch:#{seg_num}({sx}):{bad_f.group(0).lower()}")
+                            break
 
             if _CONSISTENT_CLAIM_RE.search(seg_txt) and _runner_has_unplaced_in_last4(r_obj):
                 reasons.append(f"false_consistent_claim:#{seg_num}")
@@ -1125,6 +1143,8 @@ class GeminiBatchAnalyzer:
                 for x in (parsed.get("previews") or [])
                 if isinstance(x, dict) and x.get("race_id")
             }
+            payload_by_rid = {str(item["race_id"]): item for item in compact_payload}
+            retry_races: List[Tuple[Dict[str, Any], List[str]]] = []
             for race in chunk:
                 rid = str(race.get("race_id") or "")
                 cand = by_rid.get(rid, "")
@@ -1160,18 +1180,79 @@ class GeminiBatchAnalyzer:
                             applied_repairs,
                         )
                 else:
+                    retry_races.append((race, reasons))
+
+            # Single bounded retry on rejected previews before falling back to deterministic renderer
+            if retry_races and not self._daily_quota_exhausted:
+                retry_payload = []
+                for rr, prev_reasons in retry_races:
+                    rr_id = str(rr.get("race_id") or "")
+                    base_item = payload_by_rid.get(rr_id)
+                    if base_item is not None:
+                        retry_payload.append({**base_item, "fix_previous_rejection_reasons": prev_reasons[:4]})
+                retry_by_rid: Dict[str, str] = {}
+                if retry_payload:
+                    retry_prompt = self._build_post_pricing_preview_prompt(
+                        meeting_name,
+                        retry_payload,
+                        used_meeting_openers=sorted(used_meeting_openers),
+                    )
+                    retry_parsed = self._call_gemini_with_retry(client, types, retry_prompt)
+                    if isinstance(retry_parsed, dict):
+                        retry_by_rid = {
+                            str(x.get("race_id") or ""): str(x.get("race_preview") or "").strip()
+                            for x in (retry_parsed.get("previews") or [])
+                            if isinstance(x, dict) and x.get("race_id")
+                        }
+                for race, orig_reasons in retry_races:
+                    rid = str(race.get("race_id") or "")
+                    top4 = top4_by_rid.get(rid, [])
+                    ws_extra = extra_by_rid.get(rid)
+                    cand2 = retry_by_rid.get(rid, "")
+                    if cand2:
+                        norm_runners = top4 + ([ws_extra] if ws_extra is not None else [])
+                        norm2, reps2 = self.normalize_race_preview_candidate(cand2, norm_runners)
+                        reasons2 = self.get_race_preview_rejection_reasons(
+                            norm2,
+                            top4,
+                            used_meeting_openers=used_meeting_openers,
+                            enforce_no_cliches=True,
+                            extra_allowed_runner=ws_extra,
+                        )
+                        if not reasons2:
+                            race["race_preview"] = norm2
+                            opener_stem = _extract_preview_opener_stem(norm2)
+                            if opener_stem:
+                                used_meeting_openers.add(opener_stem)
+                            valid_cnt += 1
+                            if reps2:
+                                repaired_cnt += 1
+                                for rep in reps2:
+                                    rep_key = rep.split(":#", 1)[0]
+                                    repair_summary[rep_key] = repair_summary.get(rep_key, 0) + 1
+                            continue
+                        final_reasons = reasons2
+                    else:
+                        final_reasons = orig_reasons
+                    race["race_preview"] = None
+                    rejected_cnt += 1
+                    for r_code in final_reasons:
+                        key = r_code.split(":", 1)[0]
+                        rejection_summary[key] = rejection_summary.get(key, 0) + 1
+                    logger.warning(
+                        "Rejected Gemini race_preview [%s R%s] after retry reasons=%s snippet=%r",
+                        meeting_name,
+                        race.get("race_number"),
+                        final_reasons,
+                        (cand2 or by_rid.get(rid, ""))[:160],
+                    )
+            elif retry_races:
+                for race, reasons in retry_races:
                     race["race_preview"] = None
                     rejected_cnt += 1
                     for r_code in reasons:
                         key = r_code.split(":", 1)[0]
                         rejection_summary[key] = rejection_summary.get(key, 0) + 1
-                    logger.warning(
-                        "Rejected Gemini race_preview [%s R%s] reasons=%s snippet=%r",
-                        meeting_name,
-                        race.get("race_number"),
-                        reasons,
-                        normalized_cand[:160],
-                    )
 
         return {
             "used_gemini": (valid_cnt > 0 or rejected_cnt > 0),

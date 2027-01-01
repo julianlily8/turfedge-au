@@ -19,19 +19,7 @@
       content="Formline — Australian thoroughbred racecards, rated prices, market moves, and results ledger."
     />
     <title>Formline — Racing Cards & Results</title>
-    <script>
-      (function () {
-        try {
-          var saved = localStorage.getItem('formline_theme');
-          var isDark =
-            saved === 'dark' ||
-            (saved !== 'light' &&
-              window.matchMedia &&
-              window.matchMedia('(prefers-color-scheme: dark)').matches);
-          if (isDark) document.documentElement.classList.add('dark');
-        } catch (e) {}
-      })();
-    </script>
+    <script src="/theme-init.js"></script>
   </head>
   <body class="antialiased">
     <div id="root"></div>

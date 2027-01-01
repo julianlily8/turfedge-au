@@ -5,7 +5,9 @@ import copy
 import json
 import logging
 from collections import defaultdict
+from datetime import datetime
 from typing import Any, Dict, List, Optional, Tuple
+from zoneinfo import ZoneInfo
 
 from pipeline.scripts._common import commit_patches, doc_size_bytes, in_date_range, load_collections
 from pipeline.src.http_client import PoliteHttpClient
@@ -15,7 +17,8 @@ from pipeline.src.sources.racing_australia import RacingAustraliaFormSource, nor
 
 logger = logging.getLogger(__name__)
 
-MAX_SAFE_FIRESTORE_DOC_BYTES = 980_000
+MAX_SAFE_FIRESTORE_DOC_BYTES = 800_000
+SYDNEY_TZ = ZoneInfo("Australia/Sydney")
 
 ALLOWED_RECENT_START_KEYS: Tuple[str, ...] = (
     "type",
@@ -208,6 +211,7 @@ def run_backfill_full_form(
     snapshot_json: Optional[str] = None,
     skip_existing: bool = True,
     checkpoint_every: int = 1,
+    allow_today: bool = False,
 ) -> Dict[str, Any]:
     """
     One-off additive backfill for `colour` (Ladbrokes) + `form_stats`, `ra_horsecode`, and
@@ -216,7 +220,19 @@ def run_backfill_full_form(
     2026-12-08..2026-12-30), `--skip-existing` resume support, per-meeting incremental
     `commit_patches()` checkpoints (`checkpoint_every`), and clean abort on anti-bot challenge.
     """
-    _, races, _, store = load_collections(snapshot_json=snapshot_json, apply_mode=apply_mode)
+    today_syd = datetime.now(SYDNEY_TZ).strftime("%Y-%m-%d")
+    if not allow_today and in_date_range(today_syd, start, end):
+        raise ValueError(
+            f"Refusing to run backfill_full_form across today's active raceday ({today_syd}) "
+            f"within {start}..{end}. Pass --allow-today explicitly to override."
+        )
+    _, races, _, store = load_collections(
+        snapshot_json=snapshot_json,
+        apply_mode=apply_mode,
+        start_date=start,
+        end_date=end,
+        collections=("races",),
+    )
     target_races = [
         r
         for r in races
@@ -519,6 +535,7 @@ def main() -> None:
     p.add_argument("--delay", type=float, default=3.5, help="Polite per-host delay in seconds (>= 3.0).")
     p.add_argument("--dry-run", action="store_true", help="Preview changes with zero Firestore writes (default).")
     p.add_argument("--apply", action="store_true", help="Write additive patches to Firestore (merge=True).")
+    p.add_argument("--allow-today", action="store_true", help="Explicit override permitting backfill on today's active Sydney date.")
     p.add_argument("--snapshot-json", default=None, help="Optional offline snapshot JSON for local dry-runs.")
     args = p.parse_args()
 
@@ -534,6 +551,7 @@ def main() -> None:
         snapshot_json=args.snapshot_json,
         skip_existing=(not bool(args.force)) and bool(args.skip_existing),
         checkpoint_every=max(1, int(args.checkpoint_every)),
+        allow_today=bool(args.allow_today),
     )
     print(json.dumps(res, indent=2, default=str))
 

@@ -461,20 +461,28 @@ def archive_pre_race_intel(
             return out_rec
 
         compact_by_rn: Dict[str, Any] = {}
+        name_index: Dict[str, str] = {}
         for k, rec in (ra_form_cache.get("by_race_and_name") or {}).items():
             sk = f"{k[0]}|{k[1]}" if isinstance(k, tuple) else str(k)
             if isinstance(rec, dict):
                 compact_by_rn[sk] = _compact_ra_rec(rec)
-        compact_by_name: Dict[str, Any] = {}
+                if "|" in sk:
+                    _, nm_part = sk.split("|", 1)
+                    if nm_part and nm_part not in name_index:
+                        name_index[nm_part] = sk
+        # Fallback for any name-only entries not present in by_race_and_name
+        extra_by_name: Dict[str, Any] = {}
         for nk, rec in (ra_form_cache.get("by_name") or {}).items():
-            if isinstance(rec, dict):
-                compact_by_name[str(nk)] = _compact_ra_rec(rec)
+            nk_s = str(nk)
+            if nk_s not in name_index and isinstance(rec, dict):
+                extra_by_name[nk_s] = _compact_ra_rec(rec)
         payload["ra_form_cache"] = {
             "http_ok": True,
             "key": ra_form_cache.get("key"),
             "runner_count": int(ra_form_cache.get("runner_count") or len(compact_by_rn)),
             "by_race_and_name": compact_by_rn,
-            "by_name": compact_by_name,
+            "by_name_index": name_index,
+            **({"by_name": extra_by_name} if extra_by_name else {}),
         }
     try:
         store.set_doc("pre_race_intel", doc_id, payload, merge=True)
@@ -497,20 +505,34 @@ def load_archived_ra_form(
     cached = doc.get("ra_form_cache")
     if not isinstance(cached, dict) or not cached.get("http_ok"):
         return None
+    by_rn_raw = cached.get("by_race_and_name") or {}
     by_rn: Dict[Tuple[int, str], Dict[str, Any]] = {}
-    for sk, rec in (cached.get("by_race_and_name") or {}).items():
+    for sk, rec in by_rn_raw.items():
         if "|" in str(sk) and isinstance(rec, dict):
             r_part, nm_part = str(sk).split("|", 1)
             try:
                 by_rn[(int(r_part), nm_part)] = rec
             except ValueError:
                 pass
+    reconstructed_by_name: Dict[str, Dict[str, Any]] = {}
+    # Rehydrate deduplicated lightweight `by_name_index` pointers cleanly
+    for nm, ref_key in (cached.get("by_name_index") or {}).items():
+        rec = by_rn_raw.get(ref_key)
+        if isinstance(rec, dict):
+            reconstructed_by_name[str(nm)] = rec
+    # Backwards-compatible fallback for legacy full `by_name` dicts or name-only extras
+    for nm, rec in (cached.get("by_name") or {}).items():
+        if isinstance(rec, dict) and str(nm) not in reconstructed_by_name:
+            reconstructed_by_name[str(nm)] = rec
+    for (_, nm_part), rec in by_rn.items():
+        if nm_part not in reconstructed_by_name:
+            reconstructed_by_name[nm_part] = rec
     return {
         "http_ok": True,
         "key": cached.get("key"),
         "runner_count": int(cached.get("runner_count") or len(by_rn)),
         "by_race_and_name": by_rn,
-        "by_name": dict(cached.get("by_name") or {}),
+        "by_name": reconstructed_by_name,
     }
 
 

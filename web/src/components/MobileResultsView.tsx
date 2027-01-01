@@ -293,7 +293,7 @@ export function MobileResultsView({
             type="button"
             onClick={() => onToggleCoreOnly(true)}
             className={`min-h-[40px] rounded px-2.5 text-xs font-semibold transition ${
-              coreOnly ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+              coreOnly ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
             }`}
           >
             Main Tracks
@@ -302,7 +302,7 @@ export function MobileResultsView({
             type="button"
             onClick={() => onToggleCoreOnly(false)}
             className={`min-h-[40px] rounded px-2.5 text-xs font-semibold transition ${
-              !coreOnly ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+              !coreOnly ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
             }`}
           >
             All Tracks
@@ -427,7 +427,7 @@ export function MobileResultsView({
                 type="button"
                 onClick={() => setChartMode('top_picks')}
                 className={`min-h-[34px] rounded px-2 text-[11px] font-semibold ${
-                  effectiveChartMode === 'top_picks' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                  effectiveChartMode === 'top_picks' ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
                 }`}
               >
                 Top Picks
@@ -436,7 +436,7 @@ export function MobileResultsView({
                 type="button"
                 onClick={() => setChartMode('exotics')}
                 className={`min-h-[34px] rounded px-2 text-[11px] font-semibold ${
-                  effectiveChartMode === 'exotics' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                  effectiveChartMode === 'exotics' ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
                 }`}
               >
                 Exotics
@@ -500,7 +500,7 @@ export function MobileResultsView({
                     setSelectedExoticTypes(null);
                   }}
                   className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                    exoticsViewMode === 'individual' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                    exoticsViewMode === 'individual' ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
                   }`}
                 >
                   Lines
@@ -511,7 +511,7 @@ export function MobileResultsView({
                   aria-pressed={exoticsViewMode === 'bundled'}
                   onClick={() => setExoticsViewMode('bundled')}
                   className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
-                    exoticsViewMode === 'bundled' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                    exoticsViewMode === 'bundled' ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
                   }`}
                 >
                   Bundled
@@ -573,7 +573,7 @@ export function MobileResultsView({
                   onClick={() => onTimeframeChange(tf.key)}
                   className={`min-h-[40px] flex-1 rounded-md border px-2 text-xs font-semibold transition ${
                     active
-                      ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
+                      ? 'border-[#0D3B4C] bg-[var(--brand-petrol-btn)] text-white'
                       : disabled
                       ? 'cursor-not-allowed border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]/40'
                       : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
@@ -626,7 +626,7 @@ export function MobileResultsView({
               onClick={() => setSubTab(tab.key)}
               className={`min-h-[42px] rounded-md text-xs font-semibold transition ${
                 active
-                  ? 'bg-[#0D3B4C] text-white shadow-xs'
+                  ? 'bg-[var(--brand-petrol-btn)] text-white shadow-xs'
                   : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
               }`}
             >
@@ -908,7 +908,7 @@ export function MobileResultsView({
                   type="button"
                   onClick={() => setActiveDimension(dim.key)}
                   className={`min-h-[40px] rounded text-xs font-semibold transition ${
-                    active ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                    active ? 'bg-[var(--brand-petrol-btn)] text-white' : 'text-[var(--ink-muted)]'
                   }`}
                 >
                   {dim.label}
@@ -941,7 +941,7 @@ export function MobileResultsView({
                   <button
                     type="button"
                     onClick={onClearAllFilters}
-                    className="mt-2 min-h-[38px] rounded-md bg-[#0D3B4C] px-3 text-xs font-semibold text-white"
+                    className="mt-2 min-h-[38px] rounded-md bg-[var(--brand-petrol-btn)] px-3 text-xs font-semibold text-white"
                   >
                     Clear Filters
                   </button>
@@ -989,14 +989,9 @@ export function MobileResultsView({
                           <span
                             data-testid="small-sample-pill"
                             title="Fewer than 10 bets in this group — results can swing widely."
-                            className="inline-flex shrink-0 items-center gap-0.5 rounded border border-[var(--rated-border)]/45 bg-[var(--rated-bg)]/55 px-1.5 py-0.5 text-[10px] font-medium text-[var(--rated-text)]"
+                            className="inline-flex shrink-0 items-center rounded border border-[var(--rated-border)]/45 bg-[var(--rated-bg)]/55 px-1.5 py-0.5 text-[10px] font-medium text-[var(--rated-text)]"
                           >
-                            <span>Small sample</span>
-                            <InfoPopover
-                              label="About small sample"
-                              iconClassName="h-2.5 w-2.5"
-                              content="Fewer than 10 bets in this group — results can swing widely."
-                            />
+                            Small sample
                           </span>
                         )}
                       </div>
@@ -1043,7 +1038,7 @@ export function MobileResultsView({
                   onClick={() => onOutcomeFilterChange(pill.key)}
                   className={`min-h-[40px] shrink-0 rounded-md border px-3 text-xs font-semibold ${
                     active
-                      ? 'border-[#0D3B4C] bg-[#0D3B4C] text-white'
+                      ? 'border-[#0D3B4C] bg-[var(--brand-petrol-btn)] text-white'
                       : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
                   }`}
                 >
@@ -1112,7 +1107,7 @@ export function MobileResultsView({
                 <button
                   type="button"
                   onClick={onClearAllFilters}
-                  className="mt-3 min-h-[40px] rounded-md bg-[#0D3B4C] px-4 text-xs font-semibold text-white"
+                  className="mt-3 min-h-[40px] rounded-md bg-[var(--brand-petrol-btn)] px-4 text-xs font-semibold text-white"
                 >
                   Clear Filters
                 </button>
@@ -1279,10 +1274,14 @@ export function MobileResultsView({
                         )}
                         {row.outcome !== 'SKIPPED' && row.outcome !== 'VOID' && (
                           <div className="mt-2 flex items-center justify-between gap-2">
-                            <label className="text-[11px] font-medium text-[var(--ink-muted)]">
+                            <label
+                              htmlFor={`override-mobile-${row.overrideKey}`}
+                              className="text-[11px] font-medium text-[var(--ink-muted)]"
+                            >
                               Dividend override ($)
                             </label>
                             <input
+                              id={`override-mobile-${row.overrideKey}`}
                               type="number"
                               step="0.05"
                               min="1.01"

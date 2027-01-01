@@ -6534,7 +6534,8 @@ def test_rsi_cycle3_preview_prevalidation_normalizer_and_telemetry(monkeypatch, 
     assert rep_fc == []
     assert "false_consistent_claim:#3" in GeminiBatchAnalyzer.get_race_preview_rejection_reasons(norm_fc, top4_fc)
 
-    # (F) Ambiguous jockey pronoun: booked female jockey in sentence on a Gelding -> MUST NOT auto-rewrite!
+    # (F) Ambiguous jockey pronoun: booked female jockey in sentence on a Gelding -> MUST NOT auto-rewrite,
+    # and Cycle 25 P2-8 human-jockey-cue exemption prevents false-rejecting the female jockey's pronoun!
     top4_ambig = [
         {"runner_number": 6, "name": "Pure Crown", "sex": "G", "jockey": "Rachel King", "last_twenty_starts": "32"},
         {"runner_number": 4, "name": "Favourite Chair", "sex": "M", "last_twenty_starts": "21"},
@@ -6549,7 +6550,7 @@ def test_rsi_cycle3_preview_prevalidation_normalizer_and_telemetry(monkeypatch, 
     norm_ambig, rep_ambig = GeminiBatchAnalyzer.normalize_race_preview_candidate(raw_ambig_jockey, top4_ambig)
     assert rep_ambig == []
     assert norm_ambig == raw_ambig_jockey
-    assert any(r.startswith("gender_pronoun_mismatch:#6(G):she") for r in GeminiBatchAnalyzer.get_race_preview_rejection_reasons(norm_ambig, top4_ambig))
+    assert GeminiBatchAnalyzer.get_race_preview_rejection_reasons(norm_ambig, top4_ambig) == []
 
     # 4. End-to-end `generate_post_pricing_previews()` distinct telemetry (`previews_repaired` vs `previews_rejected`)
     clean_raw = (

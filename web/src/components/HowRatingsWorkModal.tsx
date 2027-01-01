@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { X } from 'lucide-react';
 import { FormlineLogo } from './FormlineLogo';
 
@@ -8,13 +8,20 @@ interface HowRatingsWorkModalProps {
 }
 
 export function HowRatingsWorkModal({ open, onClose }: HowRatingsWorkModalProps) {
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+
   useEffect(() => {
     if (!open) return;
+    const prevFocused = document.activeElement as HTMLElement | null;
+    closeBtnRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      prevFocused?.focus?.();
+    };
   }, [open, onClose]);
 
   if (!open) return null;
@@ -40,6 +47,7 @@ export function HowRatingsWorkModal({ open, onClose }: HowRatingsWorkModalProps)
             </h2>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             onClick={onClose}
             aria-label="Close"
@@ -56,7 +64,7 @@ export function HowRatingsWorkModal({ open, onClose }: HowRatingsWorkModalProps)
             </h3>
             <p className="mt-1">
               Every runner on a racecard gets a <strong className="text-[var(--ink)]">v2.0 Rated</strong> price built
-              by combining live no-vig market probabilities with our 19 active racing factors via a convex log-pool
+              by combining live no-vig market probabilities with our 21 active racing factors via a convex log-pool
               (λ = 0.85) — covering sectional speed, recent trials, pace &amp; barrier geometry, track bias, jockey and
               trainer form, stewards notes, preview media, and deduction-adjusted market moves.
             </p>
@@ -64,13 +72,13 @@ export function HowRatingsWorkModal({ open, onClose }: HowRatingsWorkModalProps)
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-3">
-              <div className="text-xs font-semibold text-[var(--ink)]">Top Picks (No-Vig Edge &gt; 0%)</div>
+              <div className="text-xs font-semibold text-[var(--ink)]">Top Picks (vs No-Vig &gt; 0%)</div>
               <p className="mt-1 text-xs text-[var(--ink-muted)]">
                 In <strong className="text-[var(--ink)]">v2.0</strong>, the Win pick is the runner between{' '}
                 <span className="tabular-nums font-medium text-[var(--ink)]">$1.50</span> and{' '}
                 <span className="tabular-nums font-medium text-[var(--ink)]">$15.00</span> with the highest positive{' '}
-                <strong className="text-[var(--ink)]">No-Vig Edge</strong>. When no runner qualifies, the race is
-                marked <strong className="text-[var(--ink)]">No overlay</strong> and skipped cleanly.
+                <strong className="text-[var(--ink)]">vs No-Vig</strong> lean (shown alongside True EV). When no runner qualifies, the race is
+                marked <strong className="text-[var(--ink)]">No lean</strong> and skipped cleanly.
               </p>
             </div>
             <div className="rounded-md border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] p-3">

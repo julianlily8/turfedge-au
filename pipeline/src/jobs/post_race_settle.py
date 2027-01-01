@@ -627,11 +627,19 @@ def run_settlement_for_date(
 
         # Record strictly pre-jump Top Fluc (excludes post-jump SP) for passive execution benchmarking
         top_fluc_by_runner: Dict[int, float] = {}
+        merged_scratched_pre = _merge_post_lock_scratched_runners(
+            race.get("scratched_runners"),
+            fresh_scratched_runners,
+        )
         for sr in race.get("scored_runners") or []:
             rn_i = int(sr.get("runner_number") or 0)
             if rn_i <= 0:
                 continue
-            tf_val = extract_pre_jump_top_fluc(sr, post_race_runners_by_num.get(rn_i))
+            tf_val = extract_pre_jump_top_fluc(
+                sr,
+                post_race_runners_by_num.get(rn_i),
+                scratched_runners=merged_scratched_pre,
+            )
             if tf_val is not None:
                 top_fluc_by_runner[rn_i] = tf_val
 

@@ -114,11 +114,14 @@ def resolve_model_version_for_date(date_str: Optional[str]) -> str:
 def extract_pre_jump_top_fluc(
     scored_runner: Optional[Dict[str, Any]] = None,
     post_race_runner: Optional[Dict[str, Any]] = None,
+    scratched_runners: Optional[List[Dict[str, Any]]] = None,
 ) -> Optional[float]:
     """
     Compute strictly pre-jump Top Fluc (highest valid bookmaker win price > 1.0 offered before jump).
     When inspecting post-race Ladbrokes `flucs`, strictly excludes the final SP element (`flucs[-1]`)
     whenever >= 2 fluctuations exist so no post-jump price can ever leak in.
+    When `scratched_runners` carry official win deductions (> 0c), applies AU Tattersalls
+    profit-only Rule-4 deduction: `max(1.01, 1 + (raw_top - 1) * (1 - min(0.90, total_ded_cents / 100)))`.
     """
     candidates: List[float] = []
     if isinstance(scored_runner, dict):
@@ -147,7 +150,29 @@ def extract_pre_jump_top_fluc(
                 pass
         pre_jump_flucs = raw_flucs[:-1] if len(raw_flucs) >= 2 else raw_flucs
         candidates.extend(pre_jump_flucs)
-    return round(max(candidates), 2) if candidates else None
+    if not candidates:
+        return None
+    raw_top = max(candidates)
+    total_ded_cents = 0.0
+    for sr in scratched_runners or []:
+        if not isinstance(sr, dict):
+            continue
+        if str(sr.get("deduction_status") or "").strip().lower() == "pre_market":
+            continue
+        raw_c = sr.get("win_deduction_cents")
+        if raw_c is None:
+            raw_c = sr.get("deduction_win_cents")
+        try:
+            c_val = float(raw_c or 0.0)
+            if c_val > 0.0:
+                total_ded_cents += c_val
+        except (TypeError, ValueError):
+            pass
+    if total_ded_cents > 0.0:
+        d_eff = min(0.90, total_ded_cents / 100.0)
+        adj_top = max(1.01, 1.0 + (raw_top - 1.0) * (1.0 - d_eff))
+        return round(adj_top, 2)
+    return round(raw_top, 2)
 
 
 def rescore_runners_with_weights(
@@ -2459,7 +2484,10 @@ def score_race_23pt(
         enriched = dict(r)
         enriched["last_twenty_starts"] = last_twenty
         enriched["market_fluc"] = fluc
-        enriched["top_fluc"] = extract_pre_jump_top_fluc(enriched)
+        enriched["top_fluc"] = extract_pre_jump_top_fluc(
+            enriched,
+            scratched_runners=race.get("scratched_runners"),
+        )
         enriched["last_run_date"] = last_run_date
         enriched["days_since_last_run"] = days_since
         enriched["career_starts"] = career_starts_val

@@ -213,7 +213,20 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
         weather = meeting.get("weather") or {}
         weather_refreshed = False
         if not has_valid_weather_wind(weather) and track_meta:
-            repaired_weather = weather_src.fetch_track_weather(track_meta, target_date=date_str)
+            pj_start_times = [
+                str(r.get("advertised_start") or "")
+                for r in pending_races
+                if isinstance(r, dict) and r.get("advertised_start")
+            ]
+            try:
+                repaired_weather = weather_src.fetch_track_weather(
+                    track_meta,
+                    target_date=date_str,
+                    state=meeting.get("state"),
+                    race_start_times=pj_start_times,
+                )
+            except TypeError:
+                repaired_weather = weather_src.fetch_track_weather(track_meta, target_date=date_str)
             if has_valid_weather_wind(repaired_weather):
                 weather = repaired_weather
                 weather_refreshed = True

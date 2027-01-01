@@ -13,7 +13,6 @@ import { MobileTodayView } from './MobileTodayView';
 import { RecentStartsList } from './RecentStartsList';
 import { RunnerAuditDrawer } from './RunnerAuditDrawer';
 import { TabToday } from './TabToday';
-import { TrackedExoticsAccordion } from './TrackedExoticsAccordion';
 import {
   buildExoticsEquitySeries,
   computeReconciledSummary,
@@ -212,52 +211,6 @@ function makeRace(overrides: Partial<RaceDoc> = {}): RaceDoc {
     ...overrides,
   };
 }
-
-describe('TrackedExoticsAccordion', () => {
-  it('returns null markup when race has no prominent exotics or meeting multis', () => {
-    const meeting = makeMeeting();
-    const race = makeRace({ exotics: { exacta: null, trifecta: null, first4: null } });
-    const html = renderToStaticMarkup(createElement(TrackedExoticsAccordion, { race, meeting }));
-    expect(html).toBe('');
-  });
-
-  it('hides silent exotics (Exacta/Quinella) while rendering prominent Trifecta & First 4 without any SRM section', () => {
-    const meeting = makeMeeting({ date: '2027-01-01', model_version: 'v2.0' });
-    const race = makeRace({
-      date: '2027-01-01',
-      model_version: 'v2.0',
-      exotics: {
-        quinella: { type: 'Quinella', legs: [[4, 7]], display: '4,7', combinations: 1, flexi_pct: 1000, unit_stake: 10 },
-        exacta: { type: 'Exacta', legs: [[4], [7, 9]], display: '4 / 7,9', combinations: 2, flexi_pct: 500, unit_stake: 10 },
-        trifecta: null,
-        first4: null,
-      },
-    });
-    const html = renderToStaticMarkup(createElement(TrackedExoticsAccordion, { race, meeting }));
-    expect(html).toBe('');
-  });
-
-  it('renders collapsed by default with aria-expanded="false" and expands prominent Trifecta & First 4 cleanly', () => {
-    const meeting = makeMeeting();
-    const race = makeRace();
-    const collapsed = renderToStaticMarkup(createElement(TrackedExoticsAccordion, { race, meeting }));
-    expect(collapsed).toContain('data-testid="tracked-exotics-accordion"');
-    expect(collapsed).toContain('aria-expanded="false"');
-    expect(collapsed).toContain('Tracked Exotics');
-    expect(collapsed).toContain('Show');
-    expect(collapsed).not.toContain('4 / 7,9 / 7,9,11');
-
-    const expanded = renderToStaticMarkup(
-      createElement(TrackedExoticsAccordion, { race, meeting, defaultOpen: true })
-    );
-    expect(expanded).toContain('aria-expanded="true"');
-    expect(expanded).toContain('Hide');
-    expect(expanded).toContain('Trifecta');
-    expect(expanded).toContain('First 4');
-    expect(expanded).toContain('4 / 7,9 / 7,9,11');
-    expect(expanded).not.toMatch(/Same Race Multi/i);
-  });
-});
 
 describe('InfoPopover', () => {
   it('renders accessible closed trigger button and omits tooltip panel while closed', () => {

@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useRef } from 'react';
 import { ArrowRight, X } from 'lucide-react';
 import type { AuditFactor, RaceDoc, ScoredRunner } from '../lib/types';
 import { FACTOR_DEFINITIONS, NEUTRAL_SCORE, NO_DATA_LABEL } from '../lib/localScorer23pt';
@@ -33,10 +33,14 @@ interface RunnerAuditDrawerProps {
 }
 
 export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: RunnerAuditDrawerProps) {
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+
   useEffect(() => {
     if (!runner) return;
+    const prevFocused = document.activeElement as HTMLElement | null;
     const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
+    closeBtnRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
@@ -44,6 +48,7 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
     return () => {
       document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
+      prevFocused?.focus?.();
     };
   }, [runner, onClose]);
 
@@ -149,7 +154,7 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
         {/* Slide-over Header (only compact top title/horse/close bar stays fixed) */}
         <div
           data-testid="drawer-sticky-header"
-          className="shrink-0 flex items-start justify-between gap-3 border-b border-[#092A37] bg-[#0D3B4C] px-5 py-4 text-white"
+          className="shrink-0 flex items-start justify-between gap-3 border-b border-[#092A37] bg-[var(--brand-petrol-btn)] px-5 py-4 text-white"
         >
           <div className="flex min-w-0 items-center gap-3">
             <JockeySilk
@@ -197,6 +202,7 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
               </button>
             )}
             <button
+              ref={closeBtnRef}
               type="button"
               onClick={onClose}
               aria-label="Close form breakdown"

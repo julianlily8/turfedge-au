@@ -174,7 +174,7 @@ export function FullFormCard({
             e.stopPropagation();
             onOpenBreakdown(runner);
           }}
-          className="inline-flex min-h-[32px] items-center rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--rated-text)] transition hover:bg-[#0D3B4C] hover:text-white"
+          className="inline-flex min-h-[32px] items-center rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--rated-text)] transition hover:bg-[var(--brand-petrol-btn)] hover:text-white"
         >
           Model Breakdown →
         </button>

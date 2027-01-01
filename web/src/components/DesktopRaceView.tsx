@@ -464,23 +464,25 @@ export function DesktopRaceView({
                   }
                 >
                   <div
-                    role="button"
-                    tabIndex={0}
-                    aria-expanded={isExpanded}
                     data-testid={`runner-row-${runner.runner_number}`}
-                    onClick={() => onToggleRunnerForm(runner.runner_number)}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        onToggleRunnerForm(runner.runner_number);
-                      }
-                    }}
-                    className={`group flex cursor-pointer items-center justify-between gap-3 py-2.5 pr-4 transition hover:bg-[var(--surface-subtle)] focus:bg-[var(--surface-subtle)] focus:outline-none ${
+                    className={`group flex items-center justify-between gap-3 py-2.5 pr-4 transition hover:bg-[var(--surface-subtle)] ${
                       isTopPick ? 'pl-[13px]' : 'pl-4'
                     }`}
                   >
-                    {/* Structured 3-Line Runner Cell */}
-                    <div className="flex min-w-0 items-start gap-3">
+                    {/* Clickable Structured 3-Line Runner Cell (no nested buttons inside role="button") */}
+                    <div
+                      role="button"
+                      tabIndex={0}
+                      aria-expanded={isExpanded}
+                      onClick={() => onToggleRunnerForm(runner.runner_number)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          onToggleRunnerForm(runner.runner_number);
+                        }
+                      }}
+                      className="flex min-w-0 flex-1 cursor-pointer items-start gap-3 text-left focus:outline-none"
+                    >
                       <div className="mt-0.5 shrink-0">
                         <JockeySilk
                           runnerName={runner.name}
@@ -723,7 +725,7 @@ export function DesktopRaceView({
                             onSelectRunner(runner);
                           }}
                           onKeyDown={(e) => e.stopPropagation()}
-                          className="font-display flex h-9 w-full cursor-pointer items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-base font-bold text-[var(--rated-text)] transition hover:bg-[#0D3B4C] hover:text-white focus:outline-none focus:ring-2 focus:ring-[var(--rated-border)]"
+                          className="font-display flex h-9 w-full cursor-pointer items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-base font-bold text-[var(--rated-text)] transition hover:bg-[var(--brand-petrol-btn)] hover:text-white focus:outline-none focus:ring-2 focus:ring-[var(--rated-border)]"
                           title={
                             noVigEdge
                               ? `Open Model Breakdown · Rated $${runner.rated_price.toFixed(2)} vs margin-removed fair $${noVigEdge.fairOdds.toFixed(2)}`
@@ -754,11 +756,19 @@ export function DesktopRaceView({
                         )}
                       </div>
 
-                      {isExpanded ? (
-                        <ChevronUp className="mt-2.5 h-4 w-4 text-[var(--rated-text)] transition" />
-                      ) : (
-                        <ChevronDown className="mt-2.5 h-4 w-4 text-[var(--ink-muted)]/55 transition group-hover:text-[var(--rated-text)]" />
-                      )}
+                      <button
+                        type="button"
+                        aria-label={isExpanded ? `Collapse form for ${normalizeApostropheCasing(runner.name)}` : `Expand form for ${normalizeApostropheCasing(runner.name)}`}
+                        aria-expanded={isExpanded}
+                        onClick={() => onToggleRunnerForm(runner.runner_number)}
+                        className="mt-1.5 rounded p-1 text-[var(--ink-muted)] transition hover:text-[var(--rated-text)]"
+                      >
+                        {isExpanded ? (
+                          <ChevronUp className="h-4 w-4 text-[var(--rated-text)] transition" />
+                        ) : (
+                          <ChevronDown className="h-4 w-4 text-[var(--ink-muted)]/55 transition group-hover:text-[var(--rated-text)]" />
+                        )}
+                      </button>
                     </div>
                   </div>
 

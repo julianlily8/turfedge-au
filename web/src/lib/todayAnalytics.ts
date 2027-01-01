@@ -644,22 +644,26 @@ export function buildDayRecap(races: RaceDoc[]): DayRecapSummary {
       if (!winnerNums.has(sr.runner_number)) continue;
       const sp = r.final_sp_by_runner?.[String(sr.runner_number)];
 
-      if (sr.opening_win > 1.0 && sr.live_win > 1.0) {
-        const movePct = Math.round(((sr.opening_win / sr.live_win) - 1) * 1000) / 10;
-        if (movePct >= 10 && (!biggestFirmingWinner || movePct > biggestFirmingWinner.movePct)) {
-          biggestFirmingWinner = {
-            raceId: r.race_id,
-            meetingSlug: r.meeting_slug,
-            meetingName: r.meeting_name,
-            raceNumber: r.race_number,
-            runnerNumber: sr.runner_number,
-            runnerName: sr.name,
-            openingWin: sr.opening_win,
-            liveWin: sr.live_win,
-            movePct,
-            sp,
-          };
-        }
+      const move = classifyRunnerMarketMove(sr, r.scored_runners, r.scratched_runners);
+      if (
+        move.direction === 'firming' &&
+        move.movePct >= 10 &&
+        move.openingWinRaw !== null &&
+        move.liveWin !== null &&
+        (!biggestFirmingWinner || move.movePct > biggestFirmingWinner.movePct)
+      ) {
+        biggestFirmingWinner = {
+          raceId: r.race_id,
+          meetingSlug: r.meeting_slug,
+          meetingName: r.meeting_name,
+          raceNumber: r.race_number,
+          runnerNumber: sr.runner_number,
+          runnerName: sr.name,
+          openingWin: move.openingWinAdj ?? move.openingWinRaw,
+          liveWin: move.liveWin,
+          movePct: move.movePct,
+          sp,
+        };
       }
 
       const edge = edges.get(sr.runner_number);

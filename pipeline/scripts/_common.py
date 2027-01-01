@@ -63,13 +63,20 @@ def fetch_collection_rest(collection: str) -> List[Dict[str, Any]]:
 def load_collections(
     snapshot_json: Optional[str] = None,
     apply_mode: bool = False,
+    *,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    collections: Tuple[str, ...] = ("meetings", "races", "settlements"),
 ) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]], List[Dict[str, Any]], Any]:
     """
     Load (meetings, races, settlements, store):
     - In `--dry-run` mode with `--snapshot-json`: reads cached local JSON with 0 Firestore reads.
     - In `--dry-run` mode without snapshot: reads once via Firestore Admin (if configured) or read-only REST.
     - In `--apply` mode: requires real FirestoreStore(dry_run=False) with FIREBASE_SERVICE_ACCOUNT.
+    When `start_date`/`end_date` and `collections` are supplied on live Firestore, uses date-scoped
+    queries instead of streaming entire collections.
     """
+    want = set(collections or ("meetings", "races", "settlements"))
     if apply_mode:
         from pipeline.src.firestore_client import FirestoreStore
 
@@ -84,17 +91,32 @@ def load_collections(
                 with open(snapshot_json, "r", encoding="utf-8") as f:
                     snap = json.load(f)
             cols = snap.get("collections") if isinstance(snap.get("collections"), dict) else snap
-            return list(cols.get("meetings") or []), list(cols.get("races") or []), list(cols.get("settlements") or []), store
+            return (
+                list(cols.get("meetings") or []) if "meetings" in want else [],
+                list(cols.get("races") or []) if "races" in want else [],
+                list(cols.get("settlements") or []) if "settlements" in want else [],
+                store,
+            )
 
-        def _stream_all(col: str) -> List[Dict[str, Any]]:
+        def _stream_scoped(col: str) -> List[Dict[str, Any]]:
+            if col not in want:
+                return []
+            ref = store.db.collection(col)
+            if start_date and end_date and start_date == end_date:
+                ref = ref.where("date", "==", start_date)
+            else:
+                if start_date:
+                    ref = ref.where("date", ">=", start_date)
+                if end_date:
+                    ref = ref.where("date", "<=", end_date)
             out: List[Dict[str, Any]] = []
-            for snap in store.db.collection(col).stream():
+            for snap in ref.stream():
                 d = snap.to_dict() or {}
                 d["_doc_id"] = snap.id
                 out.append(d)
             return out
 
-        return _stream_all("meetings"), _stream_all("races"), _stream_all("settlements"), store
+        return _stream_scoped("meetings"), _stream_scoped("races"), _stream_scoped("settlements"), store
 
     if snapshot_json and os.path.exists(snapshot_json):
         if str(snapshot_json).endswith(".gz"):
@@ -104,12 +126,17 @@ def load_collections(
             with open(snapshot_json, "r", encoding="utf-8") as f:
                 snap = json.load(f)
         cols = snap.get("collections") if isinstance(snap.get("collections"), dict) else snap
-        return list(cols.get("meetings") or []), list(cols.get("races") or []), list(cols.get("settlements") or []), None
+        return (
+            list(cols.get("meetings") or []) if "meetings" in want else [],
+            list(cols.get("races") or []) if "races" in want else [],
+            list(cols.get("settlements") or []) if "settlements" in want else [],
+            None,
+        )
 
     return (
-        fetch_collection_rest("meetings"),
-        fetch_collection_rest("races"),
-        fetch_collection_rest("settlements"),
+        fetch_collection_rest("meetings") if "meetings" in want else [],
+        fetch_collection_rest("races") if "races" in want else [],
+        fetch_collection_rest("settlements") if "settlements" in want else [],
         None,
     )
 

@@ -205,7 +205,7 @@ export function DesktopTodayView({
                 onClick={() => onTierFilterChange(pill.key)}
                 className={`min-h-[38px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[30px] ${
                   active
-                    ? 'bg-[#0D3B4C] text-white'
+                    ? 'bg-[var(--brand-petrol-btn)] text-white'
                     : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                 }`}
               >
@@ -314,7 +314,7 @@ export function DesktopTodayView({
             <button
               type="button"
               onClick={onRetry}
-              className="min-h-[36px] rounded-md bg-[#0D3B4C] px-3.5 text-xs font-semibold text-white hover:bg-[#092A37]"
+              className="min-h-[36px] rounded-md bg-[var(--brand-petrol-btn)] px-3.5 text-xs font-semibold text-white hover:bg-[var(--brand-petrol-hover)]"
             >
               Retry
             </button>
@@ -343,7 +343,7 @@ export function DesktopTodayView({
             <button
               type="button"
               onClick={() => onNavigateTab('profitability')}
-              className="min-h-[40px] rounded-md bg-[#0D3B4C] px-4 text-xs font-semibold text-white"
+              className="min-h-[40px] rounded-md bg-[var(--brand-petrol-btn)] px-4 text-xs font-semibold text-white"
             >
               View Results
             </button>
@@ -383,7 +383,7 @@ export function DesktopTodayView({
                   <button
                     type="button"
                     onClick={() => onNavigateTab('profitability')}
-                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[#0D3B4C] px-4 text-xs font-semibold text-white transition hover:bg-[#092A37]"
+                    className="inline-flex min-h-[40px] items-center gap-1.5 rounded-md bg-[var(--brand-petrol-btn)] px-4 text-xs font-semibold text-white transition hover:bg-[var(--brand-petrol-hover)]"
                   >
                     Open Full Results
                     <ArrowRight className="h-3.5 w-3.5" />
@@ -411,8 +411,11 @@ export function DesktopTodayView({
                     }
                     className="rounded-md bg-[var(--pos-bg)]/60 p-3.5 text-left transition hover:bg-[var(--pos-bg)]"
                   >
-                    <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--pos)]">
-                      Biggest Firming Winner
+                    <div
+                      title="Implied-probability lift ((adj. open ÷ current) − 1) across all winners on the card, not limited to Top Picks"
+                      className="text-[10px] font-bold uppercase tracking-wider text-[var(--pos)]"
+                    >
+                      Biggest Firming Winner (Field-Wide)
                     </div>
                     <div className="mt-1 text-sm font-bold text-[var(--ink)]">
                       #{dayRecap.biggestFirmingWinner.runnerNumber}{' '}
@@ -422,7 +425,7 @@ export function DesktopTodayView({
                       {dayRecap.biggestFirmingWinner.meetingName} R{dayRecap.biggestFirmingWinner.raceNumber} · $
                       {dayRecap.biggestFirmingWinner.openingWin.toFixed(2)} → $
                       {dayRecap.biggestFirmingWinner.liveWin.toFixed(2)} (+
-                      {dayRecap.biggestFirmingWinner.movePct.toFixed(0)}%)
+                      {dayRecap.biggestFirmingWinner.movePct.toFixed(0)}% prob. lift)
                       {dayRecap.biggestFirmingWinner.sp
                         ? ` · SP $${dayRecap.biggestFirmingWinner.sp.toFixed(2)}`
                         : ''}
@@ -675,7 +678,7 @@ export function DesktopTodayView({
                           }
                           className={`min-h-[30px] rounded-md px-2 text-[11px] font-semibold transition ${
                             mainTracksOnly
-                              ? 'bg-[#0D3B4C] text-white'
+                              ? 'bg-[var(--brand-petrol-btn)] text-white'
                               : 'bg-[var(--surface-band)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
                           }`}
                         >
@@ -688,7 +691,7 @@ export function DesktopTodayView({
                           data-testid="toggle-longshots"
                           className={`min-h-[30px] rounded-md px-2 text-[11px] font-semibold transition ${
                             includeLongshots
-                              ? 'bg-[#0D3B4C] text-white'
+                              ? 'bg-[var(--brand-petrol-btn)] text-white'
                               : 'bg-[var(--surface-band)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
                           }`}
                         >
@@ -818,7 +821,7 @@ export function DesktopTodayView({
                           onClick={() => setMoverMode('firmers')}
                           className={`min-h-[28px] rounded px-2.5 text-xs font-semibold transition ${
                             moverMode === 'firmers'
-                              ? 'bg-[#0D3B4C] text-white'
+                              ? 'bg-[var(--brand-petrol-btn)] text-white'
                               : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                           }`}
                         >
@@ -831,7 +834,7 @@ export function DesktopTodayView({
                           onClick={() => setMoverMode('drifters')}
                           className={`min-h-[28px] rounded px-2.5 text-xs font-semibold transition ${
                             moverMode === 'drifters'
-                              ? 'bg-[#0D3B4C] text-white'
+                              ? 'bg-[var(--brand-petrol-btn)] text-white'
                               : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
                           }`}
                         >
@@ -981,26 +984,18 @@ export function DesktopTodayView({
                     return (
                       <div key={m.meetingSlug}>
                         <div
-                          role="button"
-                          tabIndex={0}
-                          onClick={() =>
-                            onJumpToRace(
-                              m.meetingSlug,
-                              m.firstUpcomingRaceId || m.firstRaceId || ''
-                            )
-                          }
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' || e.key === ' ') {
-                              e.preventDefault();
+                          className={`grid ${gridColsClass} items-center gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-band)]/55`}
+                        >
+                          <button
+                            type="button"
+                            onClick={() =>
                               onJumpToRace(
                                 m.meetingSlug,
                                 m.firstUpcomingRaceId || m.firstRaceId || ''
-                              );
+                              )
                             }
-                          }}
-                          className={`grid cursor-pointer ${gridColsClass} items-center gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-band)]/55`}
-                        >
-                          <div className="flex min-w-0 items-center gap-1.5">
+                            className="flex min-w-0 items-center gap-1.5 text-left hover:underline focus:outline-none"
+                          >
                             <span className="font-display truncate text-sm font-bold text-[var(--ink)]">
                               {m.displayName}
                             </span>
@@ -1009,7 +1004,7 @@ export function DesktopTodayView({
                                 {m.state}
                               </span>
                             )}
-                          </div>
+                          </button>
 
                           <div className="min-w-0 text-[11.5px] text-[var(--ink)]">
                             <span className="font-semibold">{m.trackCondition}</span>

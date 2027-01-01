@@ -515,6 +515,12 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-[var(--canvas)] text-[var(--ink)]">
+      <a
+        href="#main-content"
+        className="sr-only focus:not-sr-only focus:fixed focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-[var(--brand-petrol-btn)] focus:px-3 focus:py-2 focus:text-xs focus:font-semibold focus:text-white focus:shadow-lg"
+      >
+        Skip to main content
+      </a>
       {/* Solid Deep Petrol Navigation Header — crisp on Mobile, max-w-[1440px] on Desktop/Tablet */}
       <header className="sticky top-0 z-30 border-b border-[#092A37] bg-[#0D3B4C]">
         <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 px-3 sm:gap-4 sm:px-4">
@@ -535,6 +541,7 @@ export default function App() {
                     <button
                       key={item.key}
                       type="button"
+                      aria-current={active ? 'page' : undefined}
                       onClick={() => navigateTab(item.key)}
                       className={`relative min-h-[44px] whitespace-nowrap px-3 py-4 text-sm font-semibold transition md:px-3.5 ${
                         active ? 'text-white' : 'text-white/70 hover:text-white'
@@ -635,7 +642,7 @@ export default function App() {
       )}
 
       {/* Main Content */}
-      <main className="mx-auto max-w-[1440px] px-3 py-3 sm:px-4 sm:py-3.5">
+      <main id="main-content" className="mx-auto max-w-[1440px] px-3 py-3 sm:px-4 sm:py-3.5">
         {activeTab === 'today' && (
           <div key="tab-today">
             <TabToday
@@ -740,6 +747,7 @@ export default function App() {
               <button
                 key={item.key}
                 type="button"
+                aria-current={active ? 'page' : undefined}
                 onClick={() => navigateTab(item.key)}
                 className={`relative flex min-h-[54px] flex-col items-center justify-center gap-0.5 px-1 text-[11px] font-semibold tracking-tight transition ${
                   active ? 'text-white' : 'text-white/65'
