@@ -130,7 +130,7 @@ describe('Cycle 25 resilience, security, A11y & Today clarity fixes', () => {
       })
     );
     expect(html).toContain('Biggest Firming Winner (Field-Wide)');
-    expect(html).toContain('prob. lift');
+    expect(html).toContain('chance lift');
   });
 
   it('Fast Form suppresses edge pill under $1.50 and firebase.json sets strict security headers', () => {

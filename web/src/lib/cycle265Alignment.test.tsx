@@ -227,8 +227,8 @@ describe('Cycle 26.5 v2.0 Top Pick alignment & runner table UX', () => {
     expect(desktopHtml).toContain('Rating 67');
     expect(desktopHtml).toContain('Rating 64');
 
-    // 5. FAV (#6) displays +1.3% nv & EV consistently
-    expect(desktopHtml).toContain('+1.3% nv');
+    // 5. FAV (#6) displays +1.3% vs fair consistently
+    expect(desktopHtml).toContain('+1.3% vs fair');
 
     // MobileRaceView parity checks
     const mobileHtml = renderToStaticMarkup(
@@ -253,7 +253,7 @@ describe('Cycle 26.5 v2.0 Top Pick alignment & runner table UX', () => {
     expect(mobileHtml).not.toContain('data-testid="pinned-value-top-pick"');
     expect(mobileHtml).toContain('Selections: 1-6-11-7');
     expect(mobileHtml).toContain('data-testid="runner-rating-pill-6"');
-    expect(mobileHtml).toContain('+1.3% nv');
+    expect(mobileHtml).toContain('+1.3% vs fair');
     const mNo = mobileHtml.indexOf('>No.</button>');
     const mRating = mobileHtml.indexOf('>Rating</button>');
     const mRated = mobileHtml.indexOf('>Rated</button>');

@@ -58,6 +58,7 @@ interface Props {
   onOpenRatingsHelp?: () => void;
   onNavigateModel?: () => void;
   initialChartMode?: 'top_picks' | 'exotics';
+  initialSubTab?: MobileSubTab;
 }
 
 const TIMEFRAME_PILLS: { key: ResultsTimeframe; label: string }[] = [
@@ -158,8 +159,9 @@ export function MobileResultsView({
   onOpenRatingsHelp,
   onNavigateModel,
   initialChartMode = 'top_picks',
+  initialSubTab = 'overview',
 }: Props) {
-  const [subTab, setSubTab] = useState<MobileSubTab>('overview');
+  const [subTab, setSubTab] = useState<MobileSubTab>(initialSubTab);
   const [activeDimension, setActiveDimension] = useState<BreakdownDimension>('state');
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [pageSize, setPageSize] = useState<SettledPageSize>(25);
@@ -170,7 +172,7 @@ export function MobileResultsView({
 
   const isV20Scope = historyScope === 'v2.0_live';
   const showSingleModelOnlyTag = historyScope !== 'v1.0_legacy';
-  const singleModelOnlyLabel = isV20Scope ? 'v2.0 only' : 'v1.2 only';
+  const singleModelOnlyLabel = isV20Scope ? 'Current only' : 'Earlier only';
   const effectiveExoticsVisible = isV20Scope || showTrackedExotics;
 
   const effectiveChartMode: 'top_picks' | 'exotics' =
@@ -458,9 +460,8 @@ export function MobileResultsView({
               }`}
         </p>
 
-        {/* Individual vs Bundled Sub-Control + Legend on Mobile Exotics */}
-        {subTab === 'overview' &&
-          effectiveChartMode === 'exotics' &&
+        {/* Individual vs Bundled Sub-Control + Legend on Mobile Exotics (persists across Overview / Breakdowns / Settled) */}
+        {effectiveChartMode === 'exotics' &&
           exoticsEquitySeries &&
           availableExoticKeys.length > 0 && (
             <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
@@ -520,9 +521,8 @@ export function MobileResultsView({
             </div>
           )}
 
-        {/* Touch-Friendly Equity Curve */}
-        {subTab === 'overview' && (
-          <div className="mt-2.5">
+        {/* Touch-Friendly Equity Curve (persists across Overview, Breakdowns & Settled) */}
+        <div className="mt-2.5" data-testid="mobile-results-chart-container">
             {effectiveChartMode === 'exotics' && exoticsEquitySeries ? (
               exoticsViewMode === 'bundled' ? (
                 <ResultsEquityChart
@@ -556,7 +556,6 @@ export function MobileResultsView({
               />
             )}
           </div>
-        )}
 
         {/* Horizontal Chart Control Row: Timeframe Pills + inline vs. Legacy Toggle */}
         <div className="no-scrollbar mt-2.5 flex items-center gap-1.5 overflow-x-auto">
@@ -585,9 +584,10 @@ export function MobileResultsView({
             })}
           </div>
 
-          {equitySeries.hasLegacySeries && subTab === 'overview' && (
+          {equitySeries.hasLegacySeries && (
             <button
               type="button"
+              data-testid="mobile-results-compare-toggle"
               onClick={onToggleLegacyOverlay}
               aria-pressed={showLegacyOverlay}
               className={`inline-flex min-h-[40px] shrink-0 items-center gap-1 rounded-md border px-2.5 text-[11px] font-semibold transition ${
@@ -597,7 +597,7 @@ export function MobileResultsView({
               }`}
             >
               <span className="inline-block h-0.5 w-2.5 border-t-2 border-dashed border-current" />
-              Legacy
+              Previous Model
             </button>
           )}
         </div>
@@ -1135,6 +1135,7 @@ export function MobileResultsView({
                             runnerName={row.runnerName}
                             runnerNumber={row.runnerNumber}
                             silkUrl={row.silkUrl}
+                            neutralFallback
                             size={30}
                           />
                         )}

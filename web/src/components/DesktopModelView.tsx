@@ -198,6 +198,7 @@ export function DesktopModelView({
             value={historyScope}
             onChange={onHistoryScopeChange}
             showLabel
+            variant="technical"
           />
 
           {historyScope === 'v1.2_archived' && (

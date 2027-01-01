@@ -136,6 +136,7 @@ export function MobileModelView({
             value={historyScope}
             onChange={onHistoryScopeChange}
             compact
+            variant="technical"
           />
           {!auditRacesLoaded && onRequestAuditRaces && (
             <button

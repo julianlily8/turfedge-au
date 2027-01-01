@@ -258,7 +258,7 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
     expect(html).toContain('179: 24-21-19');
     expect(html).toContain('1: 0-0-0');
     expect(html).toContain('56 / 100');
-    expect(html).toContain('SANH');
+    expect(html).toContain('Sandown Hillside');
     // Missing RA splits render cleanly as — (never undefined/NaN)
     expect(html).not.toContain('undefined');
     expect(html).not.toContain('NaN');
@@ -521,7 +521,7 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
         onOpenBreakdown: () => {},
       })
     );
-    expect(ffHtml).toContain('Model Breakdown →');
+    expect(ffHtml).toContain('Rating Breakdown →');
     expect(ffHtml).not.toContain('Full Breakdown →');
     expect(ffHtml).toContain('md:grid-cols-5');
     expect(ffHtml).not.toContain('col-span-5');

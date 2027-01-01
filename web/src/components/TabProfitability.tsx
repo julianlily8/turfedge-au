@@ -40,6 +40,7 @@ import { MobileResultsView } from './MobileResultsView';
 
 interface Props {
   settlements: SettlementDoc[];
+  races?: RaceDoc[];
   auditMeetings?: MeetingDoc[];
   auditRaces?: RaceDoc[];
   selectedDate?: string;
@@ -76,6 +77,7 @@ const EMPTY_SLICE: ActiveSliceFilter = {
 
 export function TabProfitability({
   settlements,
+  races = [],
   auditMeetings = [],
   auditRaces = [],
   historyScope: controlledHistoryScope,
@@ -281,10 +283,21 @@ export function TabProfitability({
       }));
   }, [exoticsVisible, exoticsEquitySeries]);
 
+  const silkRaces = useMemo(() => {
+    const byId = new Map<string, RaceDoc>();
+    for (const r of auditRaces) {
+      if (r.race_id) byId.set(r.race_id, r);
+    }
+    for (const r of races) {
+      if (r.race_id) byId.set(r.race_id, r);
+    }
+    return Array.from(byId.values());
+  }, [races, auditRaces]);
+
   // 11. Unified Settled Ticket Rows + Ledger-local Outcome/Search Filters
   const allTicketRows = useMemo(
-    () => buildSettledTicketRows(dashboardScoped, stateLookup, overrides, auditRaces),
-    [dashboardScoped, stateLookup, overrides, auditRaces]
+    () => buildSettledTicketRows(dashboardScoped, stateLookup, overrides, silkRaces),
+    [dashboardScoped, stateLookup, overrides, silkRaces]
   );
 
   const filteredTicketRows = useMemo(

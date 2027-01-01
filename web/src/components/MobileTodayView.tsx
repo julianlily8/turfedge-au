@@ -239,7 +239,7 @@ export function MobileTodayView({
           data-testid="today-legacy-notice"
           className="rounded-lg border border-[var(--hairline)] bg-[var(--surface-band)] px-3 py-2 text-[11px] leading-snug text-[var(--ink-muted)]"
         >
-          <strong className="text-[var(--ink)]">Legacy (v1.0)</strong> active — live cards stay readable here; compare frozen v1.0 results on{' '}
+          <strong className="text-[var(--ink)]">Previous Model</strong> active — live cards stay readable here; compare earlier results on{' '}
           <button
             type="button"
             onClick={() => onNavigateTab('profitability')}
@@ -357,7 +357,7 @@ export function MobileTodayView({
                       <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
                         ${dayRecap.biggestFirmingWinner.openingWin.toFixed(2)} → $
                         {dayRecap.biggestFirmingWinner.liveWin.toFixed(2)} (+
-                        {dayRecap.biggestFirmingWinner.movePct.toFixed(0)}% prob. lift)
+                        {Math.round(dayRecap.biggestFirmingWinner.movePct)}% chance lift)
                         {dayRecap.biggestFirmingWinner.sp
                           ? ` · SP $${dayRecap.biggestFirmingWinner.sp.toFixed(2)}`
                           : ''}
@@ -585,7 +585,7 @@ export function MobileTodayView({
                               title={edgeTooltip}
                               className="shrink-0 rounded bg-[var(--rated-bg)] px-2 py-0.5 text-xs font-bold tabular-nums text-[var(--rated-text)]"
                             >
-                              +{Math.round(item.edgePct)}% vs no-vig
+                              +{Math.round(item.edgePct)}% vs fair
                             </span>
                           </button>
                         ))}

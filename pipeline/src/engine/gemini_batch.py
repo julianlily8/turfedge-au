@@ -99,6 +99,95 @@ def normalize_runner_gender_pronouns(text: str, sex: Optional[str]) -> str:
     return s
 
 
+# RISA / Racing Australia uppercase track codes expanded in prose so raw codes never leak (e.g. "NHIL victory" -> "Nhill victory")
+_RISA_TRACK_CODE_MAP: Dict[str, str] = {
+    "NHIL": "Nhill",
+    "MUBR": "Murray Bridge",
+    "MRPK": "Morphettville Parks",
+    "MORP": "Morphettville",
+    "FLEM": "Flemington",
+    "CAUL": "Caulfield",
+    "CAUH": "Caulfield Heath",
+    "MORN": "Mornington",
+    "SANH": "Sandown Hillside",
+    "SANL": "Sandown Lakeside",
+    "SAND": "Sandown",
+    "PAKM": "Pakenham",
+    "PAKS": "Pakenham Synthetic",
+    "CRAN": "Cranbourne",
+    "GEEL": "Geelong",
+    "BEND": "Bendigo",
+    "BRAT": "Ballarat",
+    "SALE": "Sale",
+    "WERR": "Werribee",
+    "WNBL": "Warrnambool",
+    "SEYM": "Seymour",
+    "KILM": "Kilmore",
+    "KYNE": "Kyneton",
+    "WANG": "Wangaratta",
+    "ECHA": "Echuca",
+    "HSHM": "Horsham",
+    "STAW": "Stawell",
+    "ARAT": "Ararat",
+    "TRAR": "Traralgon",
+    "RAND": "Randwick",
+    "RHIL": "Rosehill",
+    "CANT": "Canterbury",
+    "KENS": "Kensington",
+    "W FM": "Warwick Farm",
+    "NCLE": "Newcastle",
+    "K GR": "Kembla Grange",
+    "HAWK": "Hawkesbury",
+    "GOSF": "Gosford",
+    "WYNG": "Wyong",
+    "CANB": "Canberra",
+    "SCON": "Scone",
+    "TAMW": "Tamworth",
+    "WAGG": "Wagga",
+    "ALBY": "Albury",
+    "GOUL": "Goulburn",
+    "GAWL": "Gawler",
+    "BKVA": "Balaklava",
+    "OAKB": "Oakbank",
+    "SBYN": "Strathalbyn",
+    "NARA": "Naracoorte",
+    "PNLA": "Penola",
+    "E FM": "Eagle Farm",
+    "DOOM": "Doomben",
+    "SCST": "Sunshine Coast",
+    "GCST": "Gold Coast",
+    "IPSW": "Ipswich",
+    "TWBA": "Toowoomba",
+    "DEAG": "Deagon",
+    "ASCT": "Ascot",
+    "BLMT": "Belmont",
+    "PINJ": "Pinjarra",
+    "BUNB": "Bunbury",
+    "NTHM": "Northam",
+    "ABNY": "Albany",
+    "GTON": "Geraldton",
+    "LARK": "Lark Hill",
+    "HOBT": "Hobart",
+    "LAUN": "Launceston",
+    "DEVS": "Devonport",
+    "LFRD": "Longford",
+    "DRWN": "Darwin",
+    "ALSP": "Alice Springs",
+}
+
+_RISA_CODE_ALT = "|".join(
+    re.escape(k) for k in sorted(_RISA_TRACK_CODE_MAP.keys(), key=len, reverse=True)
+)
+_RISA_CODE_STANDALONE_RE = re.compile(rf"(?<![A-Za-z0-9])({_RISA_CODE_ALT})(?![A-Za-z0-9])")
+
+
+def expand_risa_track_codes_in_prose(text: str) -> str:
+    """Replace standalone uppercase RISA track codes in prose (e.g. 'NHIL victory' -> 'Nhill victory')."""
+    if not text:
+        return ""
+    return _RISA_CODE_STANDALONE_RE.sub(lambda m: _RISA_TRACK_CODE_MAP.get(m.group(1), m.group(1)), text)
+
+
 def sanitize_race_preview(raw: Any, max_chars: int = 650) -> Optional[str]:
     """
     Strictly validate and sanitize an optional Gemini-generated `race_preview`.
@@ -111,6 +200,7 @@ def sanitize_race_preview(raw: Any, max_chars: int = 650) -> Optional[str]:
         text = re.sub(r"\s+", " ", raw).strip()
         # Strip accidental markdown bolding (frontend bolds #tab Name tokens safely via JSX)
         text = text.replace("**", "").replace("__", "").strip()
+        text = expand_risa_track_codes_in_prose(text)
         if len(text) < 40:
             return None
         if _JARGON_BLOCK_RE.search(text) or _LITERAL_TAB_RE.search(text):

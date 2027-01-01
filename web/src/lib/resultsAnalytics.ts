@@ -1301,11 +1301,20 @@ export function buildSettledTicketRows(
   auditRaces: RaceDoc[] = []
 ): SettledTicketRow[] {
   const silkByRaceRunner = new Map<string, string>();
+  const silkByMetaRunner = new Map<string, string>();
   for (const r of auditRaces) {
-    if (!r.race_id) continue;
+    const rSlug = (r.meeting_slug || '').trim().toLowerCase();
+    const rDate = (r.date || '').slice(0, 10);
+    const rNum = Number(r.race_number || 0);
     for (const sr of r.scored_runners || []) {
-      if (sr.silk_url) {
-        silkByRaceRunner.set(`${r.race_id}::${sr.runner_number}`, sr.silk_url);
+      const rn = Number(sr.runner_number);
+      const url = (sr.silk_url || '').trim();
+      if (!Number.isFinite(rn) || rn <= 0 || !url) continue;
+      if (r.race_id) {
+        silkByRaceRunner.set(`${r.race_id}::${rn}`, url);
+      }
+      if (rDate && rSlug && rNum > 0) {
+        silkByMetaRunner.set(`${rDate}::${rSlug}::${rNum}::${rn}`, url);
       }
     }
   }
@@ -1416,8 +1425,16 @@ export function buildSettledTicketRows(
       ? { stake: 0, ret: 0, profit: 0, odds: w.settled_odds || 0, hasOverride: false, oKey }
       : getEffectiveWinOutcome(s, w, overrides);
 
+    const wNum = Number(w.runner_number);
+    const directSilk = ((w as { silk_url?: string }).silk_url || '').trim() || undefined;
+    const metaSilkKey =
+      s.date && s.meeting_slug && s.race_number
+        ? `${s.date.slice(0, 10)}::${s.meeting_slug.trim().toLowerCase()}::${Number(s.race_number)}::${wNum}`
+        : '';
     const silkUrl =
-      s.race_id ? silkByRaceRunner.get(`${s.race_id}::${w.runner_number}`) : undefined;
+      (s.race_id && Number.isFinite(wNum) ? silkByRaceRunner.get(`${s.race_id}::${wNum}`) : undefined) ||
+      (metaSilkKey && Number.isFinite(wNum) ? silkByMetaRunner.get(metaSilkKey) : undefined) ||
+      directSilk;
     const isDeadHeat = Boolean(w.is_dead_heat || (typeof w.dead_heat_count === 'number' && w.dead_heat_count >= 2));
     const deadHeatCount =
       typeof w.dead_heat_count === 'number' && w.dead_heat_count >= 2 ? w.dead_heat_count : isDeadHeat ? 2 : null;

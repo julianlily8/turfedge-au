@@ -258,9 +258,7 @@ export function MobileRaceView({
                   </div>
                   {vpEdge && (
                     <div className="text-[10px] text-[var(--ink-muted)] tabular-nums">
-                      R:${outsideTopPickRunner.rated_price.toFixed(2)} · +{vpEdge.edgePct.toFixed(1)}% nv · EV{' '}
-                      {vpEdge.trueEvPct > 0 ? '+' : ''}
-                      {vpEdge.trueEvPct.toFixed(1)}%
+                      R:${outsideTopPickRunner.rated_price.toFixed(2)} · +{vpEdge.edgePct.toFixed(1)}% vs fair
                     </div>
                   )}
                 </div>
@@ -586,6 +584,21 @@ export function MobileRaceView({
                       >
                         Rating {compositeInt}
                       </span>
+                      {isTopPick && (
+                        <span className="rounded bg-[var(--brand-petrol-btn)] px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-white">
+                          Top Pick
+                        </span>
+                      )}
+                      <span
+                        data-testid={`mobile-form-pill-${runner.runner_number}`}
+                        className={`rounded border px-1.5 py-0.5 text-[9.5px] font-semibold leading-none ${
+                          isExpanded
+                            ? 'border-[var(--brand-petrol-btn)] bg-[var(--brand-petrol-btn)] text-white'
+                            : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--rated-text)]'
+                        }`}
+                      >
+                        {isExpanded ? 'Hide Form' : 'Form'}
+                      </span>
                       {finishPos && finishPos <= 4 && (
                         <span
                           className={`rounded border px-1.5 py-0.5 text-[9.5px] font-bold leading-none tabular-nums ${medalClass(
@@ -664,7 +677,7 @@ export function MobileRaceView({
                     <button
                       type="button"
                       data-testid={`runner-rated-btn-${runner.runner_number}`}
-                      aria-label={`Open 25-factor Model Breakdown for ${normalizeApostropheCasing(runner.name)} (Rated $${runner.rated_price.toFixed(2)})`}
+                      aria-label={`Open 25-factor Rating Breakdown for ${normalizeApostropheCasing(runner.name)} (Rated $${runner.rated_price.toFixed(2)})`}
                       onClick={(e) => {
                         e.stopPropagation();
                         onSelectRunner(runner);
@@ -672,8 +685,8 @@ export function MobileRaceView({
                       onKeyDown={(e) => e.stopPropagation()}
                       title={
                         noVigEdge
-                          ? `Open Model Breakdown · Rated $${runner.rated_price.toFixed(2)} vs margin-removed fair $${noVigEdge.fairOdds.toFixed(2)}`
-                          : 'Open 25-factor Model Breakdown'
+                          ? `Open Rating Breakdown · Rated $${runner.rated_price.toFixed(2)} vs fair market $${noVigEdge.fairOdds.toFixed(2)}`
+                          : 'Open 25-factor Rating Breakdown'
                       }
                       className="font-display flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-[14px] font-bold text-[var(--rated-text)] active:bg-[var(--brand-petrol-btn)] active:text-white"
                     >
@@ -682,20 +695,11 @@ export function MobileRaceView({
                     {hasPositiveNoVigEdge && noVigEdge && (
                       <div className="mt-1 flex flex-col items-center leading-tight tabular-nums">
                         <span
-                          title={`+${noVigEdge.edgePct.toFixed(1)}% vs margin-removed market fair price ($${noVigEdge.fairOdds.toFixed(2)}); True EV ${noVigEdge.trueEvPct > 0 ? '+' : ''}${noVigEdge.trueEvPct.toFixed(1)}%`}
-                          aria-label={`Plus ${noVigEdge.edgePct.toFixed(1)} percent versus no-vig fair market`}
+                          title={`+${noVigEdge.edgePct.toFixed(1)}% above fair market price ($${noVigEdge.fairOdds.toFixed(2)})`}
+                          aria-label={`Plus ${noVigEdge.edgePct.toFixed(1)} percent versus fair odds`}
                           className="rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1 py-0.5 text-[9px] font-semibold leading-none text-[var(--rated-text)]"
                         >
-                          +{noVigEdge.edgePct.toFixed(1)}% nv
-                        </span>
-                        <span
-                          data-testid="runner-true-ev"
-                          className={`mt-0.5 text-[8.5px] font-medium leading-none ${
-                            noVigEdge.isPositiveEv ? 'text-[var(--pos)]' : 'text-[var(--ink-muted)]'
-                          }`}
-                        >
-                          EV {noVigEdge.trueEvPct > 0 ? '+' : ''}
-                          {noVigEdge.trueEvPct.toFixed(1)}%
+                          +{noVigEdge.edgePct.toFixed(1)}% vs fair
                         </span>
                       </div>
                     )}
@@ -715,9 +719,16 @@ export function MobileRaceView({
                       title={inlineFlucStrip || undefined}
                       className="flex min-w-0 flex-wrap items-center gap-x-1 text-[10.5px]"
                     >
+                      {flucSeries.hasExplicitOpen && (
+                        <span className="font-semibold text-[var(--ink-muted)]">Open</span>
+                      )}
                       {flucSeries.steps.map((st, idx) => (
                         <span key={`${st.price}-${idx}`} className="inline-flex items-center gap-0.5">
-                          {idx > 0 && <span className="text-[var(--ink-muted)]/60">→</span>}
+                          {idx > 0 && (
+                            <span className="text-[var(--ink-muted)]/60">
+                              {idx === 1 && flucSeries.wasTruncated ? '→ … →' : '→'}
+                            </span>
+                          )}
                           <span
                             data-fluc-dir={st.direction}
                             title={formatFlucStepTooltip(st)}
@@ -757,7 +768,7 @@ export function MobileRaceView({
                       >
                         {marketMove.drawerLabel}
                         {Math.abs(marketMove.movePct) >= 1
-                          ? ` (${marketMove.movePct > 0 ? '+' : ''}${marketMove.movePct.toFixed(0)}%)`
+                          ? ` (${marketMove.movePct > 0 ? '+' : ''}${Math.round(marketMove.movePct)}%)`
                           : ''}
                       </span>
                     )}

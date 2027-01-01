@@ -227,7 +227,7 @@ export function DesktopResultsView({
 
   const isV20Scope = historyScope === 'v2.0_live';
   const showSingleModelOnlyTag = historyScope !== 'v1.0_legacy';
-  const singleModelOnlyLabel = isV20Scope ? 'v2.0 only' : 'v1.2 only';
+  const singleModelOnlyLabel = isV20Scope ? 'Current only' : 'Earlier only';
   const effectiveExoticsVisible = isV20Scope || showTrackedExotics;
 
   const effectiveChartMode: 'top_picks' | 'exotics' =
@@ -637,7 +637,7 @@ export function DesktopResultsView({
                   }`}
                 >
                   <span className="inline-block h-0.5 w-3 border-t-2 border-dashed border-current" />
-                  vs. Legacy
+                  Previous Model
                 </button>
               )}
             </div>
@@ -777,7 +777,7 @@ export function DesktopResultsView({
 
             {effectiveChartMode === 'top_picks' && showLegacyOverlay && equitySeries.hasLegacySeries && (
               <div className="text-[11px] text-[var(--ink-muted)] tabular-nums">
-                Legacy ({equitySeries.legacyPairedCount} paired):{' '}
+                Previous Model ({equitySeries.legacyPairedCount} paired):{' '}
                 <span className="font-semibold text-[var(--ink)]">
                   {fmtSigned(equitySeries.legacyNetProfit)} ({fmtSignedPot(equitySeries.legacyPotPct)})
                 </span>
@@ -1434,6 +1434,7 @@ export function DesktopResultsView({
                                     runnerName={normalizeApostropheCasing(row.runnerName)}
                                     runnerNumber={row.runnerNumber}
                                     silkUrl={row.silkUrl}
+                                    neutralFallback
                                     size={30}
                                   />
                                 )}
@@ -1656,6 +1657,7 @@ export function DesktopResultsView({
                             runnerName={normalizeApostropheCasing(row.runnerName)}
                             runnerNumber={row.runnerNumber}
                             silkUrl={row.silkUrl}
+                            neutralFallback
                             size={30}
                           />
                         )}

@@ -294,7 +294,7 @@ export function DesktopTodayView({
           className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-band)] px-3.5 py-2 text-xs text-[var(--ink-muted)]"
         >
           <span>
-            <strong className="text-[var(--ink)]">Legacy (v1.0)</strong> history scope is active — today&apos;s live v2.0 raceday cards stay visible here; compare frozen v1.0 outcomes on Results &amp; Model.
+            <strong className="text-[var(--ink)]">Previous Model</strong> history scope is active — today&apos;s live raceday cards stay visible here; compare previous model outcomes on Results &amp; Model.
           </span>
           <button
             type="button"
@@ -425,7 +425,7 @@ export function DesktopTodayView({
                       {dayRecap.biggestFirmingWinner.meetingName} R{dayRecap.biggestFirmingWinner.raceNumber} · $
                       {dayRecap.biggestFirmingWinner.openingWin.toFixed(2)} → $
                       {dayRecap.biggestFirmingWinner.liveWin.toFixed(2)} (+
-                      {dayRecap.biggestFirmingWinner.movePct.toFixed(0)}% prob. lift)
+                      {Math.round(dayRecap.biggestFirmingWinner.movePct)}% chance lift)
                       {dayRecap.biggestFirmingWinner.sp
                         ? ` · SP $${dayRecap.biggestFirmingWinner.sp.toFixed(2)}`
                         : ''}
@@ -453,7 +453,7 @@ export function DesktopTodayView({
                             </span>
                           </span>
                           <span className="shrink-0 font-bold tabular-nums text-[var(--pos)]">
-                            +{Math.round(hit.edgePct)}% vs no-vig · {hit.sp ? `SP $${hit.sp.toFixed(2)}` : `$${hit.liveWin.toFixed(2)}`}
+                            +{Math.round(hit.edgePct)}% vs fair · {hit.sp ? `SP $${hit.sp.toFixed(2)}` : `$${hit.liveWin.toFixed(2)}`}
                           </span>
                         </button>
                       ))}

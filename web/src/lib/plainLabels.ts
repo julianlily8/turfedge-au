@@ -1,6 +1,7 @@
 import type { AuditFactor, ScoredRunner, WinSelection } from './types';
 import type { ModelVersionView } from './profitability';
 import type { RunnerNoVigEdge } from './modelMetrics';
+import { AU_RISA_TRACK_CODES } from './auVenues';
 
 /** Plain-English display names for bet categories across Formline */
 export const PLAIN_CATEGORY_LABELS: Record<string, string> = {
@@ -373,6 +374,7 @@ export const AU_TRACK_CODE_NAMES: Record<string, string> = {
   // NZ & INTL
   ELLS: 'Ellerslie', MATA: 'Matamata', TAUR: 'Tauranga', RHAM: 'Riccarton',
   'TE R': 'Te Rapa', WDVL: 'Woodville', GDWD: 'Goodwood',
+  ...AU_RISA_TRACK_CODES,
 };
 
 export function expandTrackCode(code?: string | null): string {
@@ -387,18 +389,29 @@ const TRACK_CODE_PROSE_KEYS = Object.keys(AU_TRACK_CODE_NAMES)
   .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 
 const TRACK_CODE_IN_PROSE_RE = new RegExp(
-  `\\b(${TRACK_CODE_PROSE_KEYS.join('|')})(?=\\s+(?:trial|barrier\\s+trial|jumpout|jump-out|run|start|win|effort|form|maiden|handicap|sprint|cup|races?\\b))`,
+  `\\b(${TRACK_CODE_PROSE_KEYS.join('|')})(?=\\s+(?:trial|barrier\\s+trial|jumpout|jump-out|run|start|win|winner|victory|placing|success|debut|outing|hit-out|heat|first-up|fresh|display|score|triumph|second|third|fourth|fifth|effort|form|maiden|handicap|sprint|cup|races?\\b))`,
   'g'
 );
 
 const TRACK_CODE_AFTER_AT_RE = new RegExp(
-  `\\b(at|in|from)\\s+(${TRACK_CODE_PROSE_KEYS.join('|')})(?=$|[\\s.,;:!?)\\d])`,
+  `\\b(at|in|from|off|over|since)\\s+(${TRACK_CODE_PROSE_KEYS.join('|')})(?=$|[\\s.,;:!?)\\d])`,
+  'g'
+);
+
+// 4-letter uppercase RISA codes (e.g. NHIL, MUBR, MRPK, MORP) are unambiguous track codes anywhere standalone in prose
+const RISA_4CHAR_KEYS = Object.keys(AU_RISA_TRACK_CODES)
+  .filter((k) => k.length >= 4 && /^[A-Z\s]+$/.test(k))
+  .sort((a, b) => b.length - a.length)
+  .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
+
+const RISA_4CHAR_STANDALONE_RE = new RegExp(
+  `(?<![A-Za-z0-9])(${RISA_4CHAR_KEYS.join('|')})(?![A-Za-z0-9])`,
   'g'
 );
 
 /**
  * Replaces raw uppercase RA track codes leaking inside prose sentences (e.g. "DEAG trial" -> "Deagon trial",
- * "at GTON 13/12/2026" -> "at Geraldton 13/12/2026", "at LFRD." -> "at Longford.") while leaving dense
+ * "NHIL victory" -> "Nhill victory", "at GTON 13/12/2026" -> "at Geraldton 13/12/2026") while leaving dense
  * RecentStartsList badges untouched.
  */
 export function expandTrackCodesInProse(text?: string | null): string {
@@ -408,7 +421,8 @@ export function expandTrackCodesInProse(text?: string | null): string {
     .replace(
       TRACK_CODE_AFTER_AT_RE,
       (_, prep: string, code: string) => `${prep} ${AU_TRACK_CODE_NAMES[code] || code}`
-    );
+    )
+    .replace(RISA_4CHAR_STANDALONE_RE, (match) => AU_RISA_TRACK_CODES[match] || match);
 }
 
 /**
@@ -1044,6 +1058,7 @@ export function classifyRunnerMarketMove(
 export interface RunnerFlucSeries {
   steps: FlucStep[];
   hasExplicitOpen: boolean;
+  wasTruncated?: boolean;
 }
 
 function buildDedupedFlucChain(runner: ScoredRunner): { prices: number[]; hasExplicitOpen: boolean } | null {
@@ -1125,12 +1140,12 @@ export function getRunnerFlucSteps(
     };
   });
 
-  const steps =
-    fullSteps.length > maxPoints
-      ? [fullSteps[0], ...fullSteps.slice(-(maxPoints - 1))]
-      : fullSteps;
+  const wasTruncated = fullSteps.length > maxPoints;
+  const steps = wasTruncated
+    ? [fullSteps[0], ...fullSteps.slice(-(maxPoints - 1))]
+    : fullSteps;
 
-  return { steps, hasExplicitOpen };
+  return { steps, hasExplicitOpen, wasTruncated };
 }
 
 /**

@@ -176,7 +176,7 @@ export function FullFormCard({
           }}
           className="inline-flex min-h-[32px] items-center rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2.5 py-1 text-[11px] font-semibold text-[var(--rated-text)] transition hover:bg-[var(--brand-petrol-btn)] hover:text-white"
         >
-          Model Breakdown →
+          Rating Breakdown →
         </button>
       </div>
 
@@ -220,9 +220,12 @@ export function FullFormCard({
             Runner Comments
           </span>
           {gearText && (
-            <span className="inline-flex max-w-full items-center gap-1 rounded border border-[#E05A2B]/35 bg-[var(--value-tint)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--brand-coral-text)]">
-              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[#E05A2B]" />
-              <span className="truncate">Gear: {gearText}</span>
+            <span
+              data-testid="runner-gear-pill"
+              className="inline-flex max-w-full items-start gap-1.5 rounded border border-[#E05A2B]/35 bg-[var(--value-tint)] px-2 py-0.5 text-[10.5px] font-semibold leading-snug text-[var(--brand-coral-text)]"
+            >
+              <span className="mt-1 h-1.5 w-1.5 shrink-0 rounded-full bg-[#E05A2B]" />
+              <span className="whitespace-normal break-words">Gear: {gearText}</span>
             </span>
           )}
         </div>
@@ -269,12 +272,16 @@ export function FullFormCard({
         >
           {statTiles.map((t) => {
             const isHighlighted = Boolean(t.highlight && t.value !== '—');
+            const hideOrphanSyntheticMobile =
+              t.key === 'synthetic' && t.value === '—' && activeCondKey !== 'synthetic';
             return (
               <div
                 key={t.key}
                 data-testid={`stat-tile-${t.key}`}
                 data-highlighted={isHighlighted ? 'true' : 'false'}
                 className={`min-w-0 rounded border px-2.5 py-1.5 tabular-nums ${
+                  hideOrphanSyntheticMobile ? 'hidden md:block' : ''
+                } ${
                   isHighlighted
                     ? 'border-[#E05A2B]/40 bg-[var(--surface)] ring-1 ring-inset ring-[#E05A2B]/20'
                     : 'border-[var(--hairline)] bg-[var(--surface)]'

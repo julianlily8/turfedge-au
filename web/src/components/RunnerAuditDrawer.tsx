@@ -151,65 +151,58 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
         className="flex h-[92dvh] w-full flex-col overflow-hidden rounded-t-xl border-t border-[var(--hairline)] bg-[var(--surface)] shadow-2xl sm:h-full sm:max-w-md sm:rounded-none sm:border-t-0 sm:border-l"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Slide-over Header (only compact top title/horse/close bar stays fixed) */}
+        {/* Slide-over Header (compact 2-row layout so jockey/trainer/weight never wraps onto 4 cramped lines) */}
         <div
           data-testid="drawer-sticky-header"
-          className="shrink-0 flex items-start justify-between gap-3 border-b border-[#092A37] bg-[var(--brand-petrol-btn)] px-5 py-4 text-white"
+          className="shrink-0 space-y-1.5 border-b border-[#092A37] bg-[var(--brand-petrol-btn)] px-4 py-3 text-white"
         >
-          <div className="flex min-w-0 items-center gap-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="truncate text-[11px] font-medium uppercase tracking-wider text-white/75">
+              Rating Breakdown
+              {race ? ` · ${race.meeting_name} R${race.race_number}` : ''}
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {onExpandFullForm && (
+                <button
+                  type="button"
+                  data-testid="drawer-expand-full-form-btn"
+                  onClick={() => onExpandFullForm(runner.runner_number)}
+                  className="rounded-md border border-white/25 bg-white/10 px-2 py-0.5 text-[11px] font-semibold whitespace-nowrap text-white transition hover:bg-white/20"
+                >
+                  Expand Full Form
+                </button>
+              )}
+              <button
+                ref={closeBtnRef}
+                type="button"
+                onClick={onClose}
+                aria-label="Close form breakdown"
+                className="rounded-md p-1 text-white/75 hover:bg-white/10 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex min-w-0 items-center gap-2.5">
             <JockeySilk
               runnerName={runner.name}
               runnerNumber={runner.runner_number}
               silkUrl={runner.silk_url}
-              size={34}
+              size={32}
             />
-            <div className="min-w-0">
-              <div className="text-[11px] font-medium uppercase tracking-wider text-white/75">
-                Form Breakdown
-                {race ? ` · ${race.meeting_name} R${race.race_number}` : ''}
-              </div>
-              <h3 className="font-display text-xl font-bold leading-tight tracking-wide text-white">
+            <div className="min-w-0 flex-1">
+              <h3 className="font-display truncate text-lg font-bold leading-tight tracking-wide text-white">
                 {runner.runner_number}. {normalizeApostropheCasing(runner.name)}{' '}
                 <span className="font-sans text-xs font-normal text-white/75">({runner.barrier})</span>
               </h3>
-              <p className="mt-0.5 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs leading-snug text-white/80">
-                <span>{normalizePersonName(runner.jockey) || 'TBC'}</span>
-                <span aria-hidden="true">·</span>
-                <span>{normalizePersonName(runner.trainer) || 'TBC'}</span>
-                <span aria-hidden="true">·</span>
-                <span className="whitespace-nowrap tabular-nums">
-                  {runner.weight_carried.toFixed(1)}kg
-                  {runner.apprentice_claim_kg > 0 ? ` (-${runner.apprentice_claim_kg}kg)` : ''}
-                </span>
-                {formStr && (
-                  <>
-                    <span aria-hidden="true">·</span>
-                    <span className="whitespace-nowrap font-mono text-[11px]">{formStr}</span>
-                  </>
-                )}
+              <p className="mt-0.5 truncate text-xs leading-snug text-white/85 tabular-nums">
+                {normalizePersonName(runner.jockey) || 'TBC'} · {normalizePersonName(runner.trainer) || 'TBC'} ·{' '}
+                {runner.weight_carried.toFixed(1)}kg
+                {runner.apprentice_claim_kg > 0 ? ` (-${runner.apprentice_claim_kg}kg)` : ''}
+                {formStr ? ` · ${formStr}` : ''}
               </p>
             </div>
-          </div>
-          <div className="flex shrink-0 items-center gap-1.5">
-            {onExpandFullForm && (
-              <button
-                type="button"
-                data-testid="drawer-expand-full-form-btn"
-                onClick={() => onExpandFullForm(runner.runner_number)}
-                className="rounded-md border border-white/25 bg-white/10 px-2 py-1 text-[11px] font-semibold text-white transition hover:bg-white/20"
-              >
-                Expand Full Form
-              </button>
-            )}
-            <button
-              ref={closeBtnRef}
-              type="button"
-              onClick={onClose}
-              aria-label="Close form breakdown"
-              className="rounded-md p-1 text-white/75 hover:bg-white/10 hover:text-white"
-            >
-              <X className="h-4 w-4" />
-            </button>
           </div>
         </div>
 
@@ -321,7 +314,11 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
               </span>
               {flucSeries.steps.map((st, idx) => (
                 <span key={`${st.price}-${idx}`} className="inline-flex items-center gap-1">
-                  {idx > 0 && <span className="text-[var(--ink-muted)]/55">→</span>}
+                  {idx > 0 && (
+                    <span className="text-[var(--ink-muted)]/55">
+                      {idx === 1 && flucSeries.wasTruncated ? '→ … →' : '→'}
+                    </span>
+                  )}
                   <span
                     data-fluc-dir={st.direction}
                     title={formatFlucStepTooltip(st)}
@@ -343,21 +340,21 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
           {noVigEdge && (
             <div
               data-testid="drawer-ev-strip"
-              title="Compares our rated price to both the margin-removed market fair price (vs no-vig) and raw live bookmaker odds (True EV = p_rated × live_win − 1)"
+              title="Compares our rated price to both the fair market price and raw live bookmaker odds"
               className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px] text-[var(--ink-muted)] tabular-nums"
             >
               <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
                 <span>
-                  vs. no-vig (fair{' '}
+                  vs fair odds (
                   <strong className="text-[var(--ink)]">${noVigEdge.fairOdds.toFixed(2)}</strong>):{' '}
-                  <strong className={noVigEdge.isModelLean ? 'text-[var(--rated-text)]' : 'text-[var(--ink)]'}>
+                  <strong className={noVigEdge.edgePct > 0 ? 'text-[var(--rated-text)]' : 'text-[var(--ink)]'}>
                     {noVigEdge.edgePct > 0 ? '+' : ''}
                     {noVigEdge.edgePct.toFixed(1)}%
                   </strong>
                 </span>
                 <span aria-hidden="true">·</span>
                 <span data-testid="drawer-true-ev">
-                  EV{' '}
+                  Est. return{' '}
                   <strong
                     className={
                       noVigEdge.isPositiveEv
@@ -374,9 +371,9 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
               </span>
               <span className="text-[10px] text-[var(--ink-muted)]/85">
                 {noVigEdge.isPositiveEv
-                  ? '+EV vs live odds'
-                  : noVigEdge.isModelLean
-                  ? 'Rated shorter than no-vig market'
+                  ? 'Above live odds'
+                  : noVigEdge.edgePct > 0
+                  ? 'Rated shorter than fair market'
                   : 'Market comparison'}
               </span>
             </div>

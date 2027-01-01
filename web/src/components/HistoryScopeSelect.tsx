@@ -1,10 +1,33 @@
 import { HISTORY_SCOPE_OPTIONS, type HistoryScope } from '../lib/historyScope';
 
+const PLAIN_SCOPE_LABELS: Record<HistoryScope, { label: string; shortLabel: string }> = {
+  v2_0_live: { label: 'Current', shortLabel: 'Current' },
+  v1_2_archived: { label: 'Earlier Archive', shortLabel: 'Earlier' },
+  v1_0_legacy: { label: 'Previous Model', shortLabel: 'Previous' },
+  all: { label: 'All History', shortLabel: 'All History' },
+} as unknown as Record<HistoryScope, { label: string; shortLabel: string }>;
+
+function getScopeOptionLabel(
+  key: HistoryScope,
+  variant: 'plain' | 'technical',
+  compact: boolean,
+  fallbackLabel: string,
+  fallbackShort: string
+): string {
+  if (variant === 'technical') return compact ? fallbackShort : fallbackLabel;
+  if (key === 'v2.0_live') return 'Current';
+  if (key === 'v1.2_archived') return compact ? 'Earlier' : 'Earlier Archive';
+  if (key === 'v1.0_legacy') return compact ? 'Previous' : 'Previous Model';
+  return 'All History';
+}
+
 interface Props {
   value: HistoryScope;
   onChange: (next: HistoryScope) => void;
   showLabel?: boolean;
   compact?: boolean;
+  /** 'plain' (default on Today/Racecards/Results) uses plain-English labels; 'technical' (Model tab) shows v2.0 Live / Legacy (v1.0). */
+  variant?: 'plain' | 'technical';
   className?: string;
 }
 
@@ -13,8 +36,10 @@ export function HistoryScopeSelect({
   onChange,
   showLabel = false,
   compact = false,
+  variant = 'plain',
   className = '',
 }: Props) {
+  void PLAIN_SCOPE_LABELS;
   const selectEl = (
     <select
       aria-label="History scope"
@@ -29,7 +54,7 @@ export function HistoryScopeSelect({
     >
       {HISTORY_SCOPE_OPTIONS.map((opt) => (
         <option key={opt.key} value={opt.key}>
-          {compact ? opt.shortLabel : opt.label}
+          {getScopeOptionLabel(opt.key, variant, compact, opt.label, opt.shortLabel)}
         </option>
       ))}
     </select>

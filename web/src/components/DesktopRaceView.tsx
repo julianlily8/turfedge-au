@@ -537,9 +537,7 @@ export function DesktopRaceView({
                               )}
                               {hasPositiveNoVigEdge && noVigEdge && (
                                 <span className="shrink-0 rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--rated-text)] tabular-nums">
-                                  +{noVigEdge.edgePct.toFixed(1)}% vs no-vig · EV{' '}
-                                  {noVigEdge.trueEvPct > 0 ? '+' : ''}
-                                  {noVigEdge.trueEvPct.toFixed(1)}%
+                                  +{noVigEdge.edgePct.toFixed(1)}% vs fair
                                 </span>
                               )}
                             </>
@@ -729,7 +727,7 @@ export function DesktopRaceView({
                         <button
                           type="button"
                           data-testid={`runner-rated-btn-${runner.runner_number}`}
-                          aria-label={`Open 25-factor Model Breakdown for ${normalizeApostropheCasing(runner.name)} (Rated $${runner.rated_price.toFixed(2)})`}
+                          aria-label={`Open 25-factor Rating Breakdown for ${normalizeApostropheCasing(runner.name)} (Rated $${runner.rated_price.toFixed(2)})`}
                           onClick={(e) => {
                             e.stopPropagation();
                             onSelectRunner(runner);
@@ -738,8 +736,8 @@ export function DesktopRaceView({
                           className="font-display flex h-9 w-full cursor-pointer items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-base font-bold text-[var(--rated-text)] transition hover:bg-[var(--brand-petrol-btn)] hover:text-white focus:outline-none focus:ring-2 focus:ring-[var(--rated-border)]"
                           title={
                             noVigEdge
-                              ? `Open Model Breakdown · Rated $${runner.rated_price.toFixed(2)} vs margin-removed fair $${noVigEdge.fairOdds.toFixed(2)}`
-                              : 'Open 25-factor Model Breakdown'
+                              ? `Open Rating Breakdown · Rated $${runner.rated_price.toFixed(2)} vs fair market $${noVigEdge.fairOdds.toFixed(2)}`
+                              : 'Open 25-factor Rating Breakdown'
                           }
                         >
                           ${runner.rated_price.toFixed(2)}
@@ -747,20 +745,11 @@ export function DesktopRaceView({
                         {hasPositiveNoVigEdge && noVigEdge && (
                           <div className="mt-1 flex flex-col items-center leading-tight tabular-nums">
                             <span
-                              title={`+${noVigEdge.edgePct.toFixed(1)}% vs margin-removed market fair price ($${noVigEdge.fairOdds.toFixed(2)}); True EV ${noVigEdge.trueEvPct > 0 ? '+' : ''}${noVigEdge.trueEvPct.toFixed(1)}% vs live odds`}
-                              aria-label={`Plus ${noVigEdge.edgePct.toFixed(1)} percent versus no-vig fair market`}
+                              title={`+${noVigEdge.edgePct.toFixed(1)}% above fair market price ($${noVigEdge.fairOdds.toFixed(2)})`}
+                              aria-label={`Plus ${noVigEdge.edgePct.toFixed(1)} percent versus fair odds`}
                               className="text-[10px] font-semibold text-[var(--rated-text)]"
                             >
-                              +{noVigEdge.edgePct.toFixed(1)}% nv
-                            </span>
-                            <span
-                              data-testid="runner-true-ev"
-                              className={`text-[9px] font-medium ${
-                                noVigEdge.isPositiveEv ? 'text-[var(--pos)]' : 'text-[var(--ink-muted)]'
-                              }`}
-                            >
-                              EV {noVigEdge.trueEvPct > 0 ? '+' : ''}
-                              {noVigEdge.trueEvPct.toFixed(1)}%
+                              +{noVigEdge.edgePct.toFixed(1)}% vs fair
                             </span>
                           </div>
                         )}
@@ -943,7 +932,7 @@ export function DesktopRaceView({
               {isNoOverlaySkipped && (
                 <span
                   data-testid="top4-no-overlay-chip"
-                  title="No runner has positive vs no-vig lean within $1.50–$15.00"
+                  title="No runner has positive edge vs fair market within $1.50–$15.00"
                   className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
                 >
                   No lean
@@ -999,7 +988,7 @@ export function DesktopRaceView({
                     {vpEdge && (
                       <div className="mt-0.5 text-[10.5px] text-[var(--ink-muted)] tabular-nums">
                         Rated <strong className="text-[var(--rated-text)]">${outsideTopPickRunner.rated_price.toFixed(2)}</strong>
-                        {` · +${vpEdge.edgePct.toFixed(1)}% vs no-vig · EV ${vpEdge.trueEvPct > 0 ? '+' : ''}${vpEdge.trueEvPct.toFixed(1)}%`}
+                        {` · +${vpEdge.edgePct.toFixed(1)}% vs fair`}
                       </div>
                     )}
                   </div>
@@ -1128,7 +1117,7 @@ export function DesktopRaceView({
                       className="mt-0.5 flex items-center justify-end gap-1 text-[10.5px] leading-tight text-[var(--ink-muted)]"
                       title={
                         noVigEdge
-                          ? `100% no-vig Fair $${noVigEdge.fairOdds.toFixed(2)}`
+                          ? `Fair market $${noVigEdge.fairOdds.toFixed(2)}`
                           : undefined
                       }
                     >
@@ -1138,12 +1127,12 @@ export function DesktopRaceView({
                           ${runner.rated_price.toFixed(2)}
                         </strong>
                       </span>
-                      {noVigEdge?.isModelLean && !(runner.live_win > 0 && runner.live_win < 1.5) && (
+                      {noVigEdge && noVigEdge.pNoVig >= MODEL_LEAN_MIN_NO_VIG_PROB && noVigEdge.edgePct > 0 && !(runner.live_win > 0 && runner.live_win < 1.5) && (
                         <span
-                          title={`+${noVigEdge.edgePct.toFixed(1)}% vs margin-removed market fair price ($${noVigEdge.fairOdds.toFixed(2)}); True EV ${noVigEdge.trueEvPct > 0 ? '+' : ''}${noVigEdge.trueEvPct.toFixed(1)}%`}
+                          title={`+${noVigEdge.edgePct.toFixed(1)}% above fair market price ($${noVigEdge.fairOdds.toFixed(2)})`}
                           className="font-semibold text-[var(--rated-text)]"
                         >
-                          +{noVigEdge.edgePct.toFixed(1)}% nv
+                          +{noVigEdge.edgePct.toFixed(1)}% vs fair
                         </span>
                       )}
                     </div>

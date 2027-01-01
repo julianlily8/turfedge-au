@@ -13,6 +13,7 @@ import {
   normalizeApostropheCasing,
   normalizePersonName,
 } from '../lib/plainLabels';
+import { formatShortVenue } from '../lib/auVenues';
 import {
   buildRaLongFormUrl,
   buildRaceRestrictionPills,
@@ -129,6 +130,26 @@ export function buildExpandedDetailRows(st: RecentStart): {
     mobileRight,
     footerNote: footerBits.length > 0 ? footerBits.join(' · ') : null,
   };
+}
+
+function formatCompactTrackCondition(raw?: string | null): string | null {
+  const full = formatTrackCondition(raw || '');
+  if (!full || full === 'Track TBC') return null;
+  const m = full.match(/^(Good|Soft|Heavy|Firm)\s*(\d+)?/i);
+  if (m) {
+    const letter = m[1][0].toUpperCase();
+    return `${letter}${m[2] || ''}`;
+  }
+  if (/^synth/i.test(full)) return 'Syn';
+  return full;
+}
+
+function formatReadableShortVenue(rawTrack?: string | null): { display: string; full: string } {
+  const full = expandVenueCode(rawTrack);
+  if (!full) return { display: '', full: '' };
+  if (full.length <= 13) return { display: full, full };
+  const short = formatShortVenue(full);
+  return { display: short || full, full };
 }
 
 function finishPillClass(pos?: number, isTrial?: boolean): string {
@@ -261,190 +282,186 @@ export function RecentStartsList({
                       const mobilePosText =
                         st.finish_pos !== undefined
                           ? isTrial
-                            ? `${st.type === 'jumpout' ? 'J' : 'T'} ${st.finish_pos}${st.field_size ? `/${st.field_size}` : ''}`
+                            ? `${st.type === 'jumpout' ? 'Jumpout' : 'Trial'} ${st.finish_pos}${st.field_size ? `/${st.field_size}` : ''}`
                             : `${formatOrdinalPosition(st.finish_pos)}${st.field_size ? `/${st.field_size}` : ''}`
+                          : isTrial
+                          ? st.type === 'jumpout'
+                            ? 'Jumpout'
+                            : 'Trial'
                           : null;
                       const marginText = formatStartMarginDisplay(st.margin_l, st.finish_pos, {
                         isDeadHeat: st.is_dead_heat,
                       });
-                      const trackCondText = st.track_condition ? formatTrackCondition(st.track_condition) : null;
+                      const trackCondCompact = formatCompactTrackCondition(st.track_condition);
                       const restrictionPills = !isTrial ? buildRaceRestrictionPills(st) : null;
                       const spShort =
                         st.starting_price !== undefined && st.starting_price > 1
                           ? `$${st.starting_price.toFixed(2)}`
                           : null;
-                      const venueFull = expandVenueCode(st.track);
+                      const { display: venueDisplay, full: venueFull } = formatReadableShortVenue(st.track);
 
                       const details = buildExpandedDetailRows(st);
                       const hasDetailCells = details.row1.length > 0 || details.row2.length > 0;
                       const isExpanded = expandableDetails && hasDetailCells && expandedKey === rowKey;
 
-                      const extraBits: string[] = [];
-                      if (!expandableDetails) {
-                        if (st.barrier !== undefined) extraBits.push(`Br ${st.barrier}`);
-                        if (st.weight_kg !== undefined) extraBits.push(`${st.weight_kg.toFixed(1)}kg`);
-                        if (st.jockey) extraBits.push(normalizePersonName(st.jockey));
-                        if (spShort) extraBits.push(`SP ${spShort}`);
-                      }
+                      const line2Bits: string[] = [];
+                      if (st.barrier !== undefined && st.barrier > 0) line2Bits.push(`Br ${st.barrier}`);
+                      if (st.weight_kg !== undefined && st.weight_kg > 0) line2Bits.push(`${st.weight_kg.toFixed(1)}kg`);
+                      if (st.jockey) line2Bits.push(normalizePersonName(st.jockey));
+                      if (spShort) line2Bits.push(`SP ${spShort}`);
 
                       const rowContent = (
-                        <div className="flex items-center justify-between gap-2">
-                          <div
-                            className={`flex min-w-0 items-center gap-x-1.5 gap-y-0.5 ${
-                              singleLineDesktop
-                                ? 'flex-wrap md:flex-nowrap md:overflow-hidden'
-                                : 'flex-wrap'
-                            }`}
-                          >
-                            {/* Mobile compact finish pill when expandableDetails is active */}
-                            {expandableDetails && mobilePosText && (
+                        <div className="min-w-0 space-y-0.5">
+                          {/* Line 1: Finish/Trial badge · Date · Short Venue · Distance · Cond (G4) · Class pills | Margin */}
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                              {mobilePosText && (
+                                <span
+                                  data-testid="recent-start-finish-pill"
+                                  className={`inline-flex shrink-0 items-center justify-center rounded border px-1.5 py-0.5 text-[10px] font-bold leading-none ${finishPillClass(
+                                    st.finish_pos,
+                                    isTrial
+                                  )}`}
+                                >
+                                  {mobilePosText}
+                                </span>
+                              )}
+                              {jumpsBadge && (
+                                <span
+                                  data-testid="recent-start-jumps-badge"
+                                  className="shrink-0 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-amber-800 dark:text-amber-300"
+                                >
+                                  {typeLabel}
+                                </span>
+                              )}
+                              <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.date}</span>
                               <span
-                                className={`inline-flex shrink-0 items-center justify-center rounded border px-1.5 py-0.5 text-[10px] font-bold leading-none md:hidden ${finishPillClass(
-                                  st.finish_pos,
-                                  isTrial
-                                )}`}
+                                title={venueFull !== venueDisplay ? venueFull : undefined}
+                                className="shrink-0 font-semibold text-[11.5px] text-[var(--ink)]"
                               >
-                                {mobilePosText}
+                                {venueDisplay}
                               </span>
-                            )}
-                            <span
-                              data-testid={jumpsBadge ? 'recent-start-jumps-badge' : undefined}
-                              className={`shrink-0 rounded px-1.5 py-0.5 text-center text-[9.5px] font-bold leading-none ${
-                                expandableDetails ? 'hidden md:inline-block' : ''
-                              } ${singleLineDesktop ? 'min-w-[54px]' : ''} ${
-                                jumpsBadge
-                                  ? 'border border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300'
-                                  : st.type === 'race'
-                                  ? 'bg-[var(--brand-petrol-btn)] text-white'
-                                  : 'border border-[var(--hairline)] bg-[var(--market-pill)] text-[var(--ink-muted)]'
-                              }`}
-                            >
-                              {typeLabel}
-                            </span>
-                            <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.date}</span>
-                            <span
-                              title={venueFull !== st.track ? venueFull : undefined}
-                              className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10.5px] font-bold leading-none text-[var(--ink)]"
-                            >
-                              {st.track}
-                            </span>
-                            {st.distance_m !== undefined && (
-                              <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.distance_m}m</span>
-                            )}
-                            {trackCondText && (
-                              <span className="hidden shrink-0 text-[11px] text-[var(--ink-muted)] sm:inline">
-                                {trackCondText}
-                              </span>
-                            )}
-                            {restrictionPills && (
-                              <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
-                                {restrictionPills.agePill && (
-                                  <span
-                                    data-testid="recent-start-age-pill"
-                                    className="inline-block rounded bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)]"
-                                  >
-                                    {restrictionPills.agePill}
-                                  </span>
-                                )}
-                                {restrictionPills.sexPill && (
-                                  <span
-                                    data-testid="recent-start-sex-pill"
-                                    className="inline-block rounded bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)]"
-                                  >
-                                    {restrictionPills.sexPill}
-                                  </span>
-                                )}
-                                {restrictionPills.classPill && (
-                                  <span
-                                    data-testid="recent-start-class-pill"
-                                    title={restrictionPills.tooltip}
-                                    className={`inline-block max-w-[140px] truncate rounded px-1.5 py-0.5 text-[10px] leading-none sm:max-w-none ${
-                                      restrictionPills.isRawFallback
-                                        ? 'bg-[var(--surface-band)] font-medium text-[var(--ink)]'
-                                        : 'bg-[#0D3B4C]/10 font-semibold text-[var(--ink)] dark:bg-sky-400/15 dark:text-sky-100'
-                                    }`}
-                                  >
-                                    {restrictionPills.classPill}
-                                  </span>
-                                )}
-                                {!hideClassInfoIcon && !(expandableDetails && hasDetailCells) && restrictionPills.tooltip && (
-                                  <InfoPopover
-                                    label="Class condition explained"
-                                    content={restrictionPills.tooltip}
-                                  />
-                                )}
-                              </span>
-                            )}
-                            {!expandableDetails && singleLineDesktop && extraBits.length > 0 && (
-                              <span className="hidden min-w-0 truncate text-[11px] text-[var(--ink-muted)] md:inline">
-                                · {extraBits.join(' · ')}
-                              </span>
-                            )}
+                              {st.distance_m !== undefined && (
+                                <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.distance_m}m</span>
+                              )}
+                              {trackCondCompact && (
+                                <span
+                                  title={st.track_condition ? formatTrackCondition(st.track_condition) : undefined}
+                                  className="shrink-0 rounded bg-[var(--surface-band)] px-1 py-0.5 text-[10px] font-semibold leading-none text-[var(--ink-muted)]"
+                                >
+                                  {trackCondCompact}
+                                </span>
+                              )}
+                              {restrictionPills && (
+                                <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
+                                  {restrictionPills.agePill && (
+                                    <span
+                                      data-testid="recent-start-age-pill"
+                                      className="inline-block rounded bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)]"
+                                    >
+                                      {restrictionPills.agePill}
+                                    </span>
+                                  )}
+                                  {restrictionPills.sexPill && (
+                                    <span
+                                      data-testid="recent-start-sex-pill"
+                                      className="inline-block rounded bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)]"
+                                    >
+                                      {restrictionPills.sexPill}
+                                    </span>
+                                  )}
+                                  {restrictionPills.classPill && (
+                                    <span
+                                      data-testid="recent-start-class-pill"
+                                      title={restrictionPills.tooltip}
+                                      className={`inline-block max-w-[140px] truncate rounded px-1.5 py-0.5 text-[10px] leading-none sm:max-w-none ${
+                                        restrictionPills.isRawFallback
+                                          ? 'bg-[var(--surface-band)] font-medium text-[var(--ink)]'
+                                          : 'bg-[#0D3B4C]/10 font-semibold text-[var(--ink)] dark:bg-sky-400/15 dark:text-sky-100'
+                                      }`}
+                                    >
+                                      {restrictionPills.classPill}
+                                    </span>
+                                  )}
+                                  {!hideClassInfoIcon && !(expandableDetails && hasDetailCells) && restrictionPills.tooltip && (
+                                    <InfoPopover
+                                      label="Class condition explained"
+                                      content={restrictionPills.tooltip}
+                                    />
+                                  )}
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-right">
+                              {isRowDeadHeat && (
+                                <span
+                                  data-testid="recent-start-dh-pill"
+                                  title="Dead Heat"
+                                  className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-bold leading-none text-amber-800 dark:text-amber-300"
+                                >
+                                  DH
+                                </span>
+                              )}
+                              {protestOutcome === 'promoted' && (
+                                <span
+                                  data-testid="recent-start-protest-pill"
+                                  title="Promoted on protest"
+                                  className="rounded bg-[var(--pos-bg)] px-1 py-0.5 text-[9px] font-bold leading-none text-[var(--pos)]"
+                                >
+                                  PROTEST ↑
+                                </span>
+                              )}
+                              {protestOutcome === 'relegated' && (
+                                <span
+                                  data-testid="recent-start-protest-pill"
+                                  title="Relegated on protest"
+                                  className="rounded bg-[var(--neg-bg)] px-1 py-0.5 text-[9px] font-bold leading-none text-[var(--neg)]"
+                                >
+                                  PROTEST ↓
+                                </span>
+                              )}
+                              {!mobilePosText && posText && (
+                                <span
+                                  className={`font-bold ${
+                                    st.finish_pos === 1 ? 'text-[var(--pos)]' : 'text-[var(--ink)]'
+                                  }`}
+                                >
+                                  {posText}
+                                </span>
+                              )}
+                              {marginText && (
+                                <span
+                                  className={`text-[11px] ${
+                                    st.finish_pos === 1
+                                      ? 'font-semibold text-[var(--pos)]'
+                                      : 'text-[var(--ink-muted)]'
+                                  }`}
+                                >
+                                  {marginText}
+                                </span>
+                              )}
+                              {expandableDetails && hasDetailCells && (
+                                <span className="text-[var(--ink-muted)]">
+                                  {isExpanded ? (
+                                    <ChevronUp className="h-3.5 w-3.5" />
+                                  ) : (
+                                    <ChevronDown className="h-3.5 w-3.5" />
+                                  )}
+                                </span>
+                              )}
+                            </div>
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-right">
-                            {isRowDeadHeat && (
-                              <span
-                                data-testid="recent-start-dh-pill"
-                                title="Dead Heat"
-                                className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-bold leading-none text-amber-800 dark:text-amber-300"
-                              >
-                                DH
-                              </span>
-                            )}
-                            {protestOutcome === 'promoted' && (
-                              <span
-                                data-testid="recent-start-protest-pill"
-                                title="Promoted on protest"
-                                className="rounded bg-[var(--pos-bg)] px-1 py-0.5 text-[9px] font-bold leading-none text-[var(--pos)]"
-                              >
-                                PROTEST ↑
-                              </span>
-                            )}
-                            {protestOutcome === 'relegated' && (
-                              <span
-                                data-testid="recent-start-protest-pill"
-                                title="Relegated on protest"
-                                className="rounded bg-[var(--neg-bg)] px-1 py-0.5 text-[9px] font-bold leading-none text-[var(--neg)]"
-                              >
-                                PROTEST ↓
-                              </span>
-                            )}
-                            {posText && (
-                              <span
-                                className={`font-bold ${
-                                  expandableDetails ? 'hidden md:inline' : ''
-                                } ${st.finish_pos === 1 ? 'text-[var(--pos)]' : 'text-[var(--ink)]'}`}
-                              >
-                                {posText}
-                              </span>
-                            )}
-                            {marginText && (
-                              <span
-                                className={`text-[11px] ${
-                                  st.finish_pos === 1
-                                    ? 'font-semibold text-[var(--pos)]'
-                                    : 'text-[var(--ink-muted)]'
-                                }`}
-                              >
-                                {marginText}
-                              </span>
-                            )}
-                            {expandableDetails && spShort && (
-                              <span className="w-[44px] text-right text-[11px] font-semibold text-[var(--ink)]">
-                                {spShort}
-                              </span>
-                            )}
-                            {expandableDetails && hasDetailCells && (
-                              <span className="text-[var(--ink-muted)]">
-                                {isExpanded ? (
-                                  <ChevronUp className="h-3.5 w-3.5" />
-                                ) : (
-                                  <ChevronDown className="h-3.5 w-3.5" />
-                                )}
-                              </span>
-                            )}
-                          </div>
+                          {/* Line 2: Compact unified metadata (Br · kg · Jockey · SP) */}
+                          {line2Bits.length > 0 && (
+                            <div
+                              data-testid="recent-start-meta-line"
+                              className="truncate text-[10.5px] leading-snug text-[var(--ink-muted)]"
+                            >
+                              {line2Bits.join(' · ')}
+                            </div>
+                          )}
                         </div>
                       );
 
@@ -462,24 +479,13 @@ export function RecentStartsList({
                                 e.stopPropagation();
                                 setExpandedKey(isExpanded ? null : rowKey);
                               }}
-                              className={`block w-full text-left transition hover:bg-[var(--surface-subtle)] ${
-                                compact ? 'px-2.5 py-2' : 'px-3 py-2'
-                              }`}
+                              className="block w-full px-2.5 py-1.5 text-left transition hover:bg-[var(--surface-subtle)]"
                             >
                               {rowContent}
                             </button>
                           ) : (
-                            <div className={compact ? 'px-2.5 py-1.5' : 'px-2.5 py-2'}>
+                            <div className="px-2.5 py-1.5">
                               {rowContent}
-                              {!expandableDetails && extraBits.length > 0 && (
-                                <div
-                                  className={`mt-0.5 break-words text-[10.5px] text-[var(--ink-muted)] ${
-                                    singleLineDesktop ? 'md:hidden' : ''
-                                  }`}
-                                >
-                                  {extraBits.join(' · ')}
-                                </div>
-                              )}
                             </div>
                           )}
 

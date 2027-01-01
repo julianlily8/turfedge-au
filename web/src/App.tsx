@@ -693,6 +693,7 @@ export default function App() {
             <Suspense fallback={<TabLoadingFallback />}>
               <TabProfitability
                 settlements={settlements}
+                races={races}
                 auditMeetings={auditMeetings}
                 auditRaces={auditRaces}
                 selectedDate={selectedDate}
