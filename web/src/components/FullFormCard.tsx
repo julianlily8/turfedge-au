@@ -21,6 +21,20 @@ interface FullFormCardProps {
   compact?: boolean;
 }
 
+/**
+ * Strips stray literal square brackets and list-item quotes from gear strings
+ * (e.g. `"[Tongue Tie]"` -> `"Tongue Tie"`, `"['Blinkers', 'Tongue Tie']"` -> `"Blinkers, Tongue Tie"`).
+ */
+export function sanitizeGearLabel(raw?: string | null): string {
+  if (!raw) return '';
+  return raw
+    .replace(/[[\]]/g, '')
+    .split(',')
+    .map((part) => part.trim().replace(/^['"]+|['"]+$/g, '').trim())
+    .filter(Boolean)
+    .join(', ');
+}
+
 export function FullFormCard({
   runner,
   race,
@@ -129,7 +143,7 @@ export function FullFormCard({
     },
   ];
 
-  const gearText = (runner.gear || '').trim();
+  const gearText = sanitizeGearLabel(runner.gear);
   const sireText = normalizeApostropheCasing(runner.sire) || '—';
   const damText = normalizeApostropheCasing(runner.dam) || '—';
   const jockeyText = normalizePersonName(runner.jockey) || 'TBC';

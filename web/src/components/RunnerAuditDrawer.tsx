@@ -146,8 +146,11 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
         className="flex h-[92dvh] w-full flex-col overflow-hidden rounded-t-xl border-t border-[var(--hairline)] bg-[var(--surface)] shadow-2xl sm:h-full sm:max-w-md sm:rounded-none sm:border-t-0 sm:border-l"
         onClick={(e) => e.stopPropagation()}
       >
-        {/* Slide-over Header */}
-        <div className="flex items-start justify-between gap-3 border-b border-[#092A37] bg-[#0D3B4C] px-5 py-4 text-white">
+        {/* Slide-over Header (only compact top title/horse/close bar stays fixed) */}
+        <div
+          data-testid="drawer-sticky-header"
+          className="shrink-0 flex items-start justify-between gap-3 border-b border-[#092A37] bg-[#0D3B4C] px-5 py-4 text-white"
+        >
           <div className="flex min-w-0 items-center gap-3">
             <JockeySilk
               runnerName={runner.name}
@@ -204,8 +207,10 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
           </div>
         </div>
 
-        {/* Open -> Current -> SP Movement Strip + Rated Summary */}
-        <div className="border-b border-[var(--hairline)] bg-[var(--surface-band)] px-5 py-3">
+        {/* Scrollable Body: Price/Flucs/Summary + Recent Starts + 8-Group Form Breakdown */}
+        <div data-testid="drawer-scroll-body" className="flex-1 overflow-y-auto">
+          {/* Open -> Current -> SP Movement Strip + Rated Summary (scrolls with body) */}
+          <div className="border-b border-[var(--hairline)] bg-[var(--surface-band)] px-5 py-3">
           <div className="flex items-end justify-between gap-2">
             <div
               data-testid="drawer-price-bar"
@@ -361,12 +366,11 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
               )}
             </div>
           )}
-        </div>
+          </div>
 
-        {/* Scrollable Body: Recent Starts (Grouped by Prep) + 8-Group Form Breakdown */}
-        <div className="flex-1 overflow-y-auto px-5 py-4">
-          {/* Recent Starts Section (up to 10 combined races / trials / jumpouts) */}
-          <section className="mb-5 border-b border-[var(--hairline)] pb-4">
+          <div className="px-5 py-4">
+            {/* Recent Starts Section (up to 10 combined races / trials / jumpouts) */}
+            <section className="mb-5 border-b border-[var(--hairline)] pb-4">
             <RecentStartsList
               runner={runner}
               raceDateIso={raceDateIso}
@@ -439,6 +443,7 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
                 </section>
               );
             })}
+          </div>
           </div>
         </div>
       </div>

@@ -1,11 +1,16 @@
 import { describe, it, expect } from 'vitest';
 import {
+  MODEL_SIGNIFICANCE_TARGET,
   buildModelVerdictSentence,
   computeCalibrationReport,
   computeDataHygiene,
   computeFactorHealth,
+  computeFlippedAvgWinOdds,
   computeShadowHeadToHead,
+  formatFlippedOddsSummary,
+  hasSavedShadowBackup,
   normalizeFactorLabel,
+  type FlippedRaceRow,
 } from './modelDiagnostics';
 import type { RaceDoc, SettlementDoc, SettledWinBet } from './types';
 
@@ -147,12 +152,13 @@ describe('modelDiagnostics', () => {
     ]);
     expect(nswH2h.bspComparison.estNetProfit).toBe(14.4); // 16 * 0.90 = 14.40
 
-    // Dynamic plain-English Verdict Banner reflects real counts
+    // Dynamic plain-English Verdict Banner reflects real counts and unified 400 target
+    expect(MODEL_SIGNIFICANCE_TARGET).toBe(400);
     const verdict = buildModelVerdictSentence(h2h);
     expect(verdict).toContain('Across 2 paired races');
     expect(verdict).toContain('$60 ahead of the old one (+$65 vs. +$5)');
     expect(verdict).toContain('winning 1 of 1 race');
-    expect(verdict).toContain('Early days (aim for 200+ races)');
+    expect(verdict).toContain('Early days (aim for 400+ races)');
 
     // Honest negative-P/L wording when BOTH models are negative (never "ahead")
     const negDocs: SettlementDoc[] = [
@@ -257,5 +263,155 @@ describe('modelDiagnostics', () => {
     expect(rhMetric?.total).toBe(2); // strictly in-scope (excludes out-of-scope-legacy)
     expect(rhMetric?.pct).toBe(0);
     expect(hygieneFull.metrics.find((m) => m.key === 'days_since_run')?.status).toBe('warn');
+  });
+
+  it('counts skipped (<$1.50) shadow_v1_0 records as backed up while rejecting missing or empty objects', () => {
+    expect(hasSavedShadowBackup(undefined)).toBe(false);
+    expect(hasSavedShadowBackup(null)).toBe(false);
+    expect(hasSavedShadowBackup({})).toBe(false);
+    expect(hasSavedShadowBackup({ model_version: 'v1.0', win_all: null })).toBe(false);
+    expect(
+      hasSavedShadowBackup({
+        model_version: 'v1.0',
+        win_all: null,
+        win_skipped_reason: 'Skipped: Live odds $1.40 < $1.50 min (heavy odds-on)',
+      })
+    ).toBe(true);
+    expect(hasSavedShadowBackup({ model_version: 'v1.0', win_all: makeWin() })).toBe(true);
+
+    const docs: SettlementDoc[] = [
+      makeSettlement({
+        settlement_id: 'sb-1',
+        shadow_v1_0: { model_version: 'v1.0', win_all: makeWin() },
+      }),
+      makeSettlement({
+        settlement_id: 'sb-2',
+        shadow_v1_0: {
+          model_version: 'v1.0',
+          win_all: null,
+          win_skipped_reason: 'Skipped: Live odds $1.35 < $1.50 min (heavy odds-on)',
+        },
+      }),
+      makeSettlement({
+        settlement_id: 'sb-3',
+        shadow_v1_0: {},
+      }),
+      makeSettlement({
+        settlement_id: 'sb-4',
+        shadow_v1_0: undefined,
+      }),
+    ];
+
+    const hygiene = computeDataHygiene(docs);
+    const shadowMetric = hygiene.metrics.find((m) => m.key === 'shadow_v1_0')!;
+    expect(shadowMetric.populated).toBe(2);
+    expect(shadowMetric.total).toBe(4);
+    expect(shadowMetric.pct).toBe(50);
+  });
+
+  it('uses adaptive median-split fallback for clustered factors (>=6.0) while keeping constant factors as dash', () => {
+    // 6 races where #13 jockey_form scores cluster 7.1..8.9 (all >= 6.0): top half wins 100%, bottom half wins 0%
+    const scores = [7.1, 7.3, 7.5, 8.2, 8.5, 8.9];
+    const docs: SettlementDoc[] = scores.map((jfScore, i) =>
+      makeSettlement({
+        settlement_id: `med-${i}`,
+        race_number: i + 1,
+        win_all: makeWin({ won: i >= 3, return: i >= 3 ? 30 : 0, profit: i >= 3 ? 20 : -10 }),
+        top_runner_factor_scores: {
+          jockey_form: jfScore,
+          jockey_course_record: 5.0,
+        },
+        top_runner_factor_populated: {
+          jockey_form: true,
+          jockey_course_record: true,
+        },
+      })
+    );
+
+    const fh = computeFactorHealth(docs);
+    const jf = fh.factors.find((f) => f.key === 'jockey_form')!;
+    expect(jf.splitMethod).toBe('median');
+    expect(jf.splitThreshold).toBe(7.85);
+    expect(jf.highCount).toBe(3);
+    expect(jf.lowCount).toBe(3);
+    expect(jf.winRateDeltaPp).toBe(100);
+
+    // Constant factor must NOT trigger median split and must stay null (—)
+    const jcr = fh.factors.find((f) => f.key === 'jockey_course_record')!;
+    expect(jcr.isConstant).toBe(true);
+    expect(jcr.splitMethod).toBe('none');
+    expect(jcr.winRateDeltaPp).toBeNull();
+
+    // Verify #16 label remains unchanged as "Trainer Form"
+    expect(normalizeFactorLabel('trainer_form')).toBe('Trainer Form');
+  });
+
+  it('computes and formats flipped-picks average winning odds across empty, 0-win, and multi-win cases', () => {
+    expect(computeFlippedAvgWinOdds([])).toEqual({
+      v12AvgWinOdds: null,
+      legacyAvgWinOdds: null,
+    });
+    expect(formatFlippedOddsSummary(0, null, 0, null)).toBe('v1.2: 0W · Leg: 0W');
+
+    const rows: FlippedRaceRow[] = [
+      {
+        settlementId: 'fl-1',
+        date: '2026-12-26',
+        meetingSlug: 'sandown',
+        meetingName: 'Sandown',
+        raceNumber: 1,
+        v12Runner: '#1 Alpha',
+        v12Odds: 2.6,
+        v12Won: true,
+        v12Profit: 16,
+        legacyRunner: '#2 Beta',
+        legacyOdds: 8.5,
+        legacyWon: false,
+        legacyProfit: -10,
+        winnerSide: 'v1.2',
+      },
+      {
+        settlementId: 'fl-2',
+        date: '2026-12-26',
+        meetingSlug: 'sandown',
+        meetingName: 'Sandown',
+        raceNumber: 2,
+        v12Runner: '#3 Gamma',
+        v12Odds: 3.4,
+        v12Won: true,
+        v12Profit: 24,
+        legacyRunner: '#4 Delta',
+        legacyOdds: 9.0,
+        legacyWon: false,
+        legacyProfit: -10,
+        winnerSide: 'v1.2',
+      },
+      {
+        settlementId: 'fl-3',
+        date: '2026-12-26',
+        meetingSlug: 'sandown',
+        meetingName: 'Sandown',
+        raceNumber: 3,
+        v12Runner: '#5 Epsilon',
+        v12Odds: 4.0,
+        v12Won: false,
+        v12Profit: -10,
+        legacyRunner: '#6 Zeta',
+        legacyOdds: 11.5,
+        legacyWon: true,
+        legacyProfit: 105,
+        winnerSide: 'legacy',
+      },
+    ];
+
+    const avg = computeFlippedAvgWinOdds(rows);
+    expect(avg.v12AvgWinOdds).toBe(3.0);
+    expect(avg.legacyAvgWinOdds).toBe(11.5);
+    expect(formatFlippedOddsSummary(2, avg.v12AvgWinOdds, 1, avg.legacyAvgWinOdds)).toBe(
+      'v1.2: 2W (avg $3.00) · Leg: 1W (avg $11.50)'
+    );
+
+    // 0-win side omits avg price cleanly
+    expect(formatFlippedOddsSummary(0, null, 2, 6.25)).toBe('v1.2: 0W · Leg: 2W (avg $6.25)');
   });
 });

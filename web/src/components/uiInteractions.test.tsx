@@ -1,10 +1,20 @@
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
+import { DesktopModelView } from './DesktopModelView';
+import { FullFormCard, sanitizeGearLabel } from './FullFormCard';
 import { InfoPopover } from './InfoPopover';
+import { MobileModelView } from './MobileModelView';
 import { RunnerAuditDrawer } from './RunnerAuditDrawer';
 import { TabToday } from './TabToday';
 import { TrackedExoticsAccordion } from './TrackedExoticsAccordion';
+import {
+  computeCalibrationReport,
+  computeDataHygiene,
+  computeFactorHealth,
+  computeShadowHeadToHead,
+  type FlippedRaceRow,
+} from '../lib/modelDiagnostics';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
 
 const BASE_WEATHER = {
@@ -285,6 +295,135 @@ describe('RunnerAuditDrawer', () => {
     expect(html).toContain('O&#x27;Donnell');
     expect(html).not.toContain('Best Bet:');
     expect(html).toContain('Randwick');
+  });
+
+  it('places price strip and form summary inside the scrollable body instead of the sticky header', () => {
+    const race = makeRace({ date: '2026-12-31', model_version: 'v1.2' });
+    const runner = race.scored_runners[0];
+    const html = renderToStaticMarkup(
+      createElement(RunnerAuditDrawer, {
+        runner,
+        race,
+        onClose: () => {},
+      })
+    );
+    const stickyIdx = html.indexOf('data-testid="drawer-sticky-header"');
+    const scrollIdx = html.indexOf('data-testid="drawer-scroll-body"');
+    const priceBarIdx = html.indexOf('data-testid="drawer-price-bar"');
+    const summaryIdx = html.indexOf('data-testid="drawer-form-summary"');
+    expect(stickyIdx).toBeGreaterThan(-1);
+    expect(scrollIdx).toBeGreaterThan(stickyIdx);
+    expect(priceBarIdx).toBeGreaterThan(scrollIdx);
+    expect(summaryIdx).toBeGreaterThan(scrollIdx);
+  });
+});
+
+describe('FullFormCard gear sanitization', () => {
+  it('strips literal square brackets and quotes from raw gear strings without altering plain text', () => {
+    expect(sanitizeGearLabel('[Tongue Tie]')).toBe('Tongue Tie');
+    expect(sanitizeGearLabel('[Blinkers, Tongue Tie]')).toBe('Blinkers, Tongue Tie');
+    expect(sanitizeGearLabel("['Blinkers', 'Tongue Tie']")).toBe('Blinkers, Tongue Tie');
+    expect(sanitizeGearLabel('[]')).toBe('');
+    expect(sanitizeGearLabel('Blinkers FIRST TIME')).toBe('Blinkers FIRST TIME');
+    expect(sanitizeGearLabel(null)).toBe('');
+
+    const race = makeRace({ date: '2026-12-31', model_version: 'v1.2' });
+    const runner = { ...race.scored_runners[0], gear: '[Tongue Tie]' };
+    const html = renderToStaticMarkup(
+      createElement(FullFormCard, {
+        runner,
+        race,
+        onOpenBreakdown: () => {},
+      })
+    );
+    expect(html).toContain('Gear: Tongue Tie');
+    expect(html).not.toContain('Gear: [Tongue Tie]');
+  });
+});
+
+describe('Model views (400 target & OPP-15 flipped-race controls)', () => {
+  const makeFlippedRows = (count: number): FlippedRaceRow[] =>
+    Array.from({ length: count }, (_, i) => ({
+      settlementId: `fl-${i + 1}`,
+      raceId: `race-${i + 1}`,
+      date: '2026-12-31',
+      meetingSlug: 'sandown',
+      meetingName: 'Sandown',
+      raceNumber: i + 1,
+      v12Runner: `#${i + 1} Alpha`,
+      v12Odds: 3.2,
+      v12Won: i < 2,
+      v12Profit: i < 2 ? 22 : -10,
+      legacyRunner: `#${i + 2} Beta`,
+      legacyOdds: 9.5,
+      legacyWon: i === 2,
+      legacyProfit: i === 2 ? 85 : -10,
+      winnerSide: i < 2 ? 'v1.2' : i === 2 ? 'legacy' : 'neither',
+    }));
+
+  const makeModelProps = () => {
+    const baseShadow = computeShadowHeadToHead([]);
+    const flippedRaces = makeFlippedRows(12);
+    const shadow = {
+      ...baseShadow,
+      pairedCount: 184,
+      flipped: {
+        count: 12,
+        v12: { bets: 12, wins: 2, strikeRatePct: 16.7, staked: 120, returned: 64, netProfit: -56, potPct: -46.7, avgWinOdds: 3.2 },
+        legacy: { bets: 12, wins: 1, strikeRatePct: 8.3, staked: 120, returned: 95, netProfit: -25, potPct: -20.8, avgWinOdds: 9.5 },
+        races: flippedRaces,
+      },
+    };
+    return {
+      historyScope: 'v1.2_live' as const,
+      onHistoryScopeChange: () => {},
+      coreOnly: true,
+      onToggleCoreOnly: () => {},
+      calibrationMode: 'top_picks' as const,
+      onCalibrationModeChange: () => {},
+      calibration: computeCalibrationReport([], { mode: 'top_picks' }),
+      shadow,
+      factorHealth: computeFactorHealth([]),
+      hygiene: computeDataHygiene([]),
+      loadingSettlements: false,
+      loadingAuditRaces: false,
+      auditRacesLoaded: false,
+      isDark: false,
+    };
+  };
+
+  it('uses unified 400 target and displays flipped avg winning odds on DesktopModelView', () => {
+    const html = renderToStaticMarkup(createElement(DesktopModelView, makeModelProps()));
+    expect(html).toContain('target ≥400 for significance');
+    expect(html).toContain('184 / 400');
+    expect(html).not.toContain('target ≥200');
+    expect(html).not.toContain('500+ for factor tuning');
+    expect(html).toContain('data-testid="flipped-avg-win-odds"');
+    expect(html).toContain('v1.2: 2W (avg $3.20) · Leg: 1W (avg $9.50)');
+  });
+
+  it('shows count and Show all toggle (no silent truncation) plus avg winning odds on MobileModelView', () => {
+    const html = renderToStaticMarkup(
+      createElement(MobileModelView, {
+        ...makeModelProps(),
+        initialSubTab: 'shadow',
+      })
+    );
+    expect(html).toContain('Flipped Races (10 of 12)');
+    expect(html).toContain('data-testid="mobile-flipped-expand-btn"');
+    expect(html).toContain('Show all 12');
+    expect(html).toContain('data-testid="flipped-avg-win-odds"');
+    expect(html).toContain('v1.2: 2W (avg $3.20) · Leg: 1W (avg $9.50)');
+
+    const factorsHtml = renderToStaticMarkup(
+      createElement(MobileModelView, {
+        ...makeModelProps(),
+        initialSubTab: 'factors',
+      })
+    );
+    expect(factorsHtml).toContain('184 / 400');
+    expect(factorsHtml).not.toContain('/ 200');
+    expect(factorsHtml).not.toContain('500+');
   });
 });
 

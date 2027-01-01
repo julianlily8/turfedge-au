@@ -107,6 +107,9 @@ export function formatCountdown(jumpMs: number | null, nowMs: number): Countdown
   };
 }
 
+/** Minimum market odds for actionable edge badges on Today (matches live $1.50 MIN_WIN_ODDS). */
+export const MIN_ACTIONABLE_WIN_ODDS = 1.5;
+
 export interface NextToJumpItem {
   raceId: string;
   meetingSlug: string;
@@ -128,6 +131,7 @@ export interface NextToJumpItem {
     ratedPrice: number;
     edgePct: number | null;
     isModelLean: boolean;
+    isOddsOnSkipped: boolean;
   } | null;
 }
 
@@ -136,6 +140,9 @@ function toNextToJumpItem(r: RaceDoc, nowMs: number): NextToJumpItem {
   const top1 = getTopFourRunners(r.scored_runners || [])[0] || null;
   const edges = computeRaceNoVigEdges(r.scored_runners || []);
   const e1 = top1 ? edges.get(top1.runner_number) : undefined;
+  const isOddsOnSkipped = Boolean(
+    top1 && typeof top1.live_win === 'number' && top1.live_win > 0 && top1.live_win < MIN_ACTIONABLE_WIN_ODDS
+  );
   return {
     raceId: r.race_id,
     meetingSlug: r.meeting_slug,
@@ -156,8 +163,9 @@ function toNextToJumpItem(r: RaceDoc, nowMs: number): NextToJumpItem {
           silkUrl: top1.silk_url,
           liveWin: top1.live_win,
           ratedPrice: top1.rated_price,
-          edgePct: e1 ? e1.edgePct : null,
-          isModelLean: Boolean(e1?.isModelLean),
+          edgePct: isOddsOnSkipped ? null : e1 ? e1.edgePct : null,
+          isModelLean: isOddsOnSkipped ? false : Boolean(e1?.isModelLean),
+          isOddsOnSkipped,
         }
       : null,
   };

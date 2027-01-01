@@ -10,7 +10,10 @@ import {
   Layers,
 } from 'lucide-react';
 import {
+  MODEL_SIGNIFICANCE_TARGET,
   buildModelVerdictSentence,
+  computeFlippedAvgWinOdds,
+  formatFlippedOddsSummary,
   type CalibrationReport,
   type DataHygieneReport,
   type FactorHealthReport,
@@ -93,7 +96,21 @@ export function DesktopModelView({
     const active = factorHealth.factors.filter((f) => f.coveragePct >= 20 && !f.isConstant).length;
     return { total, active, lowOrNeutral: total - active };
   }, [factorHealth.factors]);
-  const raceGoalPct = Math.min(100, Math.round((shadow.pairedCount / 200) * 100));
+  const raceGoalPct = Math.min(100, Math.round((shadow.pairedCount / MODEL_SIGNIFICANCE_TARGET) * 100));
+  const flippedAvgOdds = useMemo(
+    () => computeFlippedAvgWinOdds(shadow.flipped.races),
+    [shadow.flipped.races]
+  );
+  const flippedOddsSummary = useMemo(
+    () =>
+      formatFlippedOddsSummary(
+        shadow.flipped.v12.wins,
+        flippedAvgOdds.v12AvgWinOdds,
+        shadow.flipped.legacy.wins,
+        flippedAvgOdds.legacyAvgWinOdds
+      ),
+    [shadow.flipped.v12.wins, shadow.flipped.legacy.wins, flippedAvgOdds]
+  );
 
   const toggleFactorSort = (k: FactorSortKey) => {
     if (factorSort === k) setFactorAsc((a) => !a);
@@ -133,7 +150,7 @@ export function DesktopModelView({
     );
   }
 
-  const isEarlySample = shadow.pairedCount < 200;
+  const isEarlySample = shadow.pairedCount < MODEL_SIGNIFICANCE_TARGET;
 
   return (
     <div className="space-y-3.5" data-testid="desktop-model-view">
@@ -182,7 +199,7 @@ export function DesktopModelView({
 
           {isEarlySample && (
             <span className="inline-flex items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] px-2.5 py-1 text-[11px] font-medium text-[var(--ink-muted)]">
-              Early Sample ({shadow.pairedCount} paired races · target ≥200 for significance)
+              Early Sample ({shadow.pairedCount} paired races · target ≥{MODEL_SIGNIFICANCE_TARGET} for significance)
             </span>
           )}
         </div>
@@ -461,6 +478,15 @@ export function DesktopModelView({
               <div className="mt-0.5 text-xs text-[var(--ink-muted)]">
                 Leg: {shadow.flipped.legacy.wins}W ({fmtSigned(shadow.flipped.legacy.netProfit)})
               </div>
+              {shadow.flipped.count > 0 && (
+                <div
+                  data-testid="flipped-avg-win-odds"
+                  title="Average winning odds on flipped races — helps explain why more wins can still trail in flat-stake P/L"
+                  className="mt-1 text-[10px] leading-snug text-[var(--ink-muted)] tabular-nums"
+                >
+                  {flippedOddsSummary}
+                </div>
+              )}
             </div>
           </div>
 
@@ -763,8 +789,10 @@ export function DesktopModelView({
 
               <div className="mt-1.5 flex flex-wrap items-center gap-2.5 text-[11px] text-[var(--ink-muted)] tabular-nums">
                 <span data-testid="sample-goal-progress">
-                  <strong className="text-[var(--ink)]">{shadow.pairedCount} / 200</strong> races for
-                  version check · 500+ for factor tuning
+                  <strong className="text-[var(--ink)]">
+                    {shadow.pairedCount} / {MODEL_SIGNIFICANCE_TARGET}
+                  </strong>{' '}
+                  races for version check &amp; factor tuning
                 </span>
                 <div className="h-1.5 w-28 overflow-hidden rounded-full bg-[var(--hairline)]">
                   <div
@@ -773,7 +801,9 @@ export function DesktopModelView({
                   />
                 </div>
                 <span className="rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]">
-                  {shadow.pairedCount < 200 ? 'Phase: Feed Check' : 'Phase: Tuning Ready'}
+                  {shadow.pairedCount < MODEL_SIGNIFICANCE_TARGET
+                    ? 'Phase: Feed Check'
+                    : 'Phase: Tuning Ready'}
                 </span>
               </div>
             </div>
@@ -850,7 +880,7 @@ export function DesktopModelView({
                           <InfoPopover
                             label="About Win Rate Gap"
                             iconClassName="h-3 w-3"
-                            content="Hit = win rate; Δ = difference (high-scoring group minus low-scoring group); pp = percentage points (e.g., +28.7pp = 28.7 percentage points higher win rate, not a relative %). A dash (—) means too few races in either group to compare yet."
+                            content="Hit = win rate; Δ = difference (high-scoring group minus low-scoring group); pp = percentage points (e.g., +28.7pp = 28.7 percentage points higher win rate, not a relative %). Default split is ≥6.0 vs <6.0; a 'med' tag means a median split was used because scores cluster above 6.0. A dash (—) means too few races in either group to compare yet."
                           />
                         </span>
                       </th>
@@ -895,13 +925,24 @@ export function DesktopModelView({
                         </td>
                         <td className="px-3 py-2 text-right">
                           {f.winRateDeltaPp !== null ? (
-                            <span
-                              className={`font-semibold ${
-                                f.winRateDeltaPp >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
-                              }`}
-                            >
-                              {f.winRateDeltaPp > 0 ? '+' : ''}
-                              {f.winRateDeltaPp.toFixed(1)}pp
+                            <span className="inline-flex items-center justify-end gap-1">
+                              <span
+                                className={`font-semibold ${
+                                  f.winRateDeltaPp >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                                }`}
+                              >
+                                {f.winRateDeltaPp > 0 ? '+' : ''}
+                                {f.winRateDeltaPp.toFixed(1)}pp
+                              </span>
+                              {f.splitMethod === 'median' && (
+                                <span
+                                  data-testid="median-split-badge"
+                                  title={`Median split (at ${f.splitThreshold?.toFixed(2) ?? 'median'}) used because scores cluster above 6.0`}
+                                  className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]"
+                                >
+                                  med
+                                </span>
+                              )}
                             </span>
                           ) : (
                             <span className="text-[var(--ink-muted)]">—</span>

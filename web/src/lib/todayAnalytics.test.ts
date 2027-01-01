@@ -203,4 +203,82 @@ describe('todayAnalytics', () => {
     const movers = buildMarketMovers([race], { minMovePct: 10 });
     expect(movers.firmers.some((m) => m.runnerName === 'Fake Firmer')).toBe(false);
   });
+
+  it('suppresses actionable edge badges in Next to Jump for < $1.50 odds-on runners while keeping $1.50+ edges', () => {
+    const now = Date.now();
+    const makeUpcoming = (raceId: string, liveWin: number, ratedPrice: number, offsetMins: number): RaceDoc =>
+      ({
+        race_id: raceId,
+        date: '2026-12-31',
+        meeting_slug: 'flemington',
+        meeting_name: 'Flemington',
+        state: 'VIC',
+        tier: 'Metro',
+        race_number: offsetMins,
+        name: 'Sprint',
+        distance: 1100,
+        status: 'Open',
+        advertised_start: new Date(now + offsetMins * 60000).toISOString(),
+        scored_runners: [
+          {
+            rank: 1,
+            runner_number: 9,
+            name: 'Zeus Lightning',
+            is_scratched: false,
+            live_win: liveWin,
+            rated_price: ratedPrice,
+            probabilities: { win: 1 / ratedPrice, top2: 0.85, top3: 0.92, top4: 0.96, top10: 1 },
+          },
+          {
+            rank: 2,
+            runner_number: 2,
+            name: 'Rival Runner',
+            is_scratched: false,
+            live_win: 5.5,
+            rated_price: 7.5,
+            probabilities: { win: 0.13, top2: 0.4, top3: 0.6, top4: 0.75, top10: 1 },
+          },
+          {
+            rank: 3,
+            runner_number: 3,
+            name: 'Third Choice',
+            is_scratched: false,
+            live_win: 6.0,
+            rated_price: 8.5,
+            probabilities: { win: 0.12, top2: 0.3, top3: 0.48, top4: 0.65, top10: 1 },
+          },
+          {
+            rank: 4,
+            runner_number: 4,
+            name: 'Fourth Choice',
+            is_scratched: false,
+            live_win: 7.0,
+            rated_price: 11.0,
+            probabilities: { win: 0.09, top2: 0.25, top3: 0.42, top4: 0.6, top10: 1 },
+          },
+        ],
+      }) as unknown as RaceDoc;
+
+    // $1.40 odds-on runner (rated $1.35 -> strong no-vig edge, but < $1.50 floor!)
+    const oddsOnRace = makeUpcoming('r-odds-on', 1.4, 1.35, 5);
+    // $1.50 runner at boundary (rated $1.40 -> qualifies for actionable edge)
+    const boundaryRace = makeUpcoming('r-boundary', 1.5, 1.4, 10);
+
+    const ntj = buildNextToJumpList([oddsOnRace, boundaryRace], now, 8);
+    expect(ntj).toHaveLength(2);
+
+    const oddsOnPick = ntj[0].topPick!;
+    expect(oddsOnPick.liveWin).toBe(1.4);
+    expect(oddsOnPick.ratedPrice).toBe(1.35);
+    expect(oddsOnPick.isOddsOnSkipped).toBe(true);
+    expect(oddsOnPick.isModelLean).toBe(false);
+    expect(oddsOnPick.edgePct).toBeNull();
+
+    const boundaryPick = ntj[1].topPick!;
+    expect(boundaryPick.liveWin).toBe(1.5);
+    expect(boundaryPick.isOddsOnSkipped).toBe(false);
+    expect(boundaryPick.isModelLean).toBe(true);
+    expect(boundaryPick.edgePct).not.toBeNull();
+    expect(boundaryPick.edgePct!).toBeGreaterThan(0);
+  });
 });

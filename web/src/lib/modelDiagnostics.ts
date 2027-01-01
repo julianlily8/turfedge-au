@@ -1,6 +1,9 @@
-import type { AuditFactor, RaceDoc, SettlementDoc } from './types';
+import type { AuditFactor, RaceDoc, SettlementDoc, ShadowV1Settlement } from './types';
 import { getSettlementModelVersion } from './profitability';
 import { computeEquityXAxisTicks, computeNiceDollarAxis, type EquityPoint } from './resultsAnalytics';
+
+/** Canonical paired-race target for version significance & factor tuning across Model views. */
+export const MODEL_SIGNIFICANCE_TARGET = 400;
 
 function round1(n: number): number {
   const s = n < 0 ? -1 : 1;
@@ -461,6 +464,85 @@ export function computeShadowHeadToHead(settlements: SettlementDoc[]): ShadowHea
   };
 }
 
+/**
+ * Computes average winning odds for v1.2 and Legacy purely from the flipped-race rows.
+ * Returns null for a side when it has 0 winners (or no valid >1.0 winning odds).
+ */
+export function computeFlippedAvgWinOdds(races: FlippedRaceRow[]): {
+  v12AvgWinOdds: number | null;
+  legacyAvgWinOdds: number | null;
+} {
+  let v12Sum = 0;
+  let v12Count = 0;
+  let legSum = 0;
+  let legCount = 0;
+
+  for (const r of races) {
+    if (r.v12Won && typeof r.v12Odds === 'number' && Number.isFinite(r.v12Odds) && r.v12Odds > 1) {
+      v12Sum += r.v12Odds;
+      v12Count += 1;
+    }
+    if (
+      r.legacyWon &&
+      typeof r.legacyOdds === 'number' &&
+      Number.isFinite(r.legacyOdds) &&
+      r.legacyOdds > 1
+    ) {
+      legSum += r.legacyOdds;
+      legCount += 1;
+    }
+  }
+
+  return {
+    v12AvgWinOdds: v12Count > 0 ? round2(v12Sum / v12Count) : null,
+    legacyAvgWinOdds: legCount > 0 ? round2(legSum / legCount) : null,
+  };
+}
+
+/**
+ * Formats a compact plain-English summary of flipped wins + avg winning odds so users can
+ * immediately see why a side with more flipped wins can still trail in flat-stake P/L.
+ */
+export function formatFlippedOddsSummary(
+  v12Wins: number,
+  v12AvgWinOdds: number | null,
+  legacyWins: number,
+  legacyAvgWinOdds: number | null
+): string {
+  const v12Part =
+    v12Wins > 0 && v12AvgWinOdds !== null
+      ? `v1.2: ${v12Wins}W (avg $${v12AvgWinOdds.toFixed(2)})`
+      : `v1.2: ${v12Wins}W`;
+  const legPart =
+    legacyWins > 0 && legacyAvgWinOdds !== null
+      ? `Leg: ${legacyWins}W (avg $${legacyAvgWinOdds.toFixed(2)})`
+      : `Leg: ${legacyWins}W`;
+  return `${v12Part} · ${legPart}`;
+}
+
+/**
+ * Returns true when a settlement carries a genuinely populated `shadow_v1_0` backup record —
+ * including races where v1.0 legitimately skipped an odds-on (< $1.50) pick (`win_all: null`
+ * with `win_skipped_reason`). Rejects missing/null or empty `{}` objects.
+ */
+export function hasSavedShadowBackup(shadow?: ShadowV1Settlement | null): boolean {
+  if (!shadow || typeof shadow !== 'object') return false;
+  if (shadow.win_all && typeof shadow.win_all === 'object') return true;
+  if (typeof shadow.win_skipped_reason === 'string' && shadow.win_skipped_reason.trim().length > 0) {
+    return true;
+  }
+  if (typeof shadow.top_runner_number === 'number' && shadow.top_runner_number > 0) {
+    return true;
+  }
+  if (shadow.exacta || shadow.trifecta || shadow.first4 || shadow.quaddie) {
+    return true;
+  }
+  if (Array.isArray(shadow.srm) && shadow.srm.length > 0) {
+    return true;
+  }
+  return false;
+}
+
 export const FACTOR_LABELS: Record<string, string> = {
   weather_ground: 'Weather & Ground',
   rail_placement: 'Rail Placement',
@@ -544,8 +626,8 @@ export function buildModelVerdictSentence(shadow: ShadowHeadToHeadReport): strin
       : ' — with both versions agreeing on every race so far';
 
   const sampleTail =
-    shadow.pairedCount < 200
-      ? ' Early days (aim for 200+ races).'
+    shadow.pairedCount < MODEL_SIGNIFICANCE_TARGET
+      ? ` Early days (aim for ${MODEL_SIGNIFICANCE_TARGET}+ races).`
       : ' Sample is now large enough for a solid version check.';
 
   return `Across ${shadow.pairedCount} paired ${
@@ -567,6 +649,8 @@ export interface FactorHealthRow {
   lowCount: number;
   lowWinRatePct: number | null;
   winRateDeltaPp: number | null;
+  splitMethod: 'fixed_6' | 'median' | 'none';
+  splitThreshold: number | null;
   isLowSample: boolean;
 }
 
@@ -584,7 +668,7 @@ export function computeFactorHealth(
     label: string;
     total: number;
     pop: number;
-    scores: number[];
+    entries: { score: number; won: 0 | 1 }[];
     hiN: number;
     hiW: number;
     loN: number;
@@ -599,7 +683,7 @@ export function computeFactorHealth(
         label: normalizeFactorLabel(key, label),
         total: 0,
         pop: 0,
-        scores: [],
+        entries: [],
         hiN: 0,
         hiW: 0,
         loN: 0,
@@ -648,7 +732,7 @@ export function computeFactorHealth(
           const isPop = Boolean(f.populated ?? f.has_data);
           if (isPop && typeof f.score === 'number' && Number.isFinite(f.score)) {
             acc.pop += 1;
-            acc.scores.push(f.score);
+            acc.entries.push({ score: f.score, won });
             if (f.score >= 6.0) {
               acc.hiN += 1;
               acc.hiW += won;
@@ -683,7 +767,7 @@ export function computeFactorHealth(
         const isPop = popMap ? Boolean(popMap[key]) : typeof sc === 'number' && sc !== 5.0;
         if (isPop && typeof sc === 'number' && Number.isFinite(sc)) {
           acc.pop += 1;
-          acc.scores.push(sc);
+          acc.entries.push({ score: sc, won });
           if (sc >= 6.0) {
             acc.hiN += 1;
             acc.hiW += won;
@@ -698,18 +782,70 @@ export function computeFactorHealth(
 
   const factors: FactorHealthRow[] = Array.from(map.entries()).map(([key, acc]) => {
     const coveragePct = acc.total > 0 ? round1((acc.pop / acc.total) * 100) : 0;
+    const scores = acc.entries.map((e) => e.score);
     let meanScore: number | null = null;
     let stdDev: number | null = null;
-    if (acc.scores.length > 0) {
-      const mean = acc.scores.reduce((s, v) => s + v, 0) / acc.scores.length;
-      const variance =
-        acc.scores.reduce((s, v) => s + (v - mean) * (v - mean), 0) / acc.scores.length;
+    if (scores.length > 0) {
+      const mean = scores.reduce((s, v) => s + v, 0) / scores.length;
+      const variance = scores.reduce((s, v) => s + (v - mean) * (v - mean), 0) / scores.length;
       meanScore = round2(mean);
       stdDev = round2(Math.sqrt(variance));
     }
     const isConstant = acc.pop >= 5 && stdDev !== null && stdDev < 0.05;
-    const highWinRatePct = acc.hiN >= 3 ? round1((acc.hiW / acc.hiN) * 100) : null;
-    const lowWinRatePct = acc.loN >= 3 ? round1((acc.loW / acc.loN) * 100) : null;
+
+    let highCount = acc.hiN;
+    let lowCount = acc.loN;
+    let highWinRatePct = acc.hiN >= 3 ? round1((acc.hiW / acc.hiN) * 100) : null;
+    let lowWinRatePct = acc.loN >= 3 ? round1((acc.loW / acc.loN) * 100) : null;
+    let splitMethod: 'fixed_6' | 'median' | 'none' =
+      highWinRatePct !== null && lowWinRatePct !== null ? 'fixed_6' : 'none';
+    let splitThreshold: number | null = splitMethod === 'fixed_6' ? 6.0 : null;
+
+    // Adaptive median-split fallback when fixed 6.0 lacks >= 3 picks on either side (e.g., clustered intercepts)
+    if (splitMethod === 'none' && !isConstant && acc.entries.length >= 6) {
+      const sortedScores = [...scores].sort((a, b) => a - b);
+      const minScore = sortedScores[0];
+      const maxScore = sortedScores[sortedScores.length - 1];
+      if (maxScore - minScore > 1e-6) {
+        const mid = Math.floor(sortedScores.length / 2);
+        const median =
+          sortedScores.length % 2 === 1
+            ? sortedScores[mid]
+            : (sortedScores[mid - 1] + sortedScores[mid]) / 2;
+
+        const tryPartition = (strictAbove: boolean) => {
+          let hN = 0;
+          let hW = 0;
+          let lN = 0;
+          let lW = 0;
+          for (const e of acc.entries) {
+            const isHigh = strictAbove ? e.score > median : e.score >= median;
+            if (isHigh) {
+              hN += 1;
+              hW += e.won;
+            } else {
+              lN += 1;
+              lW += e.won;
+            }
+          }
+          return { hN, hW, lN, lW };
+        };
+
+        let part = tryPartition(false);
+        if (part.hN < 3 || part.lN < 3) {
+          part = tryPartition(true);
+        }
+        if (part.hN >= 3 && part.lN >= 3) {
+          highCount = part.hN;
+          lowCount = part.lN;
+          highWinRatePct = round1((part.hW / part.hN) * 100);
+          lowWinRatePct = round1((part.lW / part.lN) * 100);
+          splitMethod = 'median';
+          splitThreshold = round2(median);
+        }
+      }
+    }
+
     const winRateDeltaPp =
       highWinRatePct !== null && lowWinRatePct !== null
         ? round1(highWinRatePct - lowWinRatePct)
@@ -724,11 +860,13 @@ export function computeFactorHealth(
       meanScore,
       stdDev,
       isConstant,
-      highCount: acc.hiN,
+      highCount,
       highWinRatePct,
-      lowCount: acc.loN,
+      lowCount,
       lowWinRatePct,
       winRateDeltaPp,
+      splitMethod,
+      splitThreshold,
       isLowSample: acc.pop < 100,
     };
   });
@@ -784,7 +922,7 @@ export function computeDataHygiene(
 
     if (v !== 'v1.0') {
       shadowEligible += 1;
-      if (s.shadow_v1_0?.win_all) shadowPop += 1;
+      if (hasSavedShadowBackup(s.shadow_v1_0)) shadowPop += 1;
     }
 
     if (s.top_runner_factor_populated && 'youtube_transcripts' in s.top_runner_factor_populated) {

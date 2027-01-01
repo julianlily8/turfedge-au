@@ -1,7 +1,12 @@
 import { useMemo, useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronUp, Database } from 'lucide-react';
 import type { ModelViewProps } from './DesktopModelView';
-import { buildModelVerdictSentence } from '../lib/modelDiagnostics';
+import {
+  MODEL_SIGNIFICANCE_TARGET,
+  buildModelVerdictSentence,
+  computeFlippedAvgWinOdds,
+  formatFlippedOddsSummary,
+} from '../lib/modelDiagnostics';
 import { CalibrationChart } from './CalibrationChart';
 import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { InfoPopover } from './InfoPopover';
@@ -23,6 +28,10 @@ function fmtSignedPot(val: number): string {
   return `${val > 0 ? '+' : ''}${val.toFixed(1)}%`;
 }
 
+export type MobileModelViewProps = ModelViewProps & {
+  initialSubTab?: MobileModelTab;
+};
+
 export function MobileModelView({
   historyScope,
   onHistoryScopeChange,
@@ -40,11 +49,27 @@ export function MobileModelView({
   onRequestAuditRaces,
   isDark,
   onOpenRace,
-}: ModelViewProps) {
-  const [subTab, setSubTab] = useState<MobileModelTab>('calibration');
+  initialSubTab = 'calibration',
+}: MobileModelViewProps) {
+  const [subTab, setSubTab] = useState<MobileModelTab>(initialSubTab);
   const [factorsExpanded, setFactorsExpanded] = useState<boolean>(false);
+  const [showAllFlipped, setShowAllFlipped] = useState<boolean>(false);
 
   const verdictSentence = useMemo(() => buildModelVerdictSentence(shadow), [shadow]);
+  const flippedAvgOdds = useMemo(
+    () => computeFlippedAvgWinOdds(shadow.flipped.races),
+    [shadow.flipped.races]
+  );
+  const flippedOddsSummary = useMemo(
+    () =>
+      formatFlippedOddsSummary(
+        shadow.flipped.v12.wins,
+        flippedAvgOdds.v12AvgWinOdds,
+        shadow.flipped.legacy.wins,
+        flippedAvgOdds.legacyAvgWinOdds
+      ),
+    [shadow.flipped.v12.wins, shadow.flipped.legacy.wins, flippedAvgOdds]
+  );
   const brokenFeedCount = useMemo(
     () => factorHealth.factors.filter((f) => f.coveragePct === 0 || f.isConstant).length,
     [factorHealth.factors]
@@ -55,7 +80,7 @@ export function MobileModelView({
     const active = factorHealth.factors.filter((f) => f.coveragePct >= 20 && !f.isConstant).length;
     return { total, active, lowOrNeutral: total - active };
   }, [factorHealth.factors]);
-  const raceGoalPct = Math.min(100, Math.round((shadow.pairedCount / 200) * 100));
+  const raceGoalPct = Math.min(100, Math.round((shadow.pairedCount / MODEL_SIGNIFICANCE_TARGET) * 100));
 
   if (loadingSettlements && hygiene.totalSettledRaces === 0) {
     return (
@@ -327,6 +352,15 @@ export function MobileModelView({
                 <div className="text-[11px] text-[var(--ink-muted)]">
                   {fmtSigned(shadow.flipped.v12.netProfit)} vs {fmtSigned(shadow.flipped.legacy.netProfit)}
                 </div>
+                {shadow.flipped.count > 0 && (
+                  <div
+                    data-testid="flipped-avg-win-odds"
+                    title="Average winning odds on flipped races — helps explain why more wins can still trail in flat-stake P/L"
+                    className="mt-1 text-[10px] leading-snug text-[var(--ink-muted)] tabular-nums"
+                  >
+                    {flippedOddsSummary}
+                  </div>
+                )}
               </div>
             </div>
 
@@ -378,11 +412,35 @@ export function MobileModelView({
               data-testid="flipped-races-panel"
               className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5"
             >
-              <h3 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
-                Flipped Races ({shadow.flipped.races.length})
-              </h3>
+              <div className="flex items-center justify-between gap-2">
+                <h3 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
+                  Flipped Races (
+                  {shadow.flipped.races.length > 10 && !showAllFlipped
+                    ? `10 of ${shadow.flipped.races.length}`
+                    : shadow.flipped.races.length}
+                  )
+                </h3>
+                {shadow.flipped.races.length > 10 && (
+                  <button
+                    type="button"
+                    data-testid="mobile-flipped-expand-btn"
+                    onClick={() => setShowAllFlipped((v) => !v)}
+                    className="inline-flex min-h-[30px] items-center gap-0.5 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 text-[11px] font-semibold text-[var(--rated-text)]"
+                  >
+                    {showAllFlipped ? (
+                      <>
+                        Show fewer <ChevronUp className="h-3 w-3" />
+                      </>
+                    ) : (
+                      <>
+                        Show all {shadow.flipped.races.length} <ChevronDown className="h-3 w-3" />
+                      </>
+                    )}
+                  </button>
+                )}
+              </div>
               <div className="mt-2 space-y-2">
-                {shadow.flipped.races.slice(0, 10).map((r) => (
+                {(showAllFlipped ? shadow.flipped.races : shadow.flipped.races.slice(0, 10)).map((r) => (
                   <button
                     key={r.settlementId}
                     type="button"
@@ -412,6 +470,23 @@ export function MobileModelView({
                   </button>
                 ))}
               </div>
+              {shadow.flipped.races.length > 10 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllFlipped((v) => !v)}
+                  className="mt-2.5 flex min-h-[38px] w-full items-center justify-center gap-1 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 text-xs font-semibold text-[var(--ink)]"
+                >
+                  {showAllFlipped ? (
+                    <>
+                      Show fewer <ChevronUp className="h-3.5 w-3.5" />
+                    </>
+                  ) : (
+                    <>
+                      Show all {shadow.flipped.races.length} <ChevronDown className="h-3.5 w-3.5" />
+                    </>
+                  )}
+                </button>
+              )}
             </section>
           )}
         </div>
@@ -472,8 +547,10 @@ export function MobileModelView({
                 data-testid="sample-goal-progress"
                 className="mt-1 text-[11px] text-[var(--ink-muted)] tabular-nums"
               >
-                <strong className="text-[var(--ink)]">{shadow.pairedCount} / 200</strong> races for
-                version check · 500+ for tuning
+                <strong className="text-[var(--ink)]">
+                  {shadow.pairedCount} / {MODEL_SIGNIFICANCE_TARGET}
+                </strong>{' '}
+                races for version check &amp; tuning
               </div>
               <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-[var(--hairline)]">
                 <div
@@ -518,7 +595,7 @@ export function MobileModelView({
                       <InfoPopover
                         label="About Win Rate Gap"
                         iconClassName="h-3 w-3"
-                        content="Hit = win rate; Δ = difference (high-scoring group minus low-scoring group); pp = percentage points (e.g., +28.7pp = 28.7 percentage points higher win rate, not a relative %). A dash (—) means too few races in either group to compare yet."
+                        content="Hit = win rate; Δ = difference (high-scoring group minus low-scoring group); pp = percentage points (e.g., +28.7pp = 28.7 percentage points higher win rate, not a relative %). Default split is ≥6.0 vs <6.0; a 'med' tag means a median split was used because scores cluster above 6.0. A dash (—) means too few races in either group to compare yet."
                       />
                     </span>
                   </div>
@@ -547,11 +624,22 @@ export function MobileModelView({
                           Avg {f.meanScore !== null ? f.meanScore.toFixed(2) : '—'} ±{' '}
                           {f.stdDev !== null ? f.stdDev.toFixed(2) : '—'}
                         </span>
-                        <span>
-                          Gap{' '}
-                          {f.winRateDeltaPp !== null
-                            ? `${f.winRateDeltaPp > 0 ? '+' : ''}${f.winRateDeltaPp.toFixed(1)}pp`
-                            : '—'}
+                        <span className="inline-flex items-center gap-1">
+                          <span>
+                            Gap{' '}
+                            {f.winRateDeltaPp !== null
+                              ? `${f.winRateDeltaPp > 0 ? '+' : ''}${f.winRateDeltaPp.toFixed(1)}pp`
+                              : '—'}
+                          </span>
+                          {f.winRateDeltaPp !== null && f.splitMethod === 'median' && (
+                            <span
+                              data-testid="median-split-badge"
+                              title={`Median split (at ${f.splitThreshold?.toFixed(2) ?? 'median'}) used because scores cluster above 6.0`}
+                              className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-1 py-0.5 text-[9px] font-semibold uppercase tracking-wide text-[var(--ink-muted)]"
+                            >
+                              med
+                            </span>
+                          )}
                         </span>
                       </div>
                     </div>

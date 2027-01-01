@@ -21,6 +21,7 @@ import type {
 import { V1_2_LIVE_START_DATE, type HistoryScope } from '../lib/historyScope';
 import { normalizeApostropheCasing } from '../lib/plainLabels';
 import { HistoryScopeSelect } from './HistoryScopeSelect';
+import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
 
 export type TodayTierFilter = 'All' | 'Metro' | 'Provincial' | 'Country Feature';
@@ -391,6 +392,11 @@ export function DesktopTodayView({
                     <h2 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
                       Next to Jump
                     </h2>
+                    <InfoPopover
+                      label="About Mkt, Rated and edge"
+                      iconClassName="h-3.5 w-3.5"
+                      content="Edge compares our Rated price against margin-removed market odds (bookie margin stripped out), so Rated can sit slightly above Mkt and still show +edge. Odds-on runners under $1.50 are excluded from edge badges."
+                    />
                   </div>
                   <span className="text-[11px] text-[var(--ink-muted)]">
                     Click any race to open its full card
@@ -457,14 +463,22 @@ export function DesktopTodayView({
                                   </div>
                                 </div>
                               </div>
-                              {item.topPick.isModelLean && item.topPick.edgePct !== null && (
+                              {item.topPick.isModelLean && item.topPick.edgePct !== null ? (
                                 <span
                                   title={edgeTooltip}
                                   className="shrink-0 rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[var(--rated-text)]"
                                 >
                                   +{Math.round(item.topPick.edgePct)}% edge
                                 </span>
-                              )}
+                              ) : item.topPick.isOddsOnSkipped ? (
+                                <span
+                                  data-testid="odds-on-skipped-pill"
+                                  title="Under $1.50 odds-on floor — excluded from actionable edge badges"
+                                  className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]"
+                                >
+                                  &lt;$1.50
+                                </span>
+                              ) : null}
                             </div>
                           ) : (
                             <div className="mt-2 text-[11px] text-[var(--ink-muted)]">
@@ -544,6 +558,11 @@ export function DesktopTodayView({
                         >
                           Standout Prices ({standoutCountLabel})
                         </h2>
+                        <InfoPopover
+                          label="About Standout Prices edge"
+                          iconClassName="h-3.5 w-3.5"
+                          content="Edge compares our Rated price against margin-removed market odds (bookie margin stripped out), so Rated can exceed Mkt and still show +edge. Minimum $1.50 market odds."
+                        />
                         {totalStandout > 10 && (
                           <button
                             type="button"

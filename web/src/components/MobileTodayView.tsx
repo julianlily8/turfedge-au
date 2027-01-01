@@ -12,6 +12,7 @@ import type { TodayTierFilter, TodayViewProps } from './DesktopTodayView';
 import { V1_2_LIVE_START_DATE } from '../lib/historyScope';
 import { normalizeApostropheCasing } from '../lib/plainLabels';
 import { HistoryScopeSelect } from './HistoryScopeSelect';
+import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
 
 type MobileTodayTab = 'overview' | 'leans' | 'movers' | 'tracks';
@@ -350,17 +351,26 @@ export function MobileTodayView({
                                       silkUrl={item.topPick.silkUrl}
                                       size={30}
                                     />
-                                    <div className="min-w-0">
-                                      <div className="truncate text-xs font-semibold text-[var(--ink)]">
-                                        #{item.topPick.runnerNumber} {normalizeApostropheCasing(item.topPick.name)}
-                                      </div>
-                                      <div className="text-[10px] tabular-nums text-[var(--ink-muted)]">
-                                        ${item.topPick.liveWin.toFixed(2)} · Rated $
-                                        {item.topPick.ratedPrice.toFixed(2)}
+                                      <div className="min-w-0">
+                                        <div className="truncate text-xs font-semibold text-[var(--ink)]">
+                                          #{item.topPick.runnerNumber} {normalizeApostropheCasing(item.topPick.name)}
+                                        </div>
+                                        <div className="text-[10px] tabular-nums text-[var(--ink-muted)]">
+                                          ${item.topPick.liveWin.toFixed(2)} · Rated $
+                                          {item.topPick.ratedPrice.toFixed(2)}
+                                        </div>
                                       </div>
                                     </div>
+                                    {item.topPick.isOddsOnSkipped && (
+                                      <span
+                                        data-testid="odds-on-skipped-pill"
+                                        title="Under $1.50 odds-on floor — excluded from actionable edge badges"
+                                        className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]"
+                                      >
+                                        &lt;$1.50
+                                      </span>
+                                    )}
                                   </div>
-                                </div>
                               )}
                             </button>
                           );
@@ -417,9 +427,16 @@ export function MobileTodayView({
                   {totalStandout > 0 && (
                     <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
                       <div className="flex items-center justify-between gap-2">
-                        <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
-                          Standout Prices
-                        </h2>
+                        <div className="flex items-center gap-1">
+                          <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
+                            Standout Prices
+                          </h2>
+                          <InfoPopover
+                            label="About Standout Prices edge"
+                            iconClassName="h-3 w-3"
+                            content="Edge compares our Rated price against margin-removed market odds (bookie margin stripped out), so Rated can exceed Mkt and still show +edge. Minimum $1.50 market odds."
+                          />
+                        </div>
                         <button
                           type="button"
                           onClick={() => setSubTab('leans')}
@@ -474,13 +491,20 @@ export function MobileTodayView({
           {subTab === 'leans' && (
             <section className="space-y-2.5">
               <div className="px-0.5">
-                <h2
-                  data-testid="standout-prices-heading"
-                  className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]"
-                >
-                  Standout Prices (
-                  {totalStandout > 10 && !showAllStandout ? `10 of ${totalStandout}` : totalStandout})
-                </h2>
+                <div className="flex items-center gap-1">
+                  <h2
+                    data-testid="standout-prices-heading"
+                    className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]"
+                  >
+                    Standout Prices (
+                    {totalStandout > 10 && !showAllStandout ? `10 of ${totalStandout}` : totalStandout})
+                  </h2>
+                  <InfoPopover
+                    label="About Standout Prices edge"
+                    iconClassName="h-3 w-3"
+                    content="Edge compares our Rated price against margin-removed market odds (bookie margin stripped out), so Rated can exceed Mkt and still show +edge. Minimum $1.50 market odds."
+                  />
+                </div>
                 <p className="text-[11px] text-[var(--ink-muted)]">
                   Rated shorter than margin-removed market fair price ($1.50+)
                 </p>
