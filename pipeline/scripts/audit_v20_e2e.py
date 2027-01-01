@@ -307,7 +307,11 @@ def _extract_one_pool_win_div(
     """Return (one_pool_win_odds, is_true_tote_source) for a winning runner."""
     divs = race.get("dividends") or {}
     for k in ("one_pool_win_div", "best_tote_win", "win"):
-        val = float(divs.get(k) or 0.0)
+        raw_div = divs.get(k)
+        if isinstance(raw_div, (int, float, str)):
+            val = float(raw_div or 0.0)
+        else:
+            val = 0.0
         if val > 1.0:
             return val, True
     if isinstance(settlement, dict):
