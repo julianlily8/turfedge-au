@@ -53,8 +53,64 @@ export interface ReconciledReturnsSummary {
   bspPotPct: number | null;
 }
 
+export type ExoticSeriesKey = 'exacta' | 'trifecta' | 'first4' | 'quaddie' | 'srm';
+
+export const EXOTIC_SERIES_ORDER: ExoticSeriesKey[] = [
+  'exacta',
+  'trifecta',
+  'first4',
+  'quaddie',
+  'srm',
+];
+
+export const EXOTIC_SERIES_LABELS: Record<ExoticSeriesKey, string> = {
+  exacta: 'Exacta',
+  trifecta: 'Trifecta',
+  first4: 'First 4',
+  quaddie: 'Quaddie',
+  srm: 'SRM (Legacy)',
+};
+
+export interface ExoticTypeStats {
+  key: ExoticSeriesKey;
+  label: string;
+  bets: number;
+  wins: number;
+  staked: number;
+  returned: number;
+  netProfit: number;
+  potPct: number;
+  hasLegacy: boolean;
+  legacyPairedCount: number;
+  legacyNetProfit: number;
+  legacyPotPct: number;
+}
+
+export interface ExoticMultiPoint {
+  index: number;
+  date: string;
+  shortLabel: string;
+  raceLabel: string;
+  bundledCum: number;
+  bundledLegacyCum: number | null;
+  exactaCum: number | null;
+  exactaLegacyCum: number | null;
+  trifectaCum: number | null;
+  trifectaLegacyCum: number | null;
+  first4Cum: number | null;
+  first4LegacyCum: number | null;
+  quaddieCum: number | null;
+  quaddieLegacyCum: number | null;
+  srmCum: number | null;
+  srmLegacyCum: number | null;
+  eventSummary: string;
+}
+
 export interface ExoticsEquitySeriesResult {
   points: EquityPoint[];
+  multiPoints: ExoticMultiPoint[];
+  byType: Record<ExoticSeriesKey, ExoticTypeStats>;
+  availableTypes: ExoticSeriesKey[];
   totalBets: number;
   totalWins: number;
   totalStaked: number;
@@ -65,6 +121,32 @@ export interface ExoticsEquitySeriesResult {
   legacyPairedCount: number;
   legacyNetProfit: number;
   legacyPotPct: number;
+}
+
+export interface SelectedExoticsSummary {
+  title: string;
+  stakeVerb: 'Combined Stake' | 'Total Stake';
+  bets: number;
+  wins: number;
+  staked: number;
+  returned: number;
+  netProfit: number;
+  potPct: number;
+  hasLegacy: boolean;
+}
+
+/**
+ * Resolves a settlement's AU state preferring a direct `settlement.state` field (e.g. OPP-14
+ * `quaddie_doc.state` and race docs), cleanly falling back to `stateLookup` / venue map for
+ * historical docs settled prior to OPP-14.
+ */
+export function resolveSettlementStatePreferDirect(
+  s: SettlementDoc,
+  stateLookup: Map<string, string>
+): string {
+  const direct = (s.state || '').trim().toUpperCase();
+  if (direct && direct !== 'AUS') return direct;
+  return resolveSettlementState(s, stateLookup);
 }
 
 export interface EquityPoint {
@@ -360,11 +442,14 @@ export function computeReconciledSummary(
 
 /**
  * Builds a dedicated cumulative P/L series strictly for Tracked Exotics / Multis / Quaddies
- * (never blended into Top Picks Win). Tracks paired shadow_v1_0 exotics only when genuinely present.
+ * (never blended into Top Picks Win), computing BOTH the combined curve and per-exotic-type
+ * cumulative P/L curves (`exacta`, `trifecta`, `first4`, `quaddie`, plus legacy `srm` when
+ * present in scope) with parallel `shadow_v1_0` overlays from already-loaded records (`0` extra reads).
  */
 export function buildExoticsEquitySeries(
   settlements: SettlementDoc[],
-  allowLegacyComparison: boolean
+  allowLegacyComparison: boolean,
+  includeLegacySrm: boolean = false
 ): ExoticsEquitySeriesResult {
   const ordered = [...settlements].sort(
     (a, b) =>
@@ -376,6 +461,38 @@ export function buildExoticsEquitySeries(
   const uniqueDates = new Set(ordered.map((s) => s.date).filter(Boolean));
   const multiDay = uniqueDates.size > 1;
   const points: EquityPoint[] = [];
+  const multiPoints: ExoticMultiPoint[] = [];
+
+  type TypeAcc = {
+    bets: number;
+    wins: number;
+    staked: number;
+    returned: number;
+    cum: number;
+    seen: boolean;
+    legPaired: number;
+    legStaked: number;
+    legCum: number;
+  };
+  const mkAcc = (): TypeAcc => ({
+    bets: 0,
+    wins: 0,
+    staked: 0,
+    returned: 0,
+    cum: 0,
+    seen: false,
+    legPaired: 0,
+    legStaked: 0,
+    legCum: 0,
+  });
+
+  const accByType: Record<ExoticSeriesKey, TypeAcc> = {
+    exacta: mkAcc(),
+    trifecta: mkAcc(),
+    first4: mkAcc(),
+    quaddie: mkAcc(),
+    srm: mkAcc(),
+  };
 
   let totalBets = 0;
   let totalWins = 0;
@@ -386,7 +503,7 @@ export function buildExoticsEquitySeries(
   let legacyStaked = 0;
   let legacyPairedCount = 0;
 
-  const readExoticStake = (bet: SettledExoticBet): number => {
+  const readExoticStake = (bet: { stake: number; effective_stake?: number }): number => {
     const eff =
       typeof bet.effective_stake === 'number' && bet.effective_stake >= 0
         ? bet.effective_stake
@@ -401,36 +518,71 @@ export function buildExoticsEquitySeries(
       ? 'Quaddie'
       : `R${s.race_number ?? ''}`;
 
-    const ticketDefs: { key: string; bet?: SettledExoticBet | null; shadowBet?: SettledExoticBet | null }[] = [];
+    const ticketDefs: {
+      seriesKey: ExoticSeriesKey;
+      labelKey: string;
+      bet?: { stake: number; effective_stake?: number; won: boolean; void?: boolean; skipped?: boolean; return: number } | null;
+      shadowBet?: { stake: number; effective_stake?: number; won: boolean; void?: boolean; skipped?: boolean; return: number } | null;
+    }[] = [];
 
     if (s.kind === 'quaddie' && s.quaddie) {
       ticketDefs.push({
-        key: 'quaddie',
+        seriesKey: 'quaddie',
+        labelKey: 'quaddie',
         bet: s.quaddie,
         shadowBet: allowLegacyComparison ? s.shadow_v1_0?.quaddie : null,
       });
     } else if (s.kind === 'race') {
-      const findSrm = (list: SettlementDoc['srm'], legs: number): SettledExoticBet | null => {
-        const hit = (list || []).find((x) => x.leg_count === legs);
-        return hit ? (hit as unknown as SettledExoticBet) : null;
-      };
       for (const catKey of PASSIVE_SHADOW_CATEGORIES) {
         if (catKey === 'quaddie') continue;
         if (catKey === 'exacta') {
-          ticketDefs.push({ key: catKey, bet: s.exacta, shadowBet: allowLegacyComparison ? s.shadow_v1_0?.exacta : null });
+          ticketDefs.push({
+            seriesKey: 'exacta',
+            labelKey: catKey,
+            bet: s.exacta,
+            shadowBet: allowLegacyComparison ? s.shadow_v1_0?.exacta : null,
+          });
         } else if (catKey === 'trifecta') {
-          ticketDefs.push({ key: catKey, bet: s.trifecta, shadowBet: allowLegacyComparison ? s.shadow_v1_0?.trifecta : null });
+          ticketDefs.push({
+            seriesKey: 'trifecta',
+            labelKey: catKey,
+            bet: s.trifecta,
+            shadowBet: allowLegacyComparison ? s.shadow_v1_0?.trifecta : null,
+          });
         } else if (catKey === 'first4') {
-          ticketDefs.push({ key: catKey, bet: s.first4, shadowBet: allowLegacyComparison ? s.shadow_v1_0?.first4 : null });
-        } else if (catKey === 'srm_2leg') {
-          ticketDefs.push({ key: catKey, bet: findSrm(s.srm, 2), shadowBet: allowLegacyComparison ? findSrm(s.shadow_v1_0?.srm, 2) : null });
-        } else if (catKey === 'srm_3leg') {
-          ticketDefs.push({ key: catKey, bet: findSrm(s.srm, 3), shadowBet: allowLegacyComparison ? findSrm(s.shadow_v1_0?.srm, 3) : null });
-        } else if (catKey === 'srm_4leg') {
-          ticketDefs.push({ key: catKey, bet: findSrm(s.srm, 4), shadowBet: allowLegacyComparison ? findSrm(s.shadow_v1_0?.srm, 4) : null });
+          ticketDefs.push({
+            seriesKey: 'first4',
+            labelKey: catKey,
+            bet: s.first4,
+            shadowBet: allowLegacyComparison ? s.shadow_v1_0?.first4 : null,
+          });
+        }
+      }
+
+      // Include legacy SRMs only when explicitly enabled or on non-v1.2 legacy races where SRMs were active
+      const modelVer = getSettlementModelVersion(s);
+      if ((includeLegacySrm || modelVer !== 'v1.2') && Array.isArray(s.srm) && s.srm.length > 0) {
+        for (const srmBet of s.srm) {
+          const shadowMatch = allowLegacyComparison
+            ? (s.shadow_v1_0?.srm || []).find((x) => x.leg_count === srmBet.leg_count) || null
+            : null;
+          ticketDefs.push({
+            seriesKey: 'srm',
+            labelKey: `srm_${srmBet.leg_count}leg`,
+            bet: srmBet,
+            shadowBet: shadowMatch,
+          });
         }
       }
     }
+
+    const raceLabel =
+      s.kind === 'quaddie'
+        ? `${s.meeting_name} Quaddie`
+        : `${s.meeting_name} R${s.race_number ?? ''}`.trim();
+
+    let eventTouched = false;
+    const eventParts: string[] = [];
 
     for (const def of ticketDefs) {
       const bet = def.bet;
@@ -438,13 +590,26 @@ export function buildExoticsEquitySeries(
       const stake = readExoticStake(bet);
       if (stake <= 0) continue;
 
+      eventTouched = true;
       const ret = bet.won ? bet.return : 0;
       const profit = round2(ret - stake);
+      const tAcc = accByType[def.seriesKey];
+      tAcc.bets += 1;
+      if (bet.won) tAcc.wins += 1;
+      tAcc.staked = round2(tAcc.staked + stake);
+      tAcc.returned = round2(tAcc.returned + ret);
+      tAcc.cum = round2(tAcc.cum + profit);
+      tAcc.seen = true;
+
       totalBets += 1;
       if (bet.won) totalWins += 1;
       totalStaked = round2(totalStaked + stake);
       totalReturn = round2(totalReturn + ret);
       cumProfit = round2(cumProfit + profit);
+
+      eventParts.push(
+        `${EXOTIC_SERIES_LABELS[def.seriesKey]} ${profit >= 0 ? `+$${profit.toFixed(0)}` : `-$${Math.abs(profit).toFixed(0)}`}`
+      );
 
       let legacyProfit: number | null = null;
       const sh = def.shadowBet;
@@ -455,21 +620,19 @@ export function buildExoticsEquitySeries(
           legacyCumProfit = round2(legacyCumProfit + legacyProfit);
           legacyStaked = round2(legacyStaked + shStake);
           legacyPairedCount += 1;
+          tAcc.legPaired += 1;
+          tAcc.legStaked = round2(tAcc.legStaked + shStake);
+          tAcc.legCum = round2(tAcc.legCum + legacyProfit);
         }
       }
 
-      const raceLabel =
-        s.kind === 'quaddie'
-          ? `${s.meeting_name} Quaddie`
-          : `${s.meeting_name} R${s.race_number ?? ''}`.trim();
-
       points.push({
         index: points.length + 1,
-        settlementId: `${s.settlement_id}:${def.key}`,
+        settlementId: `${s.settlement_id}:${def.labelKey}`,
         date: s.date,
         shortLabel,
         raceLabel,
-        pickLabel: `${PLAIN_CATEGORY_LABELS[def.key] || def.key} · $${stake.toFixed(0)} stake`,
+        pickLabel: `${PLAIN_CATEGORY_LABELS[def.labelKey] || EXOTIC_SERIES_LABELS[def.seriesKey]} · $${stake.toFixed(0)} stake`,
         odds: 0,
         outcome: bet.won ? 'W' : 'L',
         raceProfit: profit,
@@ -478,7 +641,59 @@ export function buildExoticsEquitySeries(
         legacyCumProfit: legacyPairedCount > 0 ? legacyCumProfit : null,
       });
     }
+
+    if (eventTouched) {
+      multiPoints.push({
+        index: multiPoints.length + 1,
+        date: s.date,
+        shortLabel,
+        raceLabel,
+        bundledCum: cumProfit,
+        bundledLegacyCum: legacyPairedCount > 0 ? legacyCumProfit : null,
+        exactaCum: accByType.exacta.seen ? accByType.exacta.cum : null,
+        exactaLegacyCum: accByType.exacta.legPaired > 0 ? accByType.exacta.legCum : null,
+        trifectaCum: accByType.trifecta.seen ? accByType.trifecta.cum : null,
+        trifectaLegacyCum: accByType.trifecta.legPaired > 0 ? accByType.trifecta.legCum : null,
+        first4Cum: accByType.first4.seen ? accByType.first4.cum : null,
+        first4LegacyCum: accByType.first4.legPaired > 0 ? accByType.first4.legCum : null,
+        quaddieCum: accByType.quaddie.seen ? accByType.quaddie.cum : null,
+        quaddieLegacyCum: accByType.quaddie.legPaired > 0 ? accByType.quaddie.legCum : null,
+        srmCum: accByType.srm.seen ? accByType.srm.cum : null,
+        srmLegacyCum: accByType.srm.legPaired > 0 ? accByType.srm.legCum : null,
+        eventSummary: eventParts.join(' · '),
+      });
+    }
   }
+
+  const finalizeType = (key: ExoticSeriesKey): ExoticTypeStats => {
+    const a = accByType[key];
+    const net = round2(a.returned - a.staked);
+    const pot = a.staked > 0 ? round1((net / a.staked) * 100) : 0;
+    const legPot = a.legStaked > 0 ? round1((a.legCum / a.legStaked) * 100) : 0;
+    return {
+      key,
+      label: EXOTIC_SERIES_LABELS[key],
+      bets: a.bets,
+      wins: a.wins,
+      staked: a.staked,
+      returned: a.returned,
+      netProfit: net,
+      potPct: pot,
+      hasLegacy: allowLegacyComparison && a.legPaired > 0,
+      legacyPairedCount: a.legPaired,
+      legacyNetProfit: round2(a.legCum),
+      legacyPotPct: legPot,
+    };
+  };
+
+  const byType: Record<ExoticSeriesKey, ExoticTypeStats> = {
+    exacta: finalizeType('exacta'),
+    trifecta: finalizeType('trifecta'),
+    first4: finalizeType('first4'),
+    quaddie: finalizeType('quaddie'),
+    srm: finalizeType('srm'),
+  };
+  const availableTypes = EXOTIC_SERIES_ORDER.filter((k) => byType[k].bets > 0);
 
   const netProfit = round2(totalReturn - totalStaked);
   const potPct = totalStaked > 0 ? round1((netProfit / totalStaked) * 100) : 0;
@@ -486,6 +701,9 @@ export function buildExoticsEquitySeries(
 
   return {
     points,
+    multiPoints,
+    byType,
+    availableTypes,
     totalBets,
     totalWins,
     totalStaked,
@@ -496,6 +714,69 @@ export function buildExoticsEquitySeries(
     legacyPairedCount,
     legacyNetProfit: round2(legacyCumProfit),
     legacyPotPct,
+  };
+}
+
+/**
+ * Computes headline KPIs (`bets`, `wins`, `staked`, `returned`, `netProfit`, `potPct`, `title`,
+ * `stakeVerb`) dynamically for either the combined Bundled view or a selected subset of exotic types.
+ */
+export function computeSelectedExoticsSummary(
+  series: ExoticsEquitySeriesResult,
+  mode: 'bundled' | 'individual',
+  activeTypes: ExoticSeriesKey[]
+): SelectedExoticsSummary {
+  if (mode === 'bundled') {
+    return {
+      title: 'Tracked Exotics',
+      stakeVerb: 'Combined Stake',
+      bets: series.totalBets,
+      wins: series.totalWins,
+      staked: series.totalStaked,
+      returned: series.totalReturn,
+      netProfit: series.netProfit,
+      potPct: series.potPct,
+      hasLegacy: series.hasLegacySeries,
+    };
+  }
+
+  const effective = activeTypes.filter((k) => series.byType[k]?.bets > 0);
+  const keysToSum = effective.length > 0 ? effective : series.availableTypes;
+
+  let bets = 0;
+  let wins = 0;
+  let staked = 0;
+  let returned = 0;
+  let hasLegacy = false;
+  for (const k of keysToSum) {
+    const t = series.byType[k];
+    if (!t) continue;
+    bets += t.bets;
+    wins += t.wins;
+    staked = round2(staked + t.staked);
+    returned = round2(returned + t.returned);
+    if (t.hasLegacy) hasLegacy = true;
+  }
+  const netProfit = round2(returned - staked);
+  const potPct = staked > 0 ? round1((netProfit / staked) * 100) : 0;
+
+  const isSingle = keysToSum.length === 1;
+  const title = isSingle
+    ? series.byType[keysToSum[0]].label
+    : keysToSum.length === series.availableTypes.length
+    ? 'Tracked Exotics'
+    : keysToSum.map((k) => series.byType[k].label).join(' + ');
+
+  return {
+    title,
+    stakeVerb: isSingle ? 'Total Stake' : 'Combined Stake',
+    bets,
+    wins,
+    staked,
+    returned,
+    netProfit,
+    potPct,
+    hasLegacy,
   };
 }
 
@@ -777,7 +1058,7 @@ export function computeDimensionBreakdowns(
     if (!isWinBetStaked(w)) continue;
 
     const eff = getEffectiveWinOutcome(s, w, overrides);
-    const st = resolveSettlementState(s, stateLookup);
+    const st = resolveSettlementStatePreferDirect(s, stateLookup);
     push(stateMap, st, st, eff.stake, w.won, eff.ret);
 
     const oddsBand = classifyOddsBand(w.live_price || w.settled_odds);
@@ -842,7 +1123,7 @@ export function filterSettlementsBySlice(
 
   return settlements.filter((s) => {
     if (activeDate && s.date !== activeDate) return false;
-    if (stateSet && !stateSet.has(resolveSettlementState(s, stateLookup))) return false;
+    if (stateSet && !stateSet.has(resolveSettlementStatePreferDirect(s, stateLookup))) return false;
 
     // Non-race docs (e.g. passive quaddies) only filter by date/state; drop when race-specific slices apply
     if (s.kind !== 'race') {
@@ -973,7 +1254,7 @@ export function buildSettledTicketRows(
   const rows: SettledTicketRow[] = [];
   for (const s of settlements) {
     if (s.kind !== 'race') continue;
-    const state = resolveSettlementState(s, stateLookup);
+    const state = resolveSettlementStatePreferDirect(s, stateLookup);
     const w = s.win_all;
     const oKey = overrideKey(s.settlement_id, 'win_all');
 

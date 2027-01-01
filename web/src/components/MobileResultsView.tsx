@@ -3,22 +3,24 @@ import { Calendar, ChevronDown, ChevronUp, RotateCcw, Search, X } from 'lucide-r
 import type { OddsOverrideMap } from '../lib/profitability';
 import type { HistoryScope } from '../lib/historyScope';
 import { normalizeApostropheCasing } from '../lib/plainLabels';
-import type {
-  AllDimensionBreakdowns,
-  BreakdownDimension,
-  DailyPnlEntry,
-  EquitySeriesResult,
-  ExoticsEquitySeriesResult,
-  ReconciledReturnsSummary,
-  ResultOutcomeFilter,
-  ResultsTimeframe,
-  SettledTicketRow,
+import {
+  computeSelectedExoticsSummary,
+  type AllDimensionBreakdowns,
+  type BreakdownDimension,
+  type DailyPnlEntry,
+  type EquitySeriesResult,
+  type ExoticSeriesKey,
+  type ExoticsEquitySeriesResult,
+  type ReconciledReturnsSummary,
+  type ResultOutcomeFilter,
+  type ResultsTimeframe,
+  type SettledTicketRow,
 } from '../lib/resultsAnalytics';
 import type { ActiveSliceFilter, PassiveExoticSummaryItem } from './DesktopResultsView';
 import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
-import { ResultsEquityChart } from './ResultsEquityChart';
+import { EXOTIC_SERIES_COLORS, ExoticsEquityChart, ResultsEquityChart } from './ResultsEquityChart';
 
 type MobileSubTab = 'overview' | 'breakdowns' | 'settled';
 
@@ -55,6 +57,7 @@ interface Props {
   isDark: boolean;
   onOpenRatingsHelp?: () => void;
   onNavigateModel?: () => void;
+  initialChartMode?: 'top_picks' | 'exotics';
 }
 
 const TIMEFRAME_PILLS: { key: ResultsTimeframe; label: string }[] = [
@@ -132,14 +135,54 @@ export function MobileResultsView({
   isDark,
   onOpenRatingsHelp,
   onNavigateModel,
+  initialChartMode = 'top_picks',
 }: Props) {
   const [subTab, setSubTab] = useState<MobileSubTab>('overview');
   const [activeDimension, setActiveDimension] = useState<BreakdownDimension>('state');
   const [expandedId, setExpandedId] = useState<string | null>(null);
-  const [chartMode, setChartMode] = useState<'top_picks' | 'exotics'>('top_picks');
+  const [chartMode, setChartMode] = useState<'top_picks' | 'exotics'>(initialChartMode);
+  const [exoticsViewMode, setExoticsViewMode] = useState<'individual' | 'bundled'>('individual');
+  const [selectedExoticTypes, setSelectedExoticTypes] = useState<ExoticSeriesKey[] | null>(null);
 
   const effectiveChartMode: 'top_picks' | 'exotics' =
     showTrackedExotics && exoticsEquitySeries ? chartMode : 'top_picks';
+
+  const availableExoticKeys = useMemo<ExoticSeriesKey[]>(
+    () => exoticsEquitySeries?.availableTypes ?? [],
+    [exoticsEquitySeries]
+  );
+
+  const activeExoticKeys = useMemo<ExoticSeriesKey[]>(() => {
+    if (availableExoticKeys.length === 0) return [];
+    if (!selectedExoticTypes) return availableExoticKeys;
+    const valid = selectedExoticTypes.filter((k) => availableExoticKeys.includes(k));
+    return valid.length > 0 ? valid : availableExoticKeys;
+  }, [availableExoticKeys, selectedExoticTypes]);
+
+  const activeExoticsSummary = useMemo(() => {
+    if (!exoticsEquitySeries) return null;
+    return computeSelectedExoticsSummary(exoticsEquitySeries, exoticsViewMode, activeExoticKeys);
+  }, [exoticsEquitySeries, exoticsViewMode, activeExoticKeys]);
+
+  const handleToggleExoticCard = (rawKey: string) => {
+    const key = rawKey as ExoticSeriesKey;
+    if (!availableExoticKeys.includes(key)) return;
+    if (effectiveChartMode !== 'exotics' || exoticsViewMode === 'bundled') {
+      setChartMode('exotics');
+      setExoticsViewMode('individual');
+      setSelectedExoticTypes([key]);
+      return;
+    }
+    const current = selectedExoticTypes ?? availableExoticKeys;
+    const isPresent = current.includes(key);
+    if (isPresent) {
+      const next = current.filter((k) => k !== key);
+      setSelectedExoticTypes(next.length === 0 ? null : next);
+    } else {
+      const next = [...current, key];
+      setSelectedExoticTypes(next.length >= availableExoticKeys.length ? null : next);
+    }
+  };
 
   const bestDay = useMemo(() => {
     if (dailyEntries.length === 0) return null;
@@ -263,11 +306,14 @@ export function MobileResultsView({
       <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
         <div className="flex items-start justify-between gap-2">
           <div>
-            {effectiveChartMode === 'exotics' && exoticsEquitySeries ? (
+            {effectiveChartMode === 'exotics' && exoticsEquitySeries && activeExoticsSummary ? (
               <>
                 <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                  <span>Exotics · {fmtWholeOrDec(exoticsEquitySeries.totalStaked)} staked</span>
-                  {!exoticsEquitySeries.hasLegacySeries && (
+                  <span data-testid="exotics-hero-label">
+                    {activeExoticsSummary.title} · {activeExoticsSummary.stakeVerb}{' '}
+                    {fmtWholeOrDec(activeExoticsSummary.staked)}
+                  </span>
+                  {!activeExoticsSummary.hasLegacy && (
                     <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] normal-case">
                       v1.2 only
                     </span>
@@ -277,20 +323,20 @@ export function MobileResultsView({
                   <span
                     data-testid="hero-net-pnl"
                     className={`font-display text-2xl font-bold tracking-tight tabular-nums ${
-                      exoticsEquitySeries.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                      activeExoticsSummary.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
                     }`}
                   >
-                    {fmtSigned(exoticsEquitySeries.netProfit)}
+                    {fmtSigned(activeExoticsSummary.netProfit)}
                   </span>
                   <span
                     data-testid="hero-pot"
                     className={`rounded border px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${
-                      exoticsEquitySeries.potPct >= 0
+                      activeExoticsSummary.potPct >= 0
                         ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
                         : 'border-[var(--neg-border)] bg-[var(--neg-bg)] text-[var(--neg)]'
                     }`}
                   >
-                    {fmtSignedPot(exoticsEquitySeries.potPct)} POT
+                    {fmtSignedPot(activeExoticsSummary.potPct)} POT
                   </span>
                 </div>
               </>
@@ -356,28 +402,101 @@ export function MobileResultsView({
           data-testid="reconciled-count"
           className="mt-1 text-[11px] tabular-nums text-[var(--ink-muted)]"
         >
-          {effectiveChartMode === 'exotics' && exoticsEquitySeries
-            ? `${exoticsEquitySeries.totalBets} tickets · ${exoticsEquitySeries.totalWins} wins · Ret ${fmtWholeOrDec(
-                exoticsEquitySeries.totalReturn
+          {effectiveChartMode === 'exotics' && exoticsEquitySeries && activeExoticsSummary
+            ? `${activeExoticsSummary.bets} tickets · ${activeExoticsSummary.wins} wins · Ret ${fmtWholeOrDec(
+                activeExoticsSummary.returned
               )}`
             : `${summary.resultedRaces} resulted · ${summary.stakedBets} staked${
                 summary.skippedCount > 0 ? ` (${summary.skippedCount} skipped)` : ''
               }`}
         </p>
 
+        {/* Individual vs Bundled Sub-Control + Legend on Mobile Exotics */}
+        {subTab === 'overview' &&
+          effectiveChartMode === 'exotics' &&
+          exoticsEquitySeries &&
+          availableExoticKeys.length > 0 && (
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-1.5 text-[10.5px]">
+              <div className="flex flex-wrap items-center gap-1">
+                {exoticsViewMode === 'individual' &&
+                  availableExoticKeys.map((k) => {
+                    const active = activeExoticKeys.includes(k);
+                    const color = isDark ? EXOTIC_SERIES_COLORS[k].dark : EXOTIC_SERIES_COLORS[k].light;
+                    return (
+                      <button
+                        key={k}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => handleToggleExoticCard(k)}
+                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-semibold ${
+                          active
+                            ? 'bg-[var(--surface-band)] text-[var(--ink)]'
+                            : 'text-[var(--ink-muted)]/60'
+                        }`}
+                      >
+                        <span
+                          className="h-1.5 w-1.5 rounded-full"
+                          style={{ backgroundColor: color, opacity: active ? 1 : 0.35 }}
+                        />
+                        {exoticsEquitySeries.byType[k].label}
+                      </button>
+                    );
+                  })}
+              </div>
+              <div className="inline-flex rounded border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5">
+                <button
+                  type="button"
+                  data-testid="exotics-mode-individual"
+                  aria-pressed={exoticsViewMode === 'individual'}
+                  onClick={() => {
+                    setExoticsViewMode('individual');
+                    setSelectedExoticTypes(null);
+                  }}
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                    exoticsViewMode === 'individual' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                  }`}
+                >
+                  Lines
+                </button>
+                <button
+                  type="button"
+                  data-testid="exotics-mode-bundled"
+                  aria-pressed={exoticsViewMode === 'bundled'}
+                  onClick={() => setExoticsViewMode('bundled')}
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-semibold ${
+                    exoticsViewMode === 'bundled' ? 'bg-[#0D3B4C] text-white' : 'text-[var(--ink-muted)]'
+                  }`}
+                >
+                  Bundled
+                </button>
+              </div>
+            </div>
+          )}
+
         {/* Touch-Friendly Equity Curve */}
         {subTab === 'overview' && (
           <div className="mt-2.5">
             {effectiveChartMode === 'exotics' && exoticsEquitySeries ? (
-              <ResultsEquityChart
-                points={exoticsEquitySeries.points}
-                netProfit={exoticsEquitySeries.netProfit}
-                showLegacy={showLegacyOverlay}
-                hasLegacySeries={exoticsEquitySeries.hasLegacySeries}
-                isDark={isDark}
-                height={172}
-                compact
-              />
+              exoticsViewMode === 'bundled' ? (
+                <ResultsEquityChart
+                  points={exoticsEquitySeries.points}
+                  netProfit={exoticsEquitySeries.netProfit}
+                  showLegacy={showLegacyOverlay}
+                  hasLegacySeries={exoticsEquitySeries.hasLegacySeries}
+                  isDark={isDark}
+                  height={172}
+                  compact
+                />
+              ) : (
+                <ExoticsEquityChart
+                  points={exoticsEquitySeries.multiPoints}
+                  activeKeys={activeExoticKeys}
+                  showLegacy={showLegacyOverlay}
+                  isDark={isDark}
+                  height={172}
+                  compact
+                />
+              )
             ) : (
               <ResultsEquityChart
                 points={equitySeries.points}
@@ -662,25 +781,61 @@ export function MobileResultsView({
 
           {showTrackedExotics && passiveExotics.length > 0 && (
             <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3">
-              <div className="text-[11px] font-bold uppercase tracking-wide text-[var(--ink)]">
-                Tracked Exotics (Passive)
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wide text-[var(--ink)]">
+                  Tracked Exotics
+                </span>
+                <span data-testid="exotics-strip-hint" className="text-[10.5px] text-[var(--ink-muted)]">
+                  {effectiveChartMode === 'exotics' ? 'Tap card to toggle curve' : 'Tap card to chart'}
+                </span>
               </div>
               <div className="mt-2 grid grid-cols-2 gap-2">
-                {passiveExotics.map((item) => (
-                  <div
-                    key={item.key}
-                    className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/70 p-2 text-xs tabular-nums"
-                  >
-                    <div className="font-semibold text-[var(--ink)]">{item.label}</div>
-                    <div
-                      className={`mt-0.5 font-bold ${
-                        item.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                {passiveExotics.map((item) => {
+                  const exKey = item.key as ExoticSeriesKey;
+                  const isCardSelected =
+                    effectiveChartMode === 'exotics' &&
+                    exoticsViewMode === 'individual' &&
+                    activeExoticKeys.includes(exKey);
+                  const swatchColor = EXOTIC_SERIES_COLORS[exKey]
+                    ? isDark
+                      ? EXOTIC_SERIES_COLORS[exKey].dark
+                      : EXOTIC_SERIES_COLORS[exKey].light
+                    : undefined;
+                  return (
+                    <button
+                      key={item.key}
+                      type="button"
+                      data-testid={`exotic-card-${item.key}`}
+                      aria-pressed={isCardSelected}
+                      onClick={() => handleToggleExoticCard(item.key)}
+                      className={`rounded border p-2 text-left text-xs tabular-nums transition ${
+                        isCardSelected
+                          ? 'border-[#0D3B4C] bg-[var(--surface)] ring-1 ring-inset ring-[#0D3B4C]/25 dark:border-sky-400/60'
+                          : 'border-[var(--hairline)] bg-[var(--surface-band)]/70'
                       }`}
                     >
-                      {fmtSigned(item.netProfit)} ({item.wins}/{item.bets})
-                    </div>
-                  </div>
-                ))}
+                      <div className="flex items-center gap-1.5 font-semibold text-[var(--ink)]">
+                        {swatchColor && (
+                          <span
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{
+                              backgroundColor: swatchColor,
+                              opacity: effectiveChartMode !== 'exotics' || isCardSelected ? 1 : 0.35,
+                            }}
+                          />
+                        )}
+                        {item.label}
+                      </div>
+                      <div
+                        className={`mt-0.5 font-bold ${
+                          item.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
+                        }`}
+                      >
+                        {fmtSigned(item.netProfit)} ({item.wins}/{item.bets})
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </section>
           )}

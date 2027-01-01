@@ -2,15 +2,21 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { DesktopModelView } from './DesktopModelView';
+import { DesktopResultsView } from './DesktopResultsView';
 import { DesktopTodayView } from './DesktopTodayView';
 import { FullFormCard, sanitizeGearLabel } from './FullFormCard';
 import { InfoPopover } from './InfoPopover';
 import { MobileModelView } from './MobileModelView';
+import { MobileResultsView } from './MobileResultsView';
 import { MobileTodayView } from './MobileTodayView';
 import { RecentStartsList } from './RecentStartsList';
 import { RunnerAuditDrawer } from './RunnerAuditDrawer';
 import { TabToday } from './TabToday';
 import { TrackedExoticsAccordion } from './TrackedExoticsAccordion';
+import {
+  buildExoticsEquitySeries,
+  computeReconciledSummary,
+} from '../lib/resultsAnalytics';
 import {
   computeCalibrationReport,
   computeDataHygiene,
@@ -728,5 +734,122 @@ describe('TabToday', () => {
     expect(mobileMoversHtml).not.toContain('Past rated');
     expect(mobileMoversHtml).not.toContain('Above rated');
     expect(mobileMoversHtml).not.toContain('Below rated');
+  });
+});
+
+describe('Results views (Tracked Exotics individual toggles & copy fixes)', () => {
+  const makeExoticsResultsProps = (initialChartMode: 'top_picks' | 'exotics') => {
+    const sampleDocs = [
+      {
+        settlement_id: 'ex-ssr-1',
+        kind: 'race' as const,
+        model_version: 'v1.2',
+        race_id: 'r-1',
+        date: '2026-12-31',
+        meeting_slug: 'sandown',
+        meeting_name: 'Sandown',
+        state: 'VIC',
+        tier: 'Metro' as const,
+        race_number: 1,
+        track_condition: 'Good 4',
+        track_condition_band: 'Good',
+        distance_band: 'Sprint',
+        fluc_direction: 'Steady',
+        exacta: {
+          category: 'exacta',
+          display: '1 / 2',
+          combinations: 2,
+          flexi_pct: 500,
+          stake: 10,
+          won: true,
+          dividend: 12,
+          return: 60,
+          profit: 50,
+        },
+        trifecta: {
+          category: 'trifecta',
+          display: '1 / 2 / 3',
+          combinations: 6,
+          flexi_pct: 166,
+          stake: 10,
+          won: false,
+          dividend: 0,
+          return: 0,
+          profit: -10,
+        },
+      },
+    ];
+    const exoticsEquitySeries = buildExoticsEquitySeries(sampleDocs, true);
+    return {
+      historyScope: 'v1.2_live' as const,
+      onHistoryScopeChange: () => {},
+      coreOnly: true,
+      onToggleCoreOnly: () => {},
+      timeframe: 'all' as const,
+      onTimeframeChange: () => {},
+      timeframeCounts: { today: 1, '7d': 1, '30d': 1, all: 1 },
+      showLegacyOverlay: false,
+      onToggleLegacyOverlay: () => {},
+      showTrackedExotics: true,
+      onToggleTrackedExotics: () => {},
+      passiveExotics: [
+        { key: 'exacta', label: 'Exacta', bets: 1, wins: 1, staked: 10, netProfit: 50, potPct: 500 },
+        { key: 'trifecta', label: 'Trifecta', bets: 1, wins: 0, staked: 10, netProfit: -10, potPct: -100 },
+      ],
+      exoticsEquitySeries,
+      summary: computeReconciledSummary([], {}),
+      equitySeries: {
+        points: [],
+        hasLegacySeries: false,
+        legacyPairedCount: 0,
+        legacyNetProfit: 0,
+        legacyPotPct: 0,
+        recentForm: [],
+      },
+      breakdowns: { state: [], odds: [], condition: [], distance: [] },
+      dailyEntries: [],
+      ticketRows: [],
+      totalRaceCountInScope: 1,
+      outcomeFilter: 'all' as const,
+      onOutcomeFilterChange: () => {},
+      sliceFilter: { state: [], oddsBand: [], conditionBand: [], distanceBand: [], date: null },
+      onToggleSlice: () => {},
+      onClearAllFilters: () => {},
+      searchQuery: '',
+      onSearchQueryChange: () => {},
+      overrides: {},
+      onUpdateOverride: () => {},
+      onResetOverrides: () => {},
+      isDark: false,
+      initialChartMode,
+    };
+  };
+
+  it('replaces Exact Stake, updates contextual Exotics hint, and renders accessible aria-pressed exotic cards on Desktop & Mobile', () => {
+    const desktopExoticsHtml = renderToStaticMarkup(
+      createElement(DesktopResultsView, makeExoticsResultsProps('exotics'))
+    );
+    expect(desktopExoticsHtml).not.toContain('Exact Stake');
+    expect(desktopExoticsHtml).toContain('Combined Stake $20');
+    expect(desktopExoticsHtml).not.toContain('Switch the chart above to Exotics');
+    expect(desktopExoticsHtml).toContain('Click any exotic card below to toggle its curve');
+    expect(desktopExoticsHtml).toContain('data-testid="exotic-card-exacta"');
+    expect(desktopExoticsHtml).toContain('aria-pressed="true"');
+    expect(desktopExoticsHtml).toContain('data-testid="exotics-mode-bundled"');
+
+    const desktopTopPicksHtml = renderToStaticMarkup(
+      createElement(DesktopResultsView, makeExoticsResultsProps('top_picks'))
+    );
+    expect(desktopTopPicksHtml).toContain('Switch the chart above to Exotics');
+    expect(desktopTopPicksHtml).toContain('aria-pressed="false"');
+
+    const mobileExoticsHtml = renderToStaticMarkup(
+      createElement(MobileResultsView, makeExoticsResultsProps('exotics'))
+    );
+    expect(mobileExoticsHtml).not.toContain('Exact Stake');
+    expect(mobileExoticsHtml).toContain('Combined Stake $20');
+    expect(mobileExoticsHtml).toContain('data-testid="exotic-card-exacta"');
+    expect(mobileExoticsHtml).toContain('aria-pressed="true"');
+    expect(mobileExoticsHtml).toContain('Tap card to toggle curve');
   });
 });

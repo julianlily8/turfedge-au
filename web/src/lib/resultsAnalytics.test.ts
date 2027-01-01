@@ -10,10 +10,12 @@ import {
   computeEquityXAxisTicks,
   computeNiceDollarAxis,
   computeReconciledSummary,
+  computeSelectedExoticsSummary,
   filterSettlementsBySlice,
   filterSettlementsByTimeframe,
   filterTicketRows,
   getTimeframeCounts,
+  resolveSettlementStatePreferDirect,
   type DashboardSliceFilter,
 } from './resultsAnalytics';
 import { computeClvAndCalibration } from './modelMetrics';
@@ -416,5 +418,182 @@ describe('resultsAnalytics', () => {
     expect(series.netProfit).toBe(45);
     expect(series.hasLegacySeries).toBe(false);
     expect(series.points.map((p) => p.cumProfit)).toEqual([50, 45]);
+    expect(series.availableTypes).toEqual(['exacta', 'trifecta']);
+    expect(series.byType.exacta.netProfit).toBe(50);
+    expect(series.byType.trifecta.netProfit).toBe(-5);
+  });
+
+  it('builds per-exotic-type cumulative curves (Exacta, Trifecta, First 4, Quaddie, Legacy SRM) with parallel shadow_v1_0 overlays and dynamic summaries', () => {
+    const docs: SettlementDoc[] = [
+      makeRace({
+        settlement_id: 'ex-m1',
+        date: '2026-12-26',
+        meeting_slug: 'sandown',
+        meeting_name: 'Sandown',
+        race_number: 1,
+        exacta: {
+          category: 'exacta',
+          display: '1 / 2',
+          combinations: 2,
+          flexi_pct: 500,
+          stake: 10,
+          won: true,
+          dividend: 10,
+          return: 50,
+          profit: 40,
+        },
+        first4: {
+          category: 'first4',
+          display: '1 / 2 / 3 / 4',
+          combinations: 10,
+          flexi_pct: 100,
+          stake: 10,
+          won: false,
+          dividend: 0,
+          return: 0,
+          profit: -10,
+        },
+        shadow_v1_0: {
+          model_version: 'v1.0',
+          exacta: {
+            category: 'exacta',
+            display: '2 / 1',
+            combinations: 2,
+            flexi_pct: 500,
+            stake: 10,
+            won: false,
+            dividend: 0,
+            return: 0,
+            profit: -10,
+          },
+          first4: {
+            category: 'first4',
+            display: '2 / 1 / 3 / 4',
+            combinations: 10,
+            flexi_pct: 100,
+            stake: 10,
+            won: true,
+            dividend: 80,
+            return: 80,
+            profit: 70,
+          },
+        },
+      }),
+      {
+        ...makeRace({
+          settlement_id: 'quaddie_2026-12-26_sandown',
+          kind: 'quaddie',
+          date: '2026-12-26',
+          meeting_slug: 'sandown',
+          meeting_name: 'Sandown',
+          state: 'VIC',
+          race_number: undefined,
+          win_all: null,
+        }),
+        quaddie: {
+          category: 'quaddie',
+          display: '1 / 1 / 1 / 1',
+          combinations: 4,
+          flexi_pct: 250,
+          stake: 10,
+          won: true,
+          dividend: 40,
+          return: 100,
+          profit: 90,
+        },
+      },
+      // Legacy v1.0 race with SRM included only when legacy SRMs are in scope
+      makeRace({
+        settlement_id: 'leg-srm-1',
+        model_version: 'v1.0',
+        date: '2026-12-01',
+        meeting_slug: 'sandown',
+        meeting_name: 'Sandown',
+        race_number: 2,
+        srm: [
+          {
+            category: 'srm_2leg',
+            leg_count: 2,
+            label: '2-Leg SRM',
+            legs: [],
+            raw_harville_odds: 5.0,
+            haircut_factor: 0.9,
+            stake: 10,
+            won: true,
+            settled_odds: 4.5,
+            return: 45,
+            profit: 35,
+          },
+        ],
+      }),
+    ];
+
+    const series = buildExoticsEquitySeries(docs, true, true);
+    expect(series.availableTypes).toEqual(['exacta', 'first4', 'quaddie', 'srm']);
+    expect(series.byType.exacta.netProfit).toBe(40);
+    expect(series.byType.exacta.hasLegacy).toBe(true);
+    expect(series.byType.exacta.legacyNetProfit).toBe(-10);
+    expect(series.byType.first4.netProfit).toBe(-10);
+    expect(series.byType.first4.legacyNetProfit).toBe(70);
+    expect(series.byType.quaddie.netProfit).toBe(90);
+    expect(series.byType.quaddie.hasLegacy).toBe(false);
+    expect(series.byType.srm.netProfit).toBe(35);
+
+    const lastPt = series.multiPoints[series.multiPoints.length - 1];
+    expect(lastPt.exactaCum).toBe(40);
+    expect(lastPt.exactaLegacyCum).toBe(-10);
+    expect(lastPt.first4Cum).toBe(-10);
+    expect(lastPt.first4LegacyCum).toBe(70);
+    expect(lastPt.quaddieCum).toBe(90);
+    expect(lastPt.srmCum).toBe(35);
+
+    // Single-type summary uses "Total Stake"; combined/multi uses "Combined Stake"
+    const singleSummary = computeSelectedExoticsSummary(series, 'individual', ['exacta']);
+    expect(singleSummary.title).toBe('Exacta');
+    expect(singleSummary.stakeVerb).toBe('Total Stake');
+    expect(singleSummary.staked).toBe(10);
+    expect(singleSummary.netProfit).toBe(40);
+
+    const bundledSummary = computeSelectedExoticsSummary(series, 'bundled', ['exacta']);
+    expect(bundledSummary.stakeVerb).toBe('Combined Stake');
+    expect(bundledSummary.staked).toBe(40);
+    expect(bundledSummary.netProfit).toBe(155);
+  });
+
+  it('filters quaddie settlements using direct quaddie_doc.state and falls back cleanly to stateLookup for historical docs', () => {
+    const emptyLookup = new Map<string, string>();
+    const directStateQuaddie: SettlementDoc = {
+      ...makeRace({
+        settlement_id: 'q-direct',
+        kind: 'quaddie',
+        meeting_slug: 'unmapped-track',
+        meeting_name: 'Unmapped Track',
+        state: 'QLD',
+        win_all: null,
+      }),
+    };
+    const historicalQuaddie: SettlementDoc = {
+      ...makeRace({
+        settlement_id: 'q-legacy',
+        kind: 'quaddie',
+        meeting_slug: 'sandown',
+        meeting_name: 'Sandown',
+        state: undefined,
+        win_all: null,
+      }),
+    };
+
+    expect(resolveSettlementStatePreferDirect(directStateQuaddie, emptyLookup)).toBe('QLD');
+    expect(resolveSettlementStatePreferDirect(historicalQuaddie, stateLookup)).toBe('VIC');
+
+    const sliceQld: DashboardSliceFilter = {
+      state: 'QLD',
+      oddsBand: null,
+      conditionBand: null,
+      distanceBand: null,
+      date: null,
+    };
+    const qldFiltered = filterSettlementsBySlice([directStateQuaddie, historicalQuaddie], sliceQld, emptyLookup);
+    expect(qldFiltered.map((d) => d.settlement_id)).toEqual(['q-direct']);
   });
 });

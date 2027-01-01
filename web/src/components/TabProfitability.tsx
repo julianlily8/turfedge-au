@@ -179,10 +179,23 @@ export function TabProfitability({
     saveOddsOverrides({});
   };
 
-  const stateLookup = useMemo(
-    () => buildStateLookup(auditMeetings, auditRaces),
-    [auditMeetings, auditRaces]
-  );
+  const stateLookup = useMemo(() => {
+    const base = buildStateLookup(auditMeetings, auditRaces);
+    // Seed direct `settlement.state` (including OPP-14 quaddie_doc.state) so state filters work
+    // even before deferred auditMeetings/auditRaces finish loading.
+    for (const s of settlements) {
+      const st = (s.state || '').trim().toUpperCase();
+      if (!st || st === 'AUS') continue;
+      if (s.race_id && !base.has(s.race_id)) base.set(s.race_id, st);
+      if (s.date && s.meeting_slug && !base.has(`${s.date}_${s.meeting_slug}`)) {
+        base.set(`${s.date}_${s.meeting_slug}`, st);
+      }
+      if (s.meeting_slug && !base.has(s.meeting_slug.toLowerCase())) {
+        base.set(s.meeting_slug.toLowerCase(), st);
+      }
+    }
+    return base;
+  }, [auditMeetings, auditRaces, settlements]);
 
   // 1. Unified history scope (v1.2 Live 23 Dec+ / Legacy v1.0 / Reassessed v1.2 All 25 Nov+)
   const versionScoped = useMemo(
@@ -238,9 +251,13 @@ export function TabProfitability({
   );
 
   // 6b. Dedicated Tracked Exotics Equity Series (isolated from Top Picks Win)
+  const includeLegacySrm = historyScope !== 'v1.2_live';
   const exoticsEquitySeries = useMemo(
-    () => (showTrackedExotics ? buildExoticsEquitySeries(dashboardScoped, showPairedLegacy) : null),
-    [showTrackedExotics, dashboardScoped, showPairedLegacy]
+    () =>
+      showTrackedExotics
+        ? buildExoticsEquitySeries(dashboardScoped, showPairedLegacy, includeLegacySrm)
+        : null,
+    [showTrackedExotics, dashboardScoped, showPairedLegacy, includeLegacySrm]
   );
 
   // 8. Multi-dimension Breakdowns (cross-filter semantics: own filter excluded so sibling rows stay visible for toggling)
@@ -255,7 +272,7 @@ export function TabProfitability({
     return computeDailyPnlEntries(forDaily, overrides);
   }, [timeScoped, sliceFilter, stateLookup, overrides]);
 
-  // 10. Optional Passive Exotics summary (only computed when toggle is ON)
+  // 10. Optional Passive Exotics summary (only computed when toggle is ON; includes Legacy SRM when present)
   const passiveExotics = useMemo<PassiveExoticSummaryItem[]>(() => {
     if (!showTrackedExotics) return [];
     const prof = computeProfitability(
@@ -265,7 +282,7 @@ export function TabProfitability({
       [...PASSIVE_SHADOW_CATEGORIES],
       auditRaces
     );
-    return prof.categories
+    const baseItems: PassiveExoticSummaryItem[] = prof.categories
       .filter((c) => PASSIVE_SHADOW_CATEGORIES.includes(c.key) && c.bets > 0)
       .map((c) => ({
         key: c.key,
@@ -276,7 +293,20 @@ export function TabProfitability({
         netProfit: c.netProfit,
         potPct: c.potPct,
       }));
-  }, [showTrackedExotics, dashboardScoped, overrides, auditRaces]);
+    const srmStats = exoticsEquitySeries?.byType.srm;
+    if (srmStats && srmStats.bets > 0) {
+      baseItems.push({
+        key: 'srm',
+        label: srmStats.label,
+        bets: srmStats.bets,
+        wins: srmStats.wins,
+        staked: srmStats.staked,
+        netProfit: srmStats.netProfit,
+        potPct: srmStats.potPct,
+      });
+    }
+    return baseItems;
+  }, [showTrackedExotics, dashboardScoped, overrides, auditRaces, exoticsEquitySeries]);
 
   // 11. Unified Settled Ticket Rows + Ledger-local Outcome/Search Filters
   const allTicketRows = useMemo(

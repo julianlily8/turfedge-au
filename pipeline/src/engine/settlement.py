@@ -999,6 +999,13 @@ def settle_meeting_quaddie(
         return None
 
     model_version = str(meeting.get("model_version") or resolve_model_version_for_date(meeting.get("date")))
+    meeting_state = str(meeting.get("state") or "").strip().upper()
+    if not meeting_state:
+        for r in meeting_races:
+            st = str(r.get("state") or "").strip().upper()
+            if st:
+                meeting_state = st
+                break
     quaddie_doc: Dict[str, Any] = {
         "settlement_id": f"quaddie_{meeting['date']}_{meeting['meeting_slug']}",
         "kind": "quaddie",
@@ -1006,6 +1013,7 @@ def settle_meeting_quaddie(
         "date": meeting["date"],
         "meeting_slug": meeting["meeting_slug"],
         "meeting_name": meeting.get("display_name") or meeting.get("name"),
+        "state": meeting_state,
         "tier": meeting.get("tier", "Provincial"),
         "track_condition": meeting.get("track_condition"),
         "track_condition_band": meeting.get("track_condition_band", "Good"),
