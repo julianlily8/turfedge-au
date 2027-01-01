@@ -75,6 +75,52 @@ def parse_utc_timestamp(ts: str) -> Optional[datetime]:
     return None
 
 
+def build_pre_jump_channel_yield_summary(
+    *,
+    meetings_processed: int,
+    races_refreshed: int,
+    ladbrokes_fetch_errors: int,
+    weather_valid_meetings: int,
+    weather_repaired_meetings: int,
+    weather_unavailable_meetings: int,
+    news_daily_fetched: int,
+    news_matched_articles: int,
+    news_meetings_matched: int,
+    news_zero_match_meetings: int,
+    yt_meetings_with_urls: int,
+    yt_meetings_with_sentiments: int,
+    yt_total_cached_sentiments: int,
+    ra_cache_hits: int,
+    ra_cache_misses: int,
+) -> Dict[str, Any]:
+    """Aggregate compact end-of-run yield counters for pre-jump analysis (log-only)."""
+    return {
+        "meetings_processed": int(meetings_processed),
+        "races_refreshed": int(races_refreshed),
+        "ladbrokes_fetch_errors": int(ladbrokes_fetch_errors),
+        "weather": {
+            "valid_meetings": int(weather_valid_meetings),
+            "repaired_meetings": int(weather_repaired_meetings),
+            "unavailable_meetings": int(weather_unavailable_meetings),
+        },
+        "news_rss": {
+            "daily_fetched": int(news_daily_fetched),
+            "matched_articles": int(news_matched_articles),
+            "meetings_matched": int(news_meetings_matched),
+            "zero_match_meetings": int(news_zero_match_meetings),
+        },
+        "youtube_cached": {
+            "meetings_with_urls": int(yt_meetings_with_urls),
+            "meetings_with_sentiments": int(yt_meetings_with_sentiments),
+            "total_cached_sentiments": int(yt_total_cached_sentiments),
+        },
+        "ra_cache": {
+            "meetings_with_cache": int(ra_cache_hits),
+            "meetings_missing_cache": int(ra_cache_misses),
+        },
+    }
+
+
 def _minutes_until_jump(advertised_start: str, now_utc: datetime) -> Optional[float]:
     dt = parse_utc_timestamp(advertised_start)
     if dt is None:
@@ -134,6 +180,23 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
     yt_fs_config = store.get_doc("config", "youtube_previews")
     daily_news_articles = news_rss.fetch_daily_articles(cutoff_utc=now_utc, lookback_hours=72.0)
 
+    pj_counts: Dict[str, int] = {
+        "meetings_processed": 0,
+        "races_refreshed": 0,
+        "ladbrokes_fetch_errors": 0,
+        "weather_valid_meetings": 0,
+        "weather_repaired_meetings": 0,
+        "weather_unavailable_meetings": 0,
+        "news_matched_articles": 0,
+        "news_meetings_matched": 0,
+        "news_zero_match_meetings": 0,
+        "yt_meetings_with_urls": 0,
+        "yt_meetings_with_sentiments": 0,
+        "yt_total_cached_sentiments": 0,
+        "ra_cache_hits": 0,
+        "ra_cache_misses": 0,
+    }
+
     for slug, pending_races in by_meeting.items():
         meeting_doc_id = f"{date_str}_{slug}"
         meeting = store.get_doc("meetings", meeting_doc_id) or {}
@@ -156,6 +219,13 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             if has_valid_weather_wind(weather)
             else None
         )
+        pj_counts["meetings_processed"] += 1
+        if weather_refreshed:
+            pj_counts["weather_repaired_meetings"] += 1
+        if has_valid_weather_wind(weather):
+            pj_counts["weather_valid_meetings"] += 1
+        else:
+            pj_counts["weather_unavailable_meetings"] += 1
         meeting_name = meeting.get("display_name") or pending_races[0].get("meeting_name") or slug
 
         # Compute live Current Meeting Track Bias from any earlier finalized/settled races at this venue today
@@ -191,6 +261,15 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
         ra_cached = load_archived_ra_form(store, date_str, slug) or {}
         ra_by_rn = ra_cached.get("by_race_and_name") or {}
         ra_by_name = ra_cached.get("by_name") or {}
+        if ra_by_rn or ra_by_name:
+            pj_counts["ra_cache_hits"] += 1
+        else:
+            pj_counts["ra_cache_misses"] += 1
+        if yt_urls:
+            pj_counts["yt_meetings_with_urls"] += 1
+        if cached_yt_sentiments:
+            pj_counts["yt_meetings_with_sentiments"] += 1
+            pj_counts["yt_total_cached_sentiments"] += len(cached_yt_sentiments)
         yt_meta_text = "\n\n".join(build_video_metadata_text(v) for v in archived_yt if build_video_metadata_text(v))
         yt_sentiment_text = format_youtube_sentiments_text(cached_yt_sentiments)
         yt_transcript = "\n\n".join(part for part in (yt_sentiment_text, yt_meta_text) if part)
@@ -215,6 +294,12 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             lookback_hours=72.0,
             archived_articles=archived_rss,
         )
+        matched_news_cnt = len(news_rss.last_matched_articles)
+        pj_counts["news_matched_articles"] += matched_news_cnt
+        if matched_news_cnt > 0:
+            pj_counts["news_meetings_matched"] += 1
+        else:
+            pj_counts["news_zero_match_meetings"] += 1
         archive_pre_race_intel(
             store=store,
             date_str=date_str,
@@ -260,6 +345,7 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             try:
                 live_ev = ladbrokes.fetch_race_event(race_id, use_cache=False)
             except Exception as exc:
+                pj_counts["ladbrokes_fetch_errors"] += 1
                 logger.error("Failed live refresh for race %s: %s", race_id, exc)
                 continue
 
@@ -358,6 +444,7 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             )
             live_ev["scored_runners"] = scored
             refreshed_races.append(live_ev)
+            pj_counts["races_refreshed"] += 1
 
         if not refreshed_races:
             continue
@@ -453,6 +540,25 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 meeting_patch["weather"] = weather
                 meeting_patch["wind_kph"] = meeting_wind_kph
             store.set_doc("meetings", meeting_doc_id, meeting_patch, merge=True)
+
+    pre_jump_summary = build_pre_jump_channel_yield_summary(
+        meetings_processed=pj_counts["meetings_processed"],
+        races_refreshed=pj_counts["races_refreshed"],
+        ladbrokes_fetch_errors=pj_counts["ladbrokes_fetch_errors"],
+        weather_valid_meetings=pj_counts["weather_valid_meetings"],
+        weather_repaired_meetings=pj_counts["weather_repaired_meetings"],
+        weather_unavailable_meetings=pj_counts["weather_unavailable_meetings"],
+        news_daily_fetched=len(daily_news_articles),
+        news_matched_articles=pj_counts["news_matched_articles"],
+        news_meetings_matched=pj_counts["news_meetings_matched"],
+        news_zero_match_meetings=pj_counts["news_zero_match_meetings"],
+        yt_meetings_with_urls=pj_counts["yt_meetings_with_urls"],
+        yt_meetings_with_sentiments=pj_counts["yt_meetings_with_sentiments"],
+        yt_total_cached_sentiments=pj_counts["yt_total_cached_sentiments"],
+        ra_cache_hits=pj_counts["ra_cache_hits"],
+        ra_cache_misses=pj_counts["ra_cache_misses"],
+    )
+    logger.info("Pre-jump channel yield summary (%s): %s", date_str, pre_jump_summary)
 
 
 def main() -> None:

@@ -27,6 +27,110 @@ logger = logging.getLogger("post_race_settle")
 SYDNEY_TZ = ZoneInfo("Australia/Sydney")
 
 
+def compute_final_sp_coverage(races: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """
+    Compute purely in-memory SP / Top-Fluc / BSP coverage metrics across settled, non-abandoned
+    race docs (0 Firestore reads/writes). Used for per-date settlement telemetry and global audit.
+    """
+    settled_races = 0
+    races_with_final_sp = 0
+    races_missing_final_sp = 0
+    winner_sp_present = 0
+    winner_sp_missing = 0
+    top_fluc_present = 0
+    bsp_present = 0
+    tote_sp_fixed_source = 0
+    tote_sp_one_pool_fallback = 0
+    missing_final_sp_race_ids: List[str] = []
+
+    for r in races or []:
+        if not isinstance(r, dict):
+            continue
+        st = str(r.get("status") or "").strip().lower()
+        if st == "abandoned":
+            continue
+        if not (bool(r.get("settled")) or st == "settled"):
+            continue
+
+        settled_races += 1
+        raw_fsp = r.get("final_sp_by_runner")
+        valid_fsp: Dict[str, float] = {}
+        if isinstance(raw_fsp, dict):
+            for k, v in raw_fsp.items():
+                try:
+                    fv = float(v)
+                except (TypeError, ValueError):
+                    continue
+                if fv > 1.0:
+                    valid_fsp[str(k)] = fv
+
+        if valid_fsp:
+            races_with_final_sp += 1
+        else:
+            races_missing_final_sp += 1
+            if len(missing_final_sp_race_ids) < 10 and r.get("race_id"):
+                missing_final_sp_race_ids.append(str(r["race_id"]))
+
+        # Check winner SP coverage (handles dead heats by requiring all position==1 winners)
+        results = [res for res in (r.get("results") or []) if isinstance(res, dict)]
+        winner_nums = [
+            str(int(res["runner_number"]))
+            for res in results
+            if int(res.get("position") or 0) == 1 and int(res.get("runner_number") or 0) > 0
+        ]
+        if not winner_nums and results and int(results[0].get("runner_number") or 0) > 0:
+            winner_nums = [str(int(results[0]["runner_number"]))]
+        if winner_nums:
+            if all(wn in valid_fsp for wn in winner_nums):
+                winner_sp_present += 1
+            else:
+                winner_sp_missing += 1
+
+        settlement = r.get("settlement") if isinstance(r.get("settlement"), dict) else {}
+        win_all = settlement.get("win_all") if isinstance(settlement.get("win_all"), dict) else {}
+        try:
+            tf_val = float(win_all.get("top_fluc") or 0.0)
+        except (TypeError, ValueError):
+            tf_val = 0.0
+        if tf_val > 1.0:
+            top_fluc_present += 1
+
+        try:
+            bsp_val = float(win_all.get("betfair_bsp") or 0.0)
+        except (TypeError, ValueError):
+            bsp_val = 0.0
+        bsp_map = r.get("betfair_bsp_by_runner") if isinstance(r.get("betfair_bsp_by_runner"), dict) else {}
+        has_map_bsp = False
+        for bv in bsp_map.values():
+            try:
+                if float(bv or 0.0) > 1.0:
+                    has_map_bsp = True
+                    break
+            except (TypeError, ValueError):
+                continue
+        if bsp_val > 1.0 or has_map_bsp:
+            bsp_present += 1
+
+        sp_src = win_all.get("tote_sp_source")
+        if sp_src == "fixed_sp":
+            tote_sp_fixed_source += 1
+        elif sp_src == "one_pool_win_div":
+            tote_sp_one_pool_fallback += 1
+
+    return {
+        "settled_races": settled_races,
+        "races_with_final_sp": races_with_final_sp,
+        "races_missing_final_sp": races_missing_final_sp,
+        "winner_sp_present": winner_sp_present,
+        "winner_sp_missing": winner_sp_missing,
+        "top_fluc_present": top_fluc_present,
+        "bsp_present": bsp_present,
+        "tote_sp_fixed_source": tote_sp_fixed_source,
+        "tote_sp_one_pool_fallback": tote_sp_one_pool_fallback,
+        "missing_final_sp_race_ids": missing_final_sp_race_ids,
+    }
+
+
 def _race_has_jumped(advertised_start: str, now_utc: datetime) -> bool:
     if not advertised_start:
         return True
@@ -215,6 +319,7 @@ def run_settlement_for_date(
             "cleaned_baseline": 0,
             "bsp_cdn_blocked": bool(getattr(betfair, "cdn_blocked", False)),
             "bsp_skipped_after_403": int(getattr(betfair, "skipped_after_403", 0)),
+            "sp_coverage": compute_final_sp_coverage([]),
         }
 
     now_utc = datetime.now(timezone.utc)
@@ -502,6 +607,8 @@ def run_settlement_for_date(
 
     bsp_cdn_blocked = bool(getattr(betfair, "cdn_blocked", False))
     bsp_skipped_after_403 = int(getattr(betfair, "skipped_after_403", 0))
+    in_memory_date_races = [r for m_list in by_meeting.values() for r in m_list]
+    sp_coverage = compute_final_sp_coverage(in_memory_date_races)
     logger.info(
         "Post-race settlement finished for %s (%d race(s) settled/enriched, %d progressive bias update(s), "
         "%d historical result(s) backfilled, %d non-analyzed baseline settlement(s) cleaned; "
@@ -514,6 +621,26 @@ def run_settlement_for_date(
         bsp_cdn_blocked,
         bsp_skipped_after_403,
     )
+    if sp_coverage["settled_races"] > 0:
+        logger.info(
+            "SETTLE_SP_COVERAGE (%s) | settled=%d | final_sp=%d (missing=%d) | winner_sp=%d (missing=%d) | "
+            "top_fluc=%d | bsp=%d | tote_sp_src(fixed=%d, one_pool=%d)%s",
+            date_str,
+            sp_coverage["settled_races"],
+            sp_coverage["races_with_final_sp"],
+            sp_coverage["races_missing_final_sp"],
+            sp_coverage["winner_sp_present"],
+            sp_coverage["winner_sp_missing"],
+            sp_coverage["top_fluc_present"],
+            sp_coverage["bsp_present"],
+            sp_coverage["tote_sp_fixed_source"],
+            sp_coverage["tote_sp_one_pool_fallback"],
+            (
+                f" | missing_ids={sp_coverage['missing_final_sp_race_ids']}"
+                if sp_coverage["missing_final_sp_race_ids"]
+                else ""
+            ),
+        )
     return {
         "date": date_str,
         "settled_updates": settled_updates,
@@ -522,6 +649,7 @@ def run_settlement_for_date(
         "cleaned_baseline": cleaned_baseline,
         "bsp_cdn_blocked": bsp_cdn_blocked,
         "bsp_skipped_after_403": bsp_skipped_after_403,
+        "sp_coverage": sp_coverage,
     }
 
 
@@ -580,6 +708,7 @@ def _log_coverage_audit(store: FirestoreStore) -> None:
             else:
                 missing_q.append(f"{m.get('display_name') or m.get('name')} ({m.get('date')})")
 
+    sp_cov = compute_final_sp_coverage(races)
     logger.info(
         "SETTLE_AUDIT_SUMMARY | Tracked Races Settled: %d/%d | Quaddies Settled: %d/%d | Missing: %d (races=%s, quaddies=%s)",
         tracked_settled,
@@ -589,6 +718,20 @@ def _log_coverage_audit(store: FirestoreStore) -> None:
         len(missing_races) + len(missing_q),
         missing_races,
         missing_q,
+    )
+    logger.info(
+        "SETTLE_SP_COVERAGE (global) | settled=%d | final_sp=%d (missing=%d) | winner_sp=%d (missing=%d) | "
+        "top_fluc=%d | bsp=%d | tote_sp_src(fixed=%d, one_pool=%d)%s",
+        sp_cov["settled_races"],
+        sp_cov["races_with_final_sp"],
+        sp_cov["races_missing_final_sp"],
+        sp_cov["winner_sp_present"],
+        sp_cov["winner_sp_missing"],
+        sp_cov["top_fluc_present"],
+        sp_cov["bsp_present"],
+        sp_cov["tote_sp_fixed_source"],
+        sp_cov["tote_sp_one_pool_fallback"],
+        f" | missing_ids={sp_cov['missing_final_sp_race_ids']}" if sp_cov["missing_final_sp_race_ids"] else "",
     )
 
 

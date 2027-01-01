@@ -20,6 +20,7 @@ from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.jobs.post_race_settle import run_settlement_for_date
 from pipeline.src.jobs.pre_jump_analyze import parse_utc_timestamp
 from pipeline.src.jobs.rebuild_date_blind import scrub_event_blind
+from pipeline.src.sources.betfair_bsp import normalize_horse_name
 from pipeline.src.sources.ladbrokes import (
     LadbrokesSource,
     append_price_history_snapshot,
@@ -114,6 +115,113 @@ def _compute_meeting_rss_cutoff(races_list: List[Dict[str, Any]], now_utc: datet
     return min(now_utc, earliest)
 
 
+def build_morning_channel_yield_summary(
+    *,
+    meetings_total: int,
+    meetings_ingested: int,
+    meetings_abandoned: int,
+    ladbrokes_events_fetched: int,
+    ladbrokes_events_failed: int,
+    weather_valid_meetings: int,
+    weather_unavailable_meetings: int,
+    yt_configured_channels: Optional[List[str]] = None,
+    yt_fetched_videos: Optional[List[Dict[str, Any]]] = None,
+    yt_matched_videos: int = 0,
+    yt_meetings_matched: int = 0,
+    yt_sentiments_extracted: int = 0,
+    podcast_feed_stats: Optional[Dict[str, Dict[str, Any]]] = None,
+    podcast_fetched_episodes: Optional[List[Dict[str, Any]]] = None,
+    podcast_matched_episodes: int = 0,
+    podcast_meetings_matched: int = 0,
+    podcast_sentiments_extracted: int = 0,
+    podcast_transcript_calls: int = 0,
+    podcast_audio_calls: int = 0,
+    news_daily_fetched: int = 0,
+    news_matched_articles: int = 0,
+    news_meetings_matched: int = 0,
+    news_zero_match_meetings: int = 0,
+    nsw_trials_indexed: int = 0,
+    nsw_trials_runners_matched: int = 0,
+    nsw_meetings_total: int = 0,
+    nsw_pre_stewards_checked: int = 0,
+    nsw_pre_stewards_horses_matched: int = 0,
+    blog_html_bytes: int = 0,
+    blog_runners_matched: int = 0,
+) -> Dict[str, Any]:
+    """Aggregate compact end-of-run yield counters across all non-RA ingest channels (log-only)."""
+    yt_vids = list(yt_fetched_videos or [])
+    yt_present = {str(v.get("channel") or "").strip().lower() for v in yt_vids if isinstance(v, dict) and v.get("channel")}
+    yt_zero_channels = [
+        str(ch).strip()
+        for ch in (yt_configured_channels or [])
+        if str(ch).strip() and str(ch).strip().lower() not in yt_present
+    ]
+
+    p_stats = podcast_feed_stats if isinstance(podcast_feed_stats, dict) else {}
+    pod_http_errors = 0
+    pod_zero_feeds: List[str] = []
+    for slug, st in p_stats.items():
+        if not isinstance(st, dict) or not st.get("enabled", True):
+            continue
+        status_code = st.get("http_status")
+        if status_code != 200:
+            pod_http_errors += 1
+        if int(st.get("episodes") or 0) == 0:
+            pod_zero_feeds.append(str(st.get("name") or slug))
+
+    return {
+        "meetings": {
+            "total": int(meetings_total),
+            "ingested": int(meetings_ingested),
+            "abandoned": int(meetings_abandoned),
+        },
+        "ladbrokes": {
+            "events_fetched": int(ladbrokes_events_fetched),
+            "events_failed": int(ladbrokes_events_failed),
+        },
+        "weather": {
+            "valid_meetings": int(weather_valid_meetings),
+            "unavailable_meetings": int(weather_unavailable_meetings),
+        },
+        "youtube": {
+            "fetched_videos": len(yt_vids),
+            "matched_videos": int(yt_matched_videos),
+            "meetings_matched": int(yt_meetings_matched),
+            "sentiments_extracted": int(yt_sentiments_extracted),
+            "zero_yield_channels": yt_zero_channels,
+        },
+        "podcasts": {
+            "fetched_episodes": len(list(podcast_fetched_episodes or [])),
+            "http_errors": pod_http_errors,
+            "matched_episodes": int(podcast_matched_episodes),
+            "meetings_matched": int(podcast_meetings_matched),
+            "sentiments_extracted": int(podcast_sentiments_extracted),
+            "transcript_calls": int(podcast_transcript_calls),
+            "audio_calls": int(podcast_audio_calls),
+            "zero_yield_feeds": pod_zero_feeds,
+        },
+        "news_rss": {
+            "daily_fetched": int(news_daily_fetched),
+            "matched_articles": int(news_matched_articles),
+            "meetings_matched": int(news_meetings_matched),
+            "zero_match_meetings": int(news_zero_match_meetings),
+        },
+        "nsw_trials": {
+            "horses_indexed": int(nsw_trials_indexed),
+            "runners_matched": int(nsw_trials_runners_matched),
+        },
+        "nsw_pre_stewards": {
+            "nsw_meetings": int(nsw_meetings_total),
+            "meetings_checked": int(nsw_pre_stewards_checked),
+            "horses_matched": int(nsw_pre_stewards_horses_matched),
+        },
+        "ladbrokes_blog": {
+            "html_bytes": int(blog_html_bytes),
+            "runners_matched": int(blog_runners_matched),
+        },
+    }
+
+
 def _already_ingested_and_analyzed(store: FirestoreStore, date_str: str, require_gemini: bool) -> bool:
     """Return True if today's meetings and races are already in Firestore with baseline Gemini analysis."""
     existing_meetings = store.query_by_field("meetings", "date", date_str)
@@ -190,10 +298,36 @@ def run_morning_ingest(
     # 3) Racing NSW FreeFields Barrier Trials from past 21 days (strictly < date_str)
     # 4) Ladbrokes daily racing tips blog article matching date_str
     recent_yt_videos = yt_discovery.fetch_recent_channel_videos(upper_bound_utc=now_utc)
-    recent_podcast_episodes, _ = podcast_discovery.fetch_recent_episodes(now_utc=now_utc)
+    recent_podcast_episodes, podcast_feed_stats = podcast_discovery.fetch_recent_episodes(now_utc=now_utc)
     daily_news_articles = news_rss.fetch_daily_articles(cutoff_utc=now_utc, lookback_hours=72.0)
     nsw_trials_by_horse = nsw_ff.fetch_recent_trials(date_str, lookback_days=21, max_trial_meetings=6)
     ladbrokes_blog_html = nsw_ff.fetch_ladbrokes_daily_blog_html(date_str)
+
+    # Lightweight in-memory yield counters for single end-of-run INFO summary (0 extra HTTP/Firestore calls)
+    yield_counts: Dict[str, int] = {
+        "meetings_ingested": 0,
+        "meetings_abandoned": 0,
+        "ladbrokes_events_fetched": 0,
+        "ladbrokes_events_failed": 0,
+        "weather_valid_meetings": 0,
+        "weather_unavailable_meetings": 0,
+        "yt_matched_videos": 0,
+        "yt_meetings_matched": 0,
+        "yt_sentiments_extracted": 0,
+        "podcast_matched_episodes": 0,
+        "podcast_meetings_matched": 0,
+        "podcast_sentiments_extracted": 0,
+        "podcast_transcript_calls": 0,
+        "podcast_audio_calls": 0,
+        "news_matched_articles": 0,
+        "news_meetings_matched": 0,
+        "news_zero_match_meetings": 0,
+        "nsw_trials_runners_matched": 0,
+        "nsw_meetings_total": 0,
+        "nsw_pre_stewards_checked": 0,
+        "nsw_pre_stewards_horses_matched": 0,
+        "blog_runners_matched": 0,
+    }
 
     now_iso = now_utc.isoformat()
     any_recovered_post_jump = False
@@ -204,6 +338,7 @@ def run_morning_ingest(
         existing_meeting_races = existing_by_meeting_slug.get(slug, [])
 
         if _is_meeting_abandoned(meeting):
+            yield_counts["meetings_abandoned"] += 1
             if not existing_meeting_doc and not existing_meeting_races:
                 logger.info(
                     "Skipping new ABANDONED meeting %s (%s, %s) — not ingesting or tracking.",
@@ -238,6 +373,10 @@ def run_morning_ingest(
         logger.info("Ingesting %s (%s, %s) — %d races", meeting["display_name"], meeting["state"], meeting["tier"], len(meeting["races"]))
 
         weather = weather_src.fetch_track_weather(meeting["track_meta"])
+        if has_valid_weather_wind(weather):
+            yield_counts["weather_valid_meetings"] += 1
+        else:
+            yield_counts["weather_unavailable_meetings"] += 1
         meeting_wind_kph = (
             round(float(weather.get("wind_kph") if weather.get("wind_kph") is not None else weather.get("wind_speed_kmh")), 1)
             if has_valid_weather_wind(weather)
@@ -322,7 +461,9 @@ def run_morning_ingest(
 
             try:
                 raw_ev = ladbrokes.fetch_race_event(race_id, use_cache=not evening_refresh)
+                yield_counts["ladbrokes_events_fetched"] += 1
             except Exception as exc:
+                yield_counts["ladbrokes_events_failed"] += 1
                 logger.error("Failed fetching race %s: %s", race_id, exc)
                 if existing:
                     preserved_races.append(existing)
@@ -506,7 +647,7 @@ def run_morning_ingest(
             tier=meeting.get("tier"),
             existing_youtube_videos=yt_discovery.last_matched_videos,
         )
-        new_pod_sentiments, newly_extracted_pod_keys, _ = gemini.extract_podcast_runner_sentiments(
+        new_pod_sentiments, newly_extracted_pod_keys, pod_extract_stats = gemini.extract_podcast_runner_sentiments(
             meeting_name=meeting["display_name"],
             episode_records=matched_podcasts,
             runner_names=all_runner_names,
@@ -527,6 +668,37 @@ def run_morning_ingest(
             lookback_hours=72.0,
             archived_articles=archived_rss,
         )
+
+        # Accumulate per-meeting channel yield counts
+        yield_counts["meetings_ingested"] += 1
+        if (meeting.get("state") or "").upper() == "NSW":
+            yield_counts["nsw_meetings_total"] += 1
+            if nsw_checked:
+                yield_counts["nsw_pre_stewards_checked"] += 1
+            yield_counts["nsw_pre_stewards_horses_matched"] += len(pre_stewards_map)
+        yield_counts["nsw_trials_runners_matched"] += sum(
+            1 for rn_name in all_runner_names if normalize_horse_name(rn_name) in nsw_trials_by_horse
+        )
+        yield_counts["blog_runners_matched"] += len(blog_notes_map)
+        yt_matched_count = len(yt_discovery.last_matched_videos)
+        yield_counts["yt_matched_videos"] += yt_matched_count
+        if yt_matched_count > 0:
+            yield_counts["yt_meetings_matched"] += 1
+        yield_counts["yt_sentiments_extracted"] += len(new_yt_sentiments)
+        pod_matched_count = len(matched_podcasts)
+        yield_counts["podcast_matched_episodes"] += pod_matched_count
+        if pod_matched_count > 0:
+            yield_counts["podcast_meetings_matched"] += 1
+        yield_counts["podcast_sentiments_extracted"] += len(new_pod_sentiments)
+        if isinstance(pod_extract_stats, dict):
+            yield_counts["podcast_transcript_calls"] += int(pod_extract_stats.get("transcript_calls") or 0)
+            yield_counts["podcast_audio_calls"] += int(pod_extract_stats.get("audio_calls") or 0)
+        news_matched_count = len(news_rss.last_matched_articles)
+        yield_counts["news_matched_articles"] += news_matched_count
+        if news_matched_count > 0:
+            yield_counts["news_meetings_matched"] += 1
+        else:
+            yield_counts["news_zero_match_meetings"] += 1
         archive_pre_race_intel(
             store=store,
             date_str=date_str,
@@ -714,6 +886,44 @@ def run_morning_ingest(
         }
         store.set_doc("meetings", meeting_doc_id, meeting_doc, merge=True)
 
+    yt_cfg_channels = [
+        str(c.get("name") or c.get("channel_id") or "")
+        for c in ((getattr(yt_discovery, "cfg", None) or {}).get("channels") or [])
+        if isinstance(c, dict)
+    ]
+    channel_summary = build_morning_channel_yield_summary(
+        meetings_total=len(meetings),
+        meetings_ingested=yield_counts["meetings_ingested"],
+        meetings_abandoned=yield_counts["meetings_abandoned"],
+        ladbrokes_events_fetched=yield_counts["ladbrokes_events_fetched"],
+        ladbrokes_events_failed=yield_counts["ladbrokes_events_failed"],
+        weather_valid_meetings=yield_counts["weather_valid_meetings"],
+        weather_unavailable_meetings=yield_counts["weather_unavailable_meetings"],
+        yt_configured_channels=yt_cfg_channels,
+        yt_fetched_videos=recent_yt_videos,
+        yt_matched_videos=yield_counts["yt_matched_videos"],
+        yt_meetings_matched=yield_counts["yt_meetings_matched"],
+        yt_sentiments_extracted=yield_counts["yt_sentiments_extracted"],
+        podcast_feed_stats=podcast_feed_stats,
+        podcast_fetched_episodes=recent_podcast_episodes,
+        podcast_matched_episodes=yield_counts["podcast_matched_episodes"],
+        podcast_meetings_matched=yield_counts["podcast_meetings_matched"],
+        podcast_sentiments_extracted=yield_counts["podcast_sentiments_extracted"],
+        podcast_transcript_calls=yield_counts["podcast_transcript_calls"],
+        podcast_audio_calls=yield_counts["podcast_audio_calls"],
+        news_daily_fetched=len(daily_news_articles),
+        news_matched_articles=yield_counts["news_matched_articles"],
+        news_meetings_matched=yield_counts["news_meetings_matched"],
+        news_zero_match_meetings=yield_counts["news_zero_match_meetings"],
+        nsw_trials_indexed=len(nsw_trials_by_horse),
+        nsw_trials_runners_matched=yield_counts["nsw_trials_runners_matched"],
+        nsw_meetings_total=yield_counts["nsw_meetings_total"],
+        nsw_pre_stewards_checked=yield_counts["nsw_pre_stewards_checked"],
+        nsw_pre_stewards_horses_matched=yield_counts["nsw_pre_stewards_horses_matched"],
+        blog_html_bytes=len(ladbrokes_blog_html or ""),
+        blog_runners_matched=yield_counts["blog_runners_matched"],
+    )
+    logger.info("Channel yield summary (%s): %s", date_str, channel_summary)
     logger.info("Morning/Evening ingestion completed for %s (%d meetings).", date_str, len(meetings))
 
     should_auto_settle = (not dry_run) if auto_settle_recovered is None else bool(auto_settle_recovered)
