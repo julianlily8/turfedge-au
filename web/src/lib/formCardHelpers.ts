@@ -512,14 +512,14 @@ export function cleanSpeedmapData(
       ? settlingLengths
       : null;
 
-  // Fall back to canonical label position only when label itself is valid (never for missing/invalid labels)
+  // Fall back to canonical label position aligned to 5-col grid (Back=1, Off Mid=3, Midfield=5, Off Pace=7, Lead=9)
   if (score === null) {
     if (low.includes('lead') || low.includes('front')) score = 9;
     else if (low === 'pace' || low.includes('on-pace') || low.includes('on pace')) score = 7;
-    else if (low.includes('off pace')) score = 6;
+    else if (low.includes('off pace')) score = 7;
     else if (low.includes('off mid')) score = 3;
-    else if (low.includes('mid')) score = 4.5;
-    else if (low.includes('back')) score = 2;
+    else if (low.includes('mid')) score = 5;
+    else if (low.includes('back')) score = 1;
   }
 
   if (score === null) {

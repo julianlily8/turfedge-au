@@ -81,14 +81,15 @@ export function MobileModelView({
     [shadow.flipped.v12.wins, shadow.flipped.legacy.wins, flippedAvgOdds, activeVerLabel]
   );
   const brokenFeedCount = useMemo(
-    () => factorHealth.factors.filter((f) => f.coveragePct === 0 || f.isConstant).length,
+    () => factorHealth.factors.filter((f) => !f.isZeroed && (f.coveragePct === 0 || f.isConstant)).length,
     [factorHealth.factors]
   );
   const feedTelemetry = useMemo(() => {
-    const total = factorHealth.factors.length;
-    if (total === 0) return { total: 0, active: 0, lowOrNeutral: 0 };
-    const active = factorHealth.factors.filter((f) => f.coveragePct >= 20 && !f.isConstant).length;
-    return { total, active, lowOrNeutral: total - active };
+    const weighted = factorHealth.factors.filter((f) => !f.isZeroed);
+    const total = weighted.length;
+    if (total === 0) return { total: 0, active: 0, lowOrNeutral: 0, zeroedCount: factorHealth.factors.length };
+    const active = weighted.filter((f) => f.coveragePct >= 20 && !f.isConstant).length;
+    return { total, active, lowOrNeutral: total - active, zeroedCount: factorHealth.factors.length - total };
   }, [factorHealth.factors]);
   const raceGoalPct = Math.min(100, Math.round((shadow.pairedCount / MODEL_SIGNIFICANCE_TARGET) * 100));
 
@@ -313,7 +314,11 @@ export function MobileModelView({
           <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5">
             <div className="flex items-center gap-1.5">
               <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
-                New vs. Old Version (A/B) ({shadow.pairedCount} paired)
+                New vs. Old Version (A/B) (
+                {shadow.skippedByLegacyCount > 0
+                  ? `${shadow.pairedCount} of ${shadow.totalStakedCurrentCount} paired`
+                  : `${shadow.pairedCount} paired`}
+                )
               </h2>
               <InfoPopover
                 label="About New vs. Old Version A/B test"
@@ -321,6 +326,11 @@ export function MobileModelView({
               />
             </div>
 
+            {shadow.skippedByLegacyCount > 0 && (
+              <p className="mt-1 text-[10.5px] text-[var(--ink-muted)] tabular-nums">
+                {shadow.pairedCount} paired of {shadow.totalStakedCurrentCount} settled — {shadow.skippedByLegacyCount} skipped by old version
+              </p>
+            )}
             <div className="mt-2.5 grid grid-cols-2 gap-2 text-xs tabular-nums">
               <div className="rounded border border-[var(--rated-border)] bg-[var(--rated-bg)]/55 p-2.5">
                 <div className="flex items-center gap-1 text-[10px] font-bold uppercase text-[var(--rated-text)]">
@@ -615,8 +625,20 @@ export function MobileModelView({
                       className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/55 p-2.5 text-xs tabular-nums"
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-[var(--ink)]">{f.label}</span>
-                        {f.isConstant ? (
+                        <span className="font-bold text-[var(--ink)]">
+                          {f.label}{' '}
+                          <span className="font-normal text-[10px] text-[var(--ink-muted)]">
+                            ({f.weight.toFixed(1)}%)
+                          </span>
+                        </span>
+                        {f.isZeroed ? (
+                          <span
+                            data-testid="zeroed-factor-badge"
+                            className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
+                          >
+                            Zeroed (v2.0)
+                          </span>
+                        ) : f.isConstant ? (
                           <span
                             data-testid="constant-factor-badge"
                             className="inline-flex items-center gap-1 rounded border border-[var(--brand-coral)]/50 bg-[var(--value-tint)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--brand-coral-text)]"

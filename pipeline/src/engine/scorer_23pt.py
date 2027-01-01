@@ -909,8 +909,14 @@ def apply_progressive_meeting_bias(
 
 
 def _parse_rail_meters(rail_position: str) -> float:
-    m = re.search(r"\+?\s*(\d+(?:\.\d+)?)\s*m", (rail_position or "").lower())
-    return float(m.group(1)) if m else 0.0
+    s = (rail_position or "").strip().lower()
+    if not s or re.match(r"^true\b", s):
+        return 0.0
+    m = re.search(r"(?:\+\s*|out\s*\+?\s*)(\d+(?:\.\d+)?)\s*m\b", s)
+    if not m:
+        return 0.0
+    val = float(m.group(1))
+    return val if val <= 25.0 else 0.0
 
 
 BAYESIAN_SR_PRIOR = 0.12

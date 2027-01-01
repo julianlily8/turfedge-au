@@ -104,7 +104,7 @@ export function formatJumpTimeSydney(iso?: string): string {
 export function formatSkipLabel(skipReason?: string | null, skipBadge?: string | null): string {
   const combined = `${skipBadge || ''} ${skipReason || ''}`.toLowerCase();
   if (combined.includes('no_qualifying_overlay') || combined.includes('no edge') || combined.includes('no overlay')) {
-    return 'No overlay · Watch';
+    return 'No lean · Watch';
   }
   if (combined.includes('15') || combined.includes('max odds') || combined.includes('longshot')) {
     return 'Over $15 · Watch';
@@ -192,7 +192,7 @@ const FACTOR_PLAIN_LABELS: Record<string, string> = {
   jockey_form: 'Jockey Form',
   jockey_horse_affinity: 'Jockey–Horse Record',
   jockey_course_record: 'Jockey Track Record',
-  trainer_form: 'Trainer Form',
+  trainer_form: 'Jockey–Trainer Combo',
   market_fluc: 'Betting Market Move',
   stewards_comments: 'Stewards Notes',
   injury_history: 'Fitness & Vet History',
@@ -239,19 +239,22 @@ export function fixSingularPlural(text: string): string {
  * "Track shift (Wet -> Dry) reset at R3; From 6 race(s): Pace=Neutral (2 on-pace / 1 closers), Rail/Draw=Inside (3 inside / 0 wide)."
  * into clean, human-readable Australian racing English.
  */
-export function formatPlainBiasSummary(raw?: string | null): string {
+export function formatPlainBiasSummary(
+  raw?: string | null,
+  options: { isComplete?: boolean } = {}
+): string {
   let s = (raw || '').replace(/\s+/g, ' ').trim();
   if (!s) return '';
 
-  // Combined clean phrasing: "Track shift (Wet -> Dry) reset at R3; From 6 race(s):" -> "Dried out at R3 (6 races since):"
+  // Combined clean phrasing: "Track shift (Wet -> Dry) reset at R3; From 6 race(s):" -> "Dried out at R3 (6 races on new rating):"
   s = s
     .replace(
       /Track\s+shift\s*\(\s*Wet\s*(?:->|→)\s*Dry\s*\)\s*reset\s+at\s+(R\d+)\s*[;·.,]?\s*From\s+(\d+)\s+race\(s\)\s*:/gi,
-      (_, rTag, n) => `Dried out at ${rTag} (${n} ${Number(n) === 1 ? 'race' : 'races'} since):`
+      (_, rTag, n) => `Dried out at ${rTag} (${n} ${Number(n) === 1 ? 'race' : 'races'} on new rating):`
     )
     .replace(
       /Track\s+shift\s*\(\s*Dry\s*(?:->|→)\s*Wet\s*\)\s*reset\s+at\s+(R\d+)\s*[;·.,]?\s*From\s+(\d+)\s+race\(s\)\s*:/gi,
-      (_, rTag, n) => `Softened at ${rTag} (${n} ${Number(n) === 1 ? 'race' : 'races'} since):`
+      (_, rTag, n) => `Softened at ${rTag} (${n} ${Number(n) === 1 ? 'race' : 'races'} on new rating):`
     )
     .replace(
       /Track\s+shift\s*\(\s*Wet\s*(?:->|→)\s*Dry\s*\)\s*reset\s+at\s+(R\d+)\s*[;·.,]?/gi,
@@ -271,12 +274,13 @@ export function formatPlainBiasSummary(raw?: string | null): string {
   );
 
   // Translate Pace= and Rail/Draw= key-value syntax
+  const evenPacePhrase = options.isComplete ? 'Even pace' : 'Even pace so far';
   s = s
     .replace(
       /\bPace\s*=\s*Neutral\s*\(\s*0\s+on-?pace\s*[,/]\s*0\s+closers?\s*\)/gi,
-      'Even pace so far (midfield/mixed winners)'
+      `${evenPacePhrase} (midfield/mixed winners)`
     )
-    .replace(/\bPace\s*=\s*Neutral\b/gi, 'Even pace so far')
+    .replace(/\bPace\s*=\s*Neutral\b/gi, evenPacePhrase)
     .replace(/\bPace\s*=\s*(?:On-?Pace|Leaders?|Front)\b/gi, 'On-pace runners favoured')
     .replace(/\bPace\s*=\s*(?:Closers?|Backmarkers?|Swoopers?)\b/gi, 'Backmarkers favoured')
     .replace(

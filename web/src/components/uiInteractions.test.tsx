@@ -1013,7 +1013,7 @@ describe('Cycle 21 Racecards & RecentStartsList UI upgrades', () => {
     expect(html).toContain('data-testid="dead-heat-header-badge"');
     expect(html).toContain('Dead Heat for 2nd');
     expect(html).toContain('2nd =');
-    expect(html).toContain('No overlay');
+    expect(html).toContain('No lean');
     expect(html).toContain('>TBC</span>');
     expect(html).not.toContain('Unknown');
   });

@@ -1,6 +1,22 @@
 import type { AuditFactor, RaceDoc, SettlementDoc, ShadowV1Settlement } from './types';
 import { getSettlementModelVersion } from './profitability';
-import { computeEquityXAxisTicks, computeNiceDollarAxis, type EquityPoint } from './resultsAnalytics';
+import { FACTOR_DEFINITIONS } from './localScorer23pt';
+import {
+  computeEquityXAxisTicks,
+  computeNiceDollarAxis,
+  formatShortTrackCode,
+  type EquityPoint,
+} from './resultsAnalytics';
+
+const FACTOR_WEIGHT_MAP: Record<string, number> = (() => {
+  const m: Record<string, number> = {};
+  for (const def of FACTOR_DEFINITIONS) {
+    m[def.key] = def.weight;
+  }
+  m.news_rss_intel = m.turf_press_intel ?? 2.93;
+  m.injury_vet_history = m.injury_history ?? 2.93;
+  return m;
+})();
 
 /** Canonical paired-race target for version significance & factor tuning across Model views. */
 export const MODEL_SIGNIFICANCE_TARGET = 400;
@@ -225,6 +241,8 @@ export interface FlippedRaceRow {
 
 export interface ShadowHeadToHeadReport {
   pairedCount: number;
+  totalStakedCurrentCount: number;
+  skippedByLegacyCount: number;
   allPaired: {
     v12: StrategySideStats;
     legacy: StrategySideStats;
@@ -304,6 +322,8 @@ export function computeShadowHeadToHead(settlements: SettlementDoc[]): ShadowHea
   let flLegBets = 0, flLegWins = 0, flLegStaked = 0, flLegRet = 0, flLegOddsSum = 0, flLegOddsN = 0;
 
   let bspN = 0, bspStaked = 0, bspRet = 0, bspEstNetProfitSum = 0;
+  let totalStakedCurrentCount = 0;
+  let skippedByLegacyCount = 0;
 
   const flippedRaces: FlippedRaceRow[] = [];
   const dualCurve: EquityPoint[] = [];
@@ -317,6 +337,7 @@ export function computeShadowHeadToHead(settlements: SettlementDoc[]): ShadowHea
     const w = s.win_all;
     const sh = s.shadow_v1_0?.win_all;
     if (!w || w.void || w.scratched || w.skipped || w.stake <= 0) continue;
+    totalStakedCurrentCount += 1;
 
     if (typeof w.betfair_bsp === 'number' && w.betfair_bsp > 1.0) {
       bspN += 1;
@@ -335,7 +356,10 @@ export function computeShadowHeadToHead(settlements: SettlementDoc[]): ShadowHea
       bspEstNetProfitSum = round2(bspEstNetProfitSum + netProfitRow);
     }
 
-    if (!sh || sh.void || sh.scratched || sh.skipped || sh.stake <= 0) continue;
+    if (!sh || sh.void || sh.scratched || sh.skipped || sh.stake <= 0) {
+      if (sh && sh.skipped) skippedByLegacyCount += 1;
+      continue;
+    }
 
     const v12Odds = w.settled_odds || w.tote_sp || w.live_price || 0;
     const legOdds = sh.settled_odds || sh.tote_sp || sh.live_price || 0;
@@ -359,11 +383,12 @@ export function computeShadowHeadToHead(settlements: SettlementDoc[]): ShadowHea
     v12Cum = round2(v12Cum + w.profit);
     legCum = round2(legCum + sh.profit);
 
+    const trackCode = formatShortTrackCode(s.meeting_name);
     dualCurve.push({
       index: dualCurve.length + 1,
       settlementId: s.settlement_id,
       date: s.date,
-      shortLabel: multiDay ? formatShortDate(s.date) : `R${s.race_number ?? ''}`,
+      shortLabel: multiDay ? formatShortDate(s.date) : `${trackCode ? `${trackCode} ` : ''}R${s.race_number ?? ''}`,
       raceLabel: `${s.meeting_name} R${s.race_number ?? ''}`,
       pickLabel: `#${w.runner_number} ${w.runner_name}`,
       odds: v12Odds,
@@ -434,6 +459,8 @@ export function computeShadowHeadToHead(settlements: SettlementDoc[]): ShadowHea
 
   return {
     pairedCount: allV12Bets,
+    totalStakedCurrentCount,
+    skippedByLegacyCount,
     allPaired: {
       v12: finalizeSideStats(allV12Bets, allV12Wins, allV12Staked, allV12Ret, allV12OddsSum, allV12OddsN),
       legacy: finalizeSideStats(allLegBets, allLegWins, allLegStaked, allLegRet, allLegOddsSum, allLegOddsN),
@@ -569,7 +596,7 @@ export const FACTOR_LABELS: Record<string, string> = {
   jockey_form: 'Jockey Form',
   jockey_horse_affinity: 'Jockey–Horse Affinity',
   jockey_course_record: 'Jockey Course Record',
-  trainer_form: 'Trainer Form',
+  trainer_form: 'Jockey–Trainer Combo',
   class_track_distance: 'Class, Track & Distance',
   target_race_prep: 'Target Race Prep',
   pedigree_suitability: 'Pedigree Suitability',
@@ -648,6 +675,8 @@ export function buildModelVerdictSentence(shadow: ShadowHeadToHeadReport): strin
 export interface FactorHealthRow {
   key: string;
   label: string;
+  weight: number;
+  isZeroed: boolean;
   totalEvaluated: number;
   populatedCount: number;
   coveragePct: number;
@@ -801,7 +830,9 @@ export function computeFactorHealth(
       meanScore = round2(mean);
       stdDev = round2(Math.sqrt(variance));
     }
-    const isConstant = acc.pop >= 5 && stdDev !== null && stdDev < 0.05;
+    const weight = FACTOR_WEIGHT_MAP[key] ?? 0;
+    const isZeroed = weight === 0;
+    const isConstant = acc.pop >= 2 && stdDev !== null && stdDev < 0.05;
 
     let highCount = acc.hiN;
     let lowCount = acc.loN;
@@ -864,6 +895,8 @@ export function computeFactorHealth(
     return {
       key,
       label: acc.label,
+      weight,
+      isZeroed,
       totalEvaluated: acc.total,
       populatedCount: acc.pop,
       coveragePct,
@@ -881,7 +914,12 @@ export function computeFactorHealth(
     };
   });
 
-  factors.sort((a, b) => Number(b.isConstant) - Number(a.isConstant) || b.coveragePct - a.coveragePct);
+  factors.sort(
+    (a, b) =>
+      Number(a.isZeroed) - Number(b.isZeroed) ||
+      Number(b.isConstant) - Number(a.isConstant) ||
+      b.coveragePct - a.coveragePct
+  );
 
   return {
     source,
@@ -1116,7 +1154,7 @@ export function computeDataHygiene(
       key: 'betfair_bsp',
       label:
         bspCount === 0
-          ? 'Exchange starting price (awaiting backfill)'
+          ? 'Exchange starting price (archived)'
           : 'Exchange starting price (Betfair BSP)',
       populated: bspCount,
       total: stakedRaces.length,
@@ -1124,7 +1162,7 @@ export function computeDataHygiene(
       status: bspCount === 0 ? 'pending' : bspPct >= 90 ? 'good' : 'warn',
       note:
         bspCount === 0
-          ? `Awaiting Betfair exchange price backfill (0 / ${stakedRaces.length})`
+          ? `Unavailable from cloud CI (archived · 0 / ${stakedRaces.length})`
           : `${bspCount}/${stakedRaces.length} races matched to Betfair exchange`,
     },
     {

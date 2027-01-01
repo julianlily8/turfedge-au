@@ -47,7 +47,8 @@ def run_smoke_test(target_date: str = "2027-01-01") -> Dict[str, Any]:
     no_overlay_skips = sum(
         1
         for s in race_settlements
-        if isinstance(s.get("win_all"), dict) and s["win_all"].get("skip_reason") == "no_qualifying_overlay"
+        if s.get("win_skipped_reason") == "no_qualifying_overlay"
+        or (isinstance(s.get("win_all"), dict) and s["win_all"].get("skip_reason") == "no_qualifying_overlay")
     )
 
     elapsed = round(time.monotonic() - t0, 2)

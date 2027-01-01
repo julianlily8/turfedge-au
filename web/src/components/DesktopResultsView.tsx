@@ -1472,11 +1472,18 @@ export function DesktopResultsView({
                                   <span
                                     key={chip.key}
                                     data-testid={`settled-exotic-chip-${chip.key}`}
-                                    title={`${chip.label}: ${fmtSigned(chip.profit)} (Stake ${fmtWholeOrDec(chip.stake)}, Ret ${fmtWholeOrDec(chip.returnAmt)})`}
+                                    data-exotic-status={chip.skipped ? 'skipped' : chip.won ? 'won' : 'lost'}
+                                    title={
+                                      chip.skipped
+                                        ? `${chip.label}: Skipped${chip.skipReason ? ` (${chip.skipReason})` : ''}`
+                                        : `${chip.label}: ${fmtSigned(chip.profit)} (Stake ${fmtWholeOrDec(chip.stake)}, Ret ${fmtWholeOrDec(chip.returnAmt)})`
+                                    }
                                     className={`inline-flex rounded border px-1.5 py-0.5 text-[10px] font-bold tracking-wide ${
-                                      chip.won
+                                      chip.skipped || chip.isVoid
+                                        ? 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                                        : chip.won
                                         ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
-                                        : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                                        : 'border-[var(--neg-border)]/60 bg-[var(--neg-bg)]/60 text-[var(--neg)]'
                                     }`}
                                   >
                                     {chip.shortTag}
@@ -1540,9 +1547,54 @@ export function DesktopResultsView({
                                     <div className="tabular-nums">
                                       Stake {fmtWholeOrDec(row.stake)} · Return {fmtWholeOrDec(row.effectiveReturn)}
                                       {row.settlement.top4_order?.length
-                                        ? ` · Top 4: ${row.settlement.top4_order.map((n) => `#${n}`).join(' - ')}`
+                                        ? ` · Result: ${row.settlement.top4_order.map((n) => `#${n}`).join(' - ')}`
                                         : ''}
                                     </div>
+                                    {visibleChips.length > 0 && (
+                                      <div
+                                        data-testid="expanded-settled-exotics"
+                                        className="mt-2 flex flex-wrap gap-2 pt-1 tabular-nums"
+                                      >
+                                        {visibleChips.map((chip) => (
+                                          <div
+                                            key={chip.key}
+                                            className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px]"
+                                          >
+                                            <div className="flex items-center gap-2">
+                                              <span className="font-bold text-[var(--ink)]">{chip.label}</span>
+                                              <span
+                                                className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                                                  chip.skipped || chip.isVoid
+                                                    ? 'bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                                                    : chip.won
+                                                    ? 'bg-[var(--pos-bg)] text-[var(--pos)]'
+                                                    : 'bg-[var(--neg-bg)]/70 text-[var(--neg)]'
+                                                }`}
+                                              >
+                                                {chip.skipped
+                                                  ? 'Skipped'
+                                                  : chip.won
+                                                  ? `WON ${fmtSigned(chip.profit)}`
+                                                  : `LOST ${fmtSigned(chip.profit)}`}
+                                              </span>
+                                            </div>
+                                            {!chip.skipped && chip.display && (
+                                              <div className="mt-0.5 font-mono text-[10.5px] font-semibold text-[var(--rated-text)]">
+                                                {chip.display}
+                                              </div>
+                                            )}
+                                            {!chip.skipped && (
+                                              <div className="mt-0.5 text-[10px] text-[var(--ink-muted)]">
+                                                Stake {fmtWholeOrDec(chip.stake)}
+                                                {chip.combinations ? ` · ${chip.combinations} combos` : ''}
+                                                {chip.flexiPct ? ` · ${chip.flexiPct.toFixed(1)}% flexi` : ''}
+                                                {` · Return ${fmtWholeOrDec(chip.returnAmt)}`}
+                                              </div>
+                                            )}
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
                                   </div>
 
                                   {row.outcome !== 'SKIPPED' && row.outcome !== 'VOID' && (
@@ -1631,10 +1683,13 @@ export function DesktopResultsView({
                             {visibleChips.map((chip) => (
                               <span
                                 key={chip.key}
+                                data-exotic-status={chip.skipped ? 'skipped' : chip.won ? 'won' : 'lost'}
                                 className={`rounded border px-1 py-0.5 text-[9.5px] font-bold ${
-                                  chip.won
+                                  chip.skipped || chip.isVoid
+                                    ? 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                                    : chip.won
                                     ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
-                                    : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                                    : 'border-[var(--neg-border)]/60 bg-[var(--neg-bg)]/60 text-[var(--neg)]'
                                 }`}
                               >
                                 {chip.shortTag}
@@ -1676,7 +1731,52 @@ export function DesktopResultsView({
                         <div className="text-[11px] text-[var(--ink-muted)]">
                           {row.trackCondition} · {row.distanceBand} · Stake {fmtWholeOrDec(row.stake)} · Ret{' '}
                           {fmtWholeOrDec(row.effectiveReturn)}
+                          {row.settlement.top4_order?.length
+                            ? ` · Result: ${row.settlement.top4_order.map((n) => `#${n}`).join(' - ')}`
+                            : ''}
                         </div>
+                        {visibleChips.length > 0 && (
+                          <div className="mt-1.5 space-y-1 tabular-nums">
+                            {visibleChips.map((chip) => (
+                              <div
+                                key={chip.key}
+                                className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-2 py-1 text-[10.5px]"
+                              >
+                                <div className="flex items-center justify-between gap-2">
+                                  <span className="font-bold text-[var(--ink)]">{chip.label}</span>
+                                  <span
+                                    className={
+                                      chip.skipped || chip.isVoid
+                                        ? 'text-[var(--ink-muted)]'
+                                        : chip.won
+                                        ? 'font-bold text-[var(--pos)]'
+                                        : 'font-semibold text-[var(--neg)]'
+                                    }
+                                  >
+                                    {chip.skipped
+                                      ? 'Skipped'
+                                      : chip.won
+                                      ? `WON ${fmtSigned(chip.profit)}`
+                                      : `LOST ${fmtSigned(chip.profit)}`}
+                                  </span>
+                                </div>
+                                {!chip.skipped && chip.display && (
+                                  <div className="font-mono text-[10px] font-semibold text-[var(--rated-text)]">
+                                    {chip.display}
+                                  </div>
+                                )}
+                                {!chip.skipped && (
+                                  <div className="text-[10px] text-[var(--ink-muted)]">
+                                    Stake {fmtWholeOrDec(chip.stake)}
+                                    {chip.combinations ? ` · ${chip.combinations} combos` : ''}
+                                    {chip.flexiPct ? ` · ${chip.flexiPct.toFixed(1)}%` : ''}
+                                    {` · Ret ${fmtWholeOrDec(chip.returnAmt)}`}
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        )}
                         {row.outcome !== 'SKIPPED' && row.outcome !== 'VOID' && (
                           <div className="mt-2 flex items-center justify-between gap-2">
                             <label className="text-[11px] font-medium text-[var(--ink-muted)]">

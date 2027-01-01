@@ -230,12 +230,86 @@ export interface DailyPnlEntry {
   potPct: number;
 }
 
+const SHORT_TRACK_CODES: Record<string, string> = {
+  canterbury: 'CAN',
+  'canterbury park': 'CAN',
+  mornington: 'MNG',
+  'murray bridge': 'MB',
+  'murray bridge gh': 'MB',
+  flemington: 'FLEM',
+  randwick: 'RAND',
+  'royal randwick': 'RAND',
+  caulfield: 'CAUL',
+  'caulfield heath': 'CAUL',
+  'moonee valley': 'MV',
+  'the valley': 'MV',
+  'eagle farm': 'EF',
+  doomben: 'DOOM',
+  morphettville: 'MORP',
+  'morphettville parks': 'MORP',
+  ascot: 'ASC',
+  belmont: 'BELM',
+  'belmont park': 'BELM',
+  sandown: 'SAND',
+  'sandown hillside': 'SAND',
+  'sandown lakeside': 'SAND',
+  rosehill: 'RHIL',
+  'rosehill gardens': 'RHIL',
+  'warwick farm': 'WF',
+  'kembla grange': 'KG',
+  newcastle: 'NEW',
+  'gold coast': 'GC',
+  'sunshine coast': 'SC',
+  pinjarra: 'PINJ',
+  'pinjarra park': 'PINJ',
+  geelong: 'GEEL',
+  bendigo: 'BEND',
+  ballarat: 'BALL',
+  pakenham: 'PAK',
+  cranbourne: 'CRAN',
+  sale: 'SALE',
+  ipswich: 'IPS',
+  toowoomba: 'TWBA',
+  gosford: 'GOSF',
+  wyong: 'WYNG',
+  hawkesbury: 'HAWK',
+  kensington: 'KENS',
+  bunbury: 'BUNB',
+  geraldton: 'GER',
+};
+
+/** Compact uppercase track code for single-day chart X-axis labels (e.g. "Canterbury" -> "CAN"). */
+export function formatShortTrackCode(meetingName?: string | null): string {
+  const clean = (meetingName || '').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  const low = clean.toLowerCase();
+  if (SHORT_TRACK_CODES[low]) return SHORT_TRACK_CODES[low];
+  for (const [k, code] of Object.entries(SHORT_TRACK_CODES)) {
+    if (low.startsWith(k)) return code;
+  }
+  const words = clean.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  if (words.length >= 2) {
+    return words
+      .slice(0, 3)
+      .map((w) => w[0].toUpperCase())
+      .join('');
+  }
+  return clean.slice(0, 3).toUpperCase();
+}
+
 export interface ProminentExoticChip {
   key: RaceExoticKey;
   shortTag: string;
   label: string;
   won: boolean;
   isVoid: boolean;
+  skipped?: boolean;
+  skipReason?: string | null;
+  display?: string;
+  combinations?: number | null;
+  flexiPct?: number | null;
+  dividend?: number | null;
+  matchedCombos?: { combo: string; dividend: number }[];
   profit: number;
   returnAmt: number;
   stake: number;
@@ -555,11 +629,12 @@ export function buildExoticsEquitySeries(
 
   for (const s of ordered) {
     const isMeetingMulti = s.kind === 'quaddie' || s.kind === 'meeting_multis';
+    const trackCode = formatShortTrackCode(s.meeting_name);
     const shortLabel = multiDay
       ? formatShortCalendarDate(s.date).shortDate
       : isMeetingMulti
-      ? 'Multis'
-      : `R${s.race_number ?? ''}`;
+      ? `${trackCode ? `${trackCode} ` : ''}Multis`
+      : `${trackCode ? `${trackCode} ` : ''}R${s.race_number ?? ''}`;
 
     const ticketDefs: {
       seriesKey: ExoticSeriesKey;
@@ -859,9 +934,10 @@ export function buildEquityCurveSeries(
   for (const s of ordered) {
     const w = s.win_all;
     const raceLabel = `${s.meeting_name} R${s.race_number ?? ''}`.trim();
+    const trackCode = formatShortTrackCode(s.meeting_name);
     const shortLabel = multiDay
       ? formatShortCalendarDate(s.date).shortDate
-      : `R${s.race_number ?? ''}`;
+      : `${trackCode ? `${trackCode} ` : ''}R${s.race_number ?? ''}`;
 
     // Paired shadow_v1_0 profit if comparing v1.2 / v1.1 against frozen Legacy
     let legacyRaceProfit: number | null = null;
@@ -1304,7 +1380,28 @@ export function buildSettledTicketRows(
     const chips: ProminentExoticChip[] = [];
     for (const ek of prominentKeys) {
       const bet = s[ek];
-      if (!bet || bet.skipped) continue;
+      if (!bet) continue;
+      if (bet.skipped) {
+        chips.push({
+          key: ek,
+          shortTag: BET_TYPE_SHORT_TAGS[ek] || ek.toUpperCase(),
+          label: EXOTIC_SERIES_LABELS[ek],
+          won: false,
+          isVoid: false,
+          skipped: true,
+          skipReason: (bet as { skip_reason?: string | null }).skip_reason ?? null,
+          display: bet.display,
+          combinations: typeof bet.combinations === 'number' ? bet.combinations : null,
+          flexiPct: typeof bet.flexi_pct === 'number' ? bet.flexi_pct : null,
+          dividend: null,
+          matchedCombos: [],
+          profit: 0,
+          returnAmt: 0,
+          stake: 0,
+          matchedCombosCount: 0,
+        });
+        continue;
+      }
       const isVoid = isExoticVoid(bet);
       const stake = isVoid ? 0 : getEffectiveStake(bet);
       if (!isVoid && stake <= 0) continue;
@@ -1316,6 +1413,13 @@ export function buildSettledTicketRows(
         label: EXOTIC_SERIES_LABELS[ek],
         won: Boolean(!isVoid && bet.won),
         isVoid,
+        skipped: false,
+        skipReason: null,
+        display: bet.display,
+        combinations: typeof bet.combinations === 'number' ? bet.combinations : null,
+        flexiPct: typeof bet.flexi_pct === 'number' ? bet.flexi_pct : null,
+        dividend: typeof bet.dividend === 'number' ? bet.dividend : null,
+        matchedCombos: Array.isArray(bet.matched_combos) ? bet.matched_combos : [],
         profit,
         returnAmt: ret,
         stake,

@@ -181,6 +181,12 @@ export function MobileRaceView({
     return map;
   }, [podiumData]);
 
+  const outsideTopPickRunner = useMemo(() => {
+    if (activeWinRunnerNum === null) return null;
+    if (topFourRunners.some((r) => r.runner_number === activeWinRunnerNum)) return null;
+    return activeRunners.find((r) => r.runner_number === activeWinRunnerNum) ?? null;
+  }, [activeWinRunnerNum, topFourRunners, activeRunners]);
+
   const selectionsStr = useMemo(() => formatTopFourSelections(topFourRunners), [topFourRunners]);
   const unifiedPreview = useMemo(
     () =>
@@ -190,8 +196,12 @@ export function MobileRaceView({
     [activeRace, activeMeeting, topFourRunners, noVigEdges]
   );
   const previewSegments = useMemo(
-    () => splitPreviewBoldSegments(unifiedPreview, topFourRunners),
-    [unifiedPreview, topFourRunners]
+    () =>
+      splitPreviewBoldSegments(
+        unifiedPreview,
+        outsideTopPickRunner ? [...topFourRunners, outsideTopPickRunner] : topFourRunners
+      ),
+    [unifiedPreview, topFourRunners, outsideTopPickRunner]
   );
 
   const renderTop4FourUpCard = (expandOverviewByDefault: boolean) => {
@@ -211,7 +221,7 @@ export function MobileRaceView({
                   data-testid="top4-no-overlay-chip"
                   className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--ink-muted)]"
                 >
-                  No overlay
+                  No lean
                 </span>
               )}
             </div>
@@ -219,60 +229,47 @@ export function MobileRaceView({
               Selections: {selectionsStr}
             </span>
           </div>
-
-          {prominentExotics.length > 0 && (
-            <div
-              data-testid="prominent-exotics-block"
-              className="mt-2 space-y-1 border-t border-[var(--hairline)]/80 pt-1.5 text-[10.5px] tabular-nums"
-            >
-              {prominentExotics.map(({ key, label, ticket, settled }) => {
-                const matchedCombos = settled?.matched_combos || [];
-                return (
-                  <div
-                    key={key}
-                    data-testid={`prominent-exotic-${key}`}
-                    className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-2 py-1"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-bold text-[var(--ink)]">{label}</span>
-                      {ticket.skipped ? (
-                        <span className="text-[10px] font-semibold text-[var(--ink-muted)]">Skipped</span>
-                      ) : settled && !settled.void && !settled.skipped ? (
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
-                            settled.won
-                              ? 'bg-[var(--pos-bg)] text-[var(--pos)]'
-                              : 'bg-[var(--surface-band)] text-[var(--ink-muted)]'
-                          }`}
-                        >
-                          {settled.won ? `WON +$${settled.profit.toFixed(2)}` : 'Unplaced'}
-                        </span>
-                      ) : (
-                        <span className="text-[10px] text-[var(--ink-muted)]">
-                          {ticket.combinations}c · {ticket.flexi_pct.toFixed(0)}%
-                        </span>
-                      )}
-                    </div>
-                    {!ticket.skipped && (
-                      <div className="mt-0.5 break-all font-mono font-semibold text-[var(--rated-text)]">
-                        {ticket.display}
-                      </div>
-                    )}
-                    {matchedCombos.length > 0 && (
-                      <div className="mt-0.5 flex flex-wrap gap-1 text-[9.5px] font-semibold text-[var(--pos)]">
-                        {matchedCombos.map((mc, idx) => (
-                          <span key={`${mc.combo}-${idx}`} className="rounded bg-[var(--pos-bg)] px-1 py-0.5">
-                            {mc.combo}: ${mc.dividend.toFixed(2)}
-                          </span>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
         </div>
+
+        {/* Pinned Value Top Pick Callout when win_selection sits outside Top 4 by Win % */}
+        {outsideTopPickRunner && (() => {
+          const vpEdge = noVigEdges.get(outsideTopPickRunner.runner_number) ?? null;
+          return (
+            <button
+              type="button"
+              data-testid="pinned-value-top-pick"
+              onClick={() => onSelectRunner(outsideTopPickRunner)}
+              className="flex w-full items-center justify-between gap-2 border-b border-[var(--hairline)] border-l-[3px] border-l-[#E05A2B] bg-[var(--value-tint)]/60 px-3 py-2 text-left"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <JockeySilk
+                  runnerName={outsideTopPickRunner.name}
+                  runnerNumber={outsideTopPickRunner.runner_number}
+                  silkUrl={outsideTopPickRunner.silk_url}
+                  size={30}
+                />
+                <div className="min-w-0">
+                  <div className="text-[9.5px] font-bold uppercase tracking-wide text-[var(--brand-coral-text)]">
+                    Value Top Pick (#{outsideTopPickRunner.runner_number})
+                  </div>
+                  <div className="truncate text-xs font-bold text-[var(--ink)]">
+                    #{outsideTopPickRunner.runner_number} {normalizeApostropheCasing(outsideTopPickRunner.name)}
+                  </div>
+                  {vpEdge && (
+                    <div className="text-[10px] text-[var(--ink-muted)] tabular-nums">
+                      R:${outsideTopPickRunner.rated_price.toFixed(2)} · +{vpEdge.edgePct.toFixed(1)}% nv · EV{' '}
+                      {vpEdge.trueEvPct > 0 ? '+' : ''}
+                      {vpEdge.trueEvPct.toFixed(1)}%
+                    </div>
+                  )}
+                </div>
+              </div>
+              <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2 py-1 font-display text-sm font-bold text-[var(--ink)] tabular-nums">
+                {outsideTopPickRunner.live_win > 0 ? `$${outsideTopPickRunner.live_win.toFixed(2)}` : '—'}
+              </span>
+            </button>
+          );
+        })()}
 
         {/* 4-Up Horizontal Grid (zero sideways scroll on 360px & 390px) */}
         <div className="grid grid-cols-4 gap-1.5 p-2">
@@ -375,6 +372,80 @@ export function MobileRaceView({
             )}
           </div>
         )}
+
+        {/* Prominent Race-Level Exotics (Trifecta & First 4) below Selections, 4-Up Grid & Race Overview */}
+        {prominentExotics.length > 0 && (
+          <div
+            data-testid="prominent-exotics-block"
+            className="space-y-1 border-t border-[var(--hairline)] bg-[var(--surface-band)]/60 px-3 py-2 text-[10.5px] tabular-nums"
+          >
+            {prominentExotics.map(({ key, label, ticket, settled }) => {
+              const matchedCombos = settled?.matched_combos || [];
+              const stakeVal =
+                settled && typeof settled.effective_stake === 'number'
+                  ? settled.effective_stake
+                  : settled && typeof settled.stake === 'number'
+                  ? settled.stake
+                  : ticket.unit_stake;
+              const combosVal = ticket.combinations ?? settled?.combinations;
+              const flexiVal = ticket.flexi_pct ?? settled?.flexi_pct;
+              const isSettledActive = Boolean(settled && !settled.void && !settled.skipped);
+              return (
+                <div
+                  key={key}
+                  data-testid={`prominent-exotic-${key}`}
+                  className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-2 py-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[var(--ink)]">{label}</span>
+                    {ticket.skipped ? (
+                      <span className="text-[10px] font-semibold text-[var(--ink-muted)]">Skipped</span>
+                    ) : isSettledActive && settled ? (
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                          settled.won
+                            ? 'bg-[var(--pos-bg)] text-[var(--pos)]'
+                            : 'bg-[var(--neg-bg)]/70 text-[var(--neg)]'
+                        }`}
+                      >
+                        {settled.won
+                          ? `WON +$${settled.profit.toFixed(2)}`
+                          : `Unplaced -$${Math.abs(settled.profit).toFixed(2)}`}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-[var(--ink-muted)]">
+                        ${stakeVal.toFixed(0)} · {combosVal}c · {flexiVal.toFixed(1)}%
+                      </span>
+                    )}
+                  </div>
+                  {!ticket.skipped && (
+                    <div className="mt-0.5 break-all font-mono font-semibold text-[var(--rated-text)]">
+                      {ticket.display}
+                    </div>
+                  )}
+                  {!ticket.skipped && isSettledActive && settled && (
+                    <div
+                      data-testid={`prominent-exotic-math-${key}`}
+                      className="mt-0.5 text-[9.5px] text-[var(--ink-muted)]"
+                    >
+                      Stake ${stakeVal.toFixed(2)} · {combosVal} combos · {flexiVal.toFixed(1)}% flexi · Return $
+                      {(settled.return ?? 0).toFixed(2)}
+                    </div>
+                  )}
+                  {matchedCombos.length > 0 && (
+                    <div className="mt-0.5 flex flex-wrap gap-1 text-[9.5px] font-semibold text-[var(--pos)]">
+                      {matchedCombos.map((mc, idx) => (
+                        <span key={`${mc.combo}-${idx}`} className="rounded bg-[var(--pos-bg)] px-1 py-0.5">
+                          {mc.combo}: ${mc.dividend.toFixed(2)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
       </div>
     );
   };
@@ -389,9 +460,9 @@ export function MobileRaceView({
         {/* Compact 4-way Sort Bar */}
         <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
           <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-            <span>
-              Runners ({activeRunners.length}
-              {scratchedRunners.length > 0 ? ` · ${scratchedRunners.length} Scr` : ''})
+            <span data-testid="runner-count-header">
+              {activeRunners.length} active
+              {scratchedRunners.length > 0 ? ` · ${scratchedRunners.length} SCR` : ''}
             </span>
             <span className="inline-flex items-center gap-0.5 text-[10px] font-semibold normal-case tracking-normal text-[var(--ink-muted)]">
               <span>Rated</span>
@@ -596,13 +667,24 @@ export function MobileRaceView({
                       ${runner.rated_price.toFixed(2)}
                     </button>
                     {noVigEdge?.isModelLean && !isUnderMinFloor && (
-                      <span
-                        title={`Compares our rated price to the margin-removed market price (fair $${noVigEdge.fairOdds.toFixed(2)}), not raw bookie odds.`}
-                        aria-label={`Plus ${noVigEdge.edgePct.toFixed(1)} percent versus margin-removed market price`}
-                        className="mt-1 rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1 py-0.5 text-[9px] font-semibold leading-none text-[var(--rated-text)]"
-                      >
-                        +{noVigEdge.edgePct.toFixed(1)}%
-                      </span>
+                      <div className="mt-1 flex flex-col items-center leading-tight tabular-nums">
+                        <span
+                          title={`+${noVigEdge.edgePct.toFixed(1)}% vs margin-removed market fair price ($${noVigEdge.fairOdds.toFixed(2)}); True EV ${noVigEdge.trueEvPct > 0 ? '+' : ''}${noVigEdge.trueEvPct.toFixed(1)}%`}
+                          aria-label={`Plus ${noVigEdge.edgePct.toFixed(1)} percent versus no-vig fair market`}
+                          className="rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1 py-0.5 text-[9px] font-semibold leading-none text-[var(--rated-text)]"
+                        >
+                          +{noVigEdge.edgePct.toFixed(1)}% nv
+                        </span>
+                        <span
+                          data-testid="runner-true-ev"
+                          className={`mt-0.5 text-[8.5px] font-medium leading-none ${
+                            noVigEdge.isPositiveEv ? 'text-[var(--pos)]' : 'text-[var(--ink-muted)]'
+                          }`}
+                        >
+                          EV {noVigEdge.trueEvPct > 0 ? '+' : ''}
+                          {noVigEdge.trueEvPct.toFixed(1)}%
+                        </span>
+                      </div>
                     )}
                   </div>
                 </div>
@@ -812,6 +894,80 @@ export function MobileRaceView({
                 </p>
               </div>
             )}
+          </div>
+        )}
+
+        {/* Prominent Race-Level Exotics (Trifecta & First 4) below Selections, 4-Up Grid & Race Overview */}
+        {prominentExotics.length > 0 && (
+          <div
+            data-testid="prominent-exotics-block"
+            className="space-y-1 border-t border-[var(--hairline)] bg-[var(--surface-band)]/60 px-3 py-2 text-[10.5px] tabular-nums"
+          >
+            {prominentExotics.map(({ key, label, ticket, settled }) => {
+              const matchedCombos = settled?.matched_combos || [];
+              const stakeVal =
+                settled && typeof settled.effective_stake === 'number'
+                  ? settled.effective_stake
+                  : settled && typeof settled.stake === 'number'
+                  ? settled.stake
+                  : ticket.unit_stake;
+              const combosVal = ticket.combinations ?? settled?.combinations;
+              const flexiVal = ticket.flexi_pct ?? settled?.flexi_pct;
+              const isSettledActive = Boolean(settled && !settled.void && !settled.skipped);
+              return (
+                <div
+                  key={key}
+                  data-testid={`prominent-exotic-${key}`}
+                  className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-2 py-1"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="font-bold text-[var(--ink)]">{label}</span>
+                    {ticket.skipped ? (
+                      <span className="text-[10px] font-semibold text-[var(--ink-muted)]">Skipped</span>
+                    ) : isSettledActive && settled ? (
+                      <span
+                        className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                          settled.won
+                            ? 'bg-[var(--pos-bg)] text-[var(--pos)]'
+                            : 'bg-[var(--neg-bg)]/70 text-[var(--neg)]'
+                        }`}
+                      >
+                        {settled.won
+                          ? `WON +$${settled.profit.toFixed(2)}`
+                          : `Unplaced -$${Math.abs(settled.profit).toFixed(2)}`}
+                      </span>
+                    ) : (
+                      <span className="text-[10px] text-[var(--ink-muted)]">
+                        ${stakeVal.toFixed(0)} · {combosVal}c · {flexiVal.toFixed(1)}%
+                      </span>
+                    )}
+                  </div>
+                  {!ticket.skipped && (
+                    <div className="mt-0.5 break-all font-mono font-semibold text-[var(--rated-text)]">
+                      {ticket.display}
+                    </div>
+                  )}
+                  {!ticket.skipped && isSettledActive && settled && (
+                    <div
+                      data-testid={`prominent-exotic-math-${key}`}
+                      className="mt-0.5 text-[9.5px] text-[var(--ink-muted)]"
+                    >
+                      Stake ${stakeVal.toFixed(2)} · {combosVal} combos · {flexiVal.toFixed(1)}% flexi · Return $
+                      {(settled.return ?? 0).toFixed(2)}
+                    </div>
+                  )}
+                  {matchedCombos.length > 0 && (
+                    <div className="mt-0.5 flex flex-wrap gap-1 text-[9.5px] font-semibold text-[var(--pos)]">
+                      {matchedCombos.map((mc, idx) => (
+                        <span key={`${mc.combo}-${idx}`} className="rounded bg-[var(--pos-bg)] px-1 py-0.5">
+                          {mc.combo}: ${mc.dividend.toFixed(2)}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

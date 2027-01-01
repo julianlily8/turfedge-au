@@ -106,17 +106,46 @@ def rescore_race_doc_v20(
     old_skipped = bool(old_ws.get("skipped"))
     old_version = str(race.get("model_version") or "v1.2")
 
-    # 1) Leak-free re-scoring from immutable locked_audit_23pt (zero mutation of pre-jump odds/flucs)
+    # 1) Leak-free re-scoring from immutable locked_audit_23pt (zero mutation of pre-jump odds/flucs).
+    # Preserve pre-lock runners that were scratched AFTER lock (they carry locked_audit_23pt / pre_jump_probabilities)
+    # so pricing never leaks post-lock scratchings into pre-jump probabilities or win_selection.
     raw_scored = copy.deepcopy(race.get("scored_runners") or [])
     scratched_set = {int(x) for x in (race.get("scratched_numbers") or []) if str(x).isdigit() and int(x) > 0}
+    lock_ts = str(race.get("pre_jump_analyzed_at") or "").strip()
+    scratch_time_by_num: Dict[int, str] = {}
+    for scr_item in race.get("scratched_runners") or []:
+        if isinstance(scr_item, dict) and scr_item.get("runner_number") and scr_item.get("scratch_time_utc"):
+            scratch_time_by_num[int(scr_item["runner_number"])] = str(scr_item["scratch_time_utc"]).strip()
+
+    pre_lock_candidates: List[Dict[str, Any]] = []
+    post_lock_scratched_nums: set = set()
+    pre_lock_scratched_rows: List[Dict[str, Any]] = []
     for sr in raw_scored:
-        if isinstance(sr, dict) and sr.get("is_scratched"):
-            rn_i = int(sr.get("runner_number") or 0)
+        if not isinstance(sr, dict):
+            continue
+        rn_i = int(sr.get("runner_number") or 0)
+        if sr.get("is_scratched"):
             if rn_i > 0:
                 scratched_set.add(rn_i)
+            scr_ts = scratch_time_by_num.get(rn_i, "")
+            scratched_before_lock = bool(lock_ts and scr_ts and scr_ts < lock_ts)
+            was_locked_active = (not scratched_before_lock) and bool(
+                sr.get("locked_audit_23pt") or sr.get("pre_jump_probabilities")
+            )
+            if was_locked_active:
+                post_lock_scratched_nums.add(rn_i)
+                restored = copy.deepcopy(sr)
+                restored["is_scratched"] = False
+                if isinstance(restored.get("pre_jump_probabilities"), dict):
+                    restored["probabilities"] = dict(restored["pre_jump_probabilities"])
+                pre_lock_candidates.append(restored)
+            else:
+                pre_lock_scratched_rows.append(sr)
+        else:
+            pre_lock_candidates.append(sr)
 
-    active_locked = _extract_locked_scored_runners([sr for sr in raw_scored if isinstance(sr, dict) and not sr.get("is_scratched")])
-    scratched_rows = [sr for sr in raw_scored if isinstance(sr, dict) and sr.get("is_scratched")]
+    active_locked = _extract_locked_scored_runners(pre_lock_candidates)
+    scratched_rows = pre_lock_scratched_rows
     rescored_active = rescore_runners_with_weights(active_locked, wcfg)
     # Restore locked_audit_23pt cleanly (drop duplicate audit_23pt on locked docs)
     for sr in rescored_active:
@@ -140,6 +169,7 @@ def rescore_race_doc_v20(
     work_race = {
         **race,
         "model_version": "v2.0",
+        "pricing_mode": str(wcfg.get("pricing_mode") or "convex_log_pool"),
         "scored_runners": rescored_active,
         "dividends": merged_dividends,
         "final_sp_by_runner": final_sp_map,
@@ -147,6 +177,14 @@ def rescore_race_doc_v20(
     }
     pricing = price_and_generate_bets(work_race, weights_cfg=wcfg)
     work_race.update(pricing)
+
+    # Restore post-lock scratched flags cleanly AFTER pre-lock pricing while retaining pre_jump_probabilities
+    if post_lock_scratched_nums:
+        for sr in rescored_active:
+            if int(sr.get("runner_number") or 0) in post_lock_scratched_nums:
+                if not sr.get("pre_jump_probabilities") and isinstance(sr.get("probabilities"), dict):
+                    sr["pre_jump_probabilities"] = dict(sr["probabilities"])
+                sr["is_scratched"] = True
 
     new_ws = pricing.get("win_selection") or {}
     new_rn = int(new_ws.get("runner_number") or 0)
@@ -162,6 +200,7 @@ def rescore_race_doc_v20(
 
     race_patch: Dict[str, Any] = {
         "model_version": "v2.0",
+        "pricing_mode": str(wcfg.get("pricing_mode") or "convex_log_pool"),
         "original_model_version": race.get("original_model_version") or old_version,
         "rescored_to_v2_at": ts,
         "scored_runners": rescored_active + scratched_rows,

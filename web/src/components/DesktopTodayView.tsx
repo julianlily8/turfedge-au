@@ -450,7 +450,7 @@ export function DesktopTodayView({
                             </span>
                           </span>
                           <span className="shrink-0 font-bold tabular-nums text-[var(--pos)]">
-                            +{Math.round(hit.edgePct)}% edge · ${(hit.sp ?? hit.liveWin).toFixed(2)}
+                            +{Math.round(hit.edgePct)}% vs no-vig · {hit.sp ? `SP $${hit.sp.toFixed(2)}` : `$${hit.liveWin.toFixed(2)}`}
                           </span>
                         </button>
                       ))}
@@ -959,14 +959,20 @@ export function DesktopTodayView({
               </div>
 
               {/* Desktop / Laptop Flush Table */}
+              {(() => {
+                const hasAnyPreviewNotes = meetingSnapshots.some((ms) => ms.podcastMentions.length > 0);
+                const gridColsClass = hasAnyPreviewNotes
+                  ? 'grid-cols-[minmax(150px,1.15fr)_minmax(150px,1.05fr)_minmax(150px,1.05fr)_minmax(240px,2.2fr)_72px_104px]'
+                  : 'grid-cols-[minmax(150px,1.15fr)_minmax(150px,1.05fr)_minmax(150px,1.05fr)_minmax(240px,2.4fr)_72px]';
+                return (
               <div data-testid="tracks-bias-table" className="hidden lg:block">
-                <div className="grid grid-cols-[minmax(150px,1.15fr)_minmax(150px,1.05fr)_minmax(150px,1.05fr)_minmax(240px,2.2fr)_72px_104px] items-center gap-3 border-b border-[var(--hairline)] bg-[var(--surface-band)]/75 px-4 py-2 text-[10.5px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
+                <div className={`grid ${gridColsClass} items-center gap-3 border-b border-[var(--hairline)] bg-[var(--surface-band)]/75 px-4 py-2 text-[10.5px] font-bold uppercase tracking-wider text-[var(--ink-muted)]`}>
                   <span>Meeting</span>
                   <span>Track &amp; Rail</span>
                   <span>Wind &amp; Temp</span>
                   <span>Track Pattern</span>
                   <span className="text-right">Status</span>
-                  <span className="text-right">Preview</span>
+                  {hasAnyPreviewNotes && <span className="text-right">Preview</span>}
                 </div>
 
                 <div className="divide-y divide-[var(--hairline)]">
@@ -992,7 +998,7 @@ export function DesktopTodayView({
                               );
                             }
                           }}
-                          className="grid cursor-pointer grid-cols-[minmax(150px,1.15fr)_minmax(150px,1.05fr)_minmax(150px,1.05fr)_minmax(240px,2.2fr)_72px_104px] items-center gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-band)]/55"
+                          className={`grid cursor-pointer ${gridColsClass} items-center gap-3 px-4 py-2.5 text-xs transition hover:bg-[var(--surface-band)]/55`}
                         >
                           <div className="flex min-w-0 items-center gap-1.5">
                             <span className="font-display truncate text-sm font-bold text-[var(--ink)]">
@@ -1031,6 +1037,7 @@ export function DesktopTodayView({
                             </span>
                           </div>
 
+                          {hasAnyPreviewNotes && (
                           <div className="flex justify-end">
                             {m.podcastMentions.length > 0 ? (
                               <button
@@ -1054,6 +1061,7 @@ export function DesktopTodayView({
                               <span className="text-[11px] text-[var(--ink-muted)]/60">—</span>
                             )}
                           </div>
+                          )}
                         </div>
 
                         {notesOpen && m.podcastMentions.length > 0 && (
@@ -1080,6 +1088,8 @@ export function DesktopTodayView({
                   })}
                 </div>
               </div>
+                );
+              })()}
 
               {/* Tablet (md..lg) Hairline-Divided Rows */}
               <div

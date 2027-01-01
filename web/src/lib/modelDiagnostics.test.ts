@@ -342,8 +342,8 @@ describe('modelDiagnostics', () => {
     expect(jcr.splitMethod).toBe('none');
     expect(jcr.winRateDeltaPp).toBeNull();
 
-    // Verify #16 label remains unchanged as "Trainer Form"
-    expect(normalizeFactorLabel('trainer_form')).toBe('Trainer Form');
+    // Verify #16 is honestly labelled "Jockey–Trainer Combo"
+    expect(normalizeFactorLabel('trainer_form')).toBe('Jockey–Trainer Combo');
   });
 
   it('computes and formats flipped-picks average winning odds across empty, 0-win, and multi-win cases', () => {

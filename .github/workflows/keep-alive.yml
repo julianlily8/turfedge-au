@@ -28,6 +28,7 @@ jobs:
             "morning-ingest.yml"
             "pre-jump-analysis.yml"
             "post-race-settle.yml"
+            "backup-firestore-gdrive.yml"
             "keep-alive.yml"
           )
           for wf in "${WORKFLOWS[@]}"; do

@@ -321,6 +321,7 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
         refreshed_races: List[Dict[str, Any]] = []
         race_bias_by_id: Dict[str, Dict[str, Any]] = {}
         latest_live_track_cond = meeting.get("track_condition") or ""
+        latest_live_rail_position = (meeting.get("rail_position") or "").strip()
         enrichment_keys = (
             "trial_runs",
             "stewards_notes",
@@ -365,6 +366,9 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             live_ev["track_condition"] = live_cond
             live_ev["track_condition_band"] = normalize_track_condition_band(live_cond)
             latest_live_track_cond = live_cond
+            live_rail = (live_ev.get("rail_position") or "").strip()
+            if live_rail:
+                latest_live_rail_position = live_rail
             if prev_cond and live_cond and prev_cond.lower() != live_cond.lower():
                 logger.info(
                     "Live steward track rating shift for %s R%d: %s -> %s (%s)",
@@ -475,7 +479,9 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
         # Price all refreshed races FIRST so post-pricing Top 4 previews match locked 1->2->3->4 order!
         priced_by_id: Dict[str, Dict[str, Any]] = {}
         for live_ev in refreshed_races:
-            priced_by_id[live_ev["race_id"]] = price_and_generate_bets(live_ev)
+            p_res = price_and_generate_bets(live_ev)
+            priced_by_id[live_ev["race_id"]] = p_res
+            live_ev["win_selection"] = p_res.get("win_selection")
 
         prev_meta = gemini.generate_post_pricing_previews(meeting_name, refreshed_races)
         logger.info("Post-pricing Top 4 previews for %s: %s", meeting_name, prev_meta)
@@ -502,6 +508,7 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             race_bias = race_bias_by_id.get(live_ev["race_id"], meeting_bias)
             update_doc = {
                 "model_version": resolve_model_version_for_date(date_str),
+                "pricing_mode": pricing.get("pricing_mode"),
                 "status": live_ev["status"],
                 "track_condition": live_ev["track_condition"],
                 "track_condition_band": live_ev["track_condition_band"],
@@ -525,9 +532,20 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 "minutes_to_jump": minutes_to_jump_val,
                 "updated_at": now_iso,
             }
-            active_top4 = [r for r in (live_ev.get("scored_runners") or []) if not r.get("is_scratched")][:4]
+            active_scored = [r for r in (live_ev.get("scored_runners") or []) if not r.get("is_scratched")]
+            active_top4 = active_scored[:4]
+            ws_rn_p = int((pricing.get("win_selection") or {}).get("runner_number") or 0)
+            ws_extra_p = (
+                next((r for r in active_scored if int(r.get("runner_number") or 0) == ws_rn_p), None)
+                if (ws_rn_p > 0 and not (pricing.get("win_selection") or {}).get("skipped") and ws_rn_p not in {int(r.get("runner_number") or 0) for r in active_top4})
+                else None
+            )
             cand_prev = live_ev.get("race_preview")
-            if cand_prev and gemini.validate_race_preview_against_top4(str(cand_prev), active_top4):
+            if cand_prev and gemini.validate_race_preview_against_top4(
+                str(cand_prev),
+                active_top4,
+                extra_allowed_runner=ws_extra_p,
+            ):
                 update_doc["race_preview"] = cand_prev
             else:
                 update_doc["race_preview"] = None
@@ -554,6 +572,8 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
             if latest_live_track_cond:
                 meeting_patch["track_condition"] = latest_live_track_cond
                 meeting_patch["track_condition_band"] = normalize_track_condition_band(latest_live_track_cond)
+            if latest_live_rail_position:
+                meeting_patch["rail_position"] = latest_live_rail_position
             if weather_refreshed:
                 meeting_patch["weather"] = weather
                 meeting_patch["wind_kph"] = meeting_wind_kph

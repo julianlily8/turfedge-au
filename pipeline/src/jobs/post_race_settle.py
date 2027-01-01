@@ -179,6 +179,8 @@ def renormalize_late_scratched_probabilities(
     updated: List[Dict[str, Any]] = []
     for sr in scored_runners:
         clone = dict(sr)
+        if not clone.get("pre_jump_probabilities") and isinstance(sr.get("probabilities"), dict):
+            clone["pre_jump_probabilities"] = dict(sr["probabilities"])
         rn = int(clone.get("runner_number") or 0)
         if rn in scratched_numbers or clone.get("is_scratched"):
             clone["is_scratched"] = True
@@ -190,6 +192,45 @@ def renormalize_late_scratched_probabilities(
             clone["probabilities"] = probs
         updated.append(clone)
     return updated, True
+
+
+def _merge_post_lock_scratched_runners(
+    existing_scratched: Optional[List[Dict[str, Any]]],
+    fresh_scratched: Optional[List[Dict[str, Any]]],
+) -> List[Dict[str, Any]]:
+    """Merge existing pre-jump `scratched_runners[]` with post-race Ladbrokes `scratched_runners[]`,
+    preserving deduction fields and appending genuine post-lock scratchings."""
+    by_num: Dict[int, Dict[str, Any]] = {}
+    for item in existing_scratched or []:
+        if not isinstance(item, dict):
+            continue
+        rn = int(item.get("runner_number") or 0)
+        if rn > 0:
+            by_num[rn] = dict(item)
+    for item in fresh_scratched or []:
+        if not isinstance(item, dict):
+            continue
+        rn = int(item.get("runner_number") or 0)
+        if rn <= 0:
+            continue
+        prev = by_num.get(rn)
+        if prev is None:
+            by_num[rn] = dict(item)
+        else:
+            merged = dict(prev)
+            for k, v in item.items():
+                if v not in (None, "", []) and (
+                    merged.get(k) in (None, "", [])
+                    or (k == "deduction_status" and merged.get(k) == "unknown" and v != "unknown")
+                    or (
+                        k in ("deduction_win_cents", "deduction_place_cents")
+                        and float(merged.get(k) or 0) == 0
+                        and float(v or 0) > 0
+                    )
+                ):
+                    merged[k] = v
+            by_num[rn] = merged
+    return [by_num[k] for k in sorted(by_num)]
 
 
 def _has_missing_exotic_dividend(settlement: Optional[Dict[str, Any]]) -> bool:
@@ -490,6 +531,8 @@ def run_settlement_for_date(
         final_place_sp_by_runner: Dict[str, float] = dict(race.get("final_place_sp_by_runner") or {})
         official_substitute = race.get("official_substitute")
         final_track_condition = race.get("final_track_condition")
+        positions_paid = race.get("positions_paid")
+        fresh_scratched_runners: List[Dict[str, Any]] = []
         protest_lodged = bool(race.get("protest_lodged"))
         protest_upheld = bool(race.get("protest_upheld"))
         protest_summary = str(race.get("protest_summary") or "")
@@ -501,6 +544,9 @@ def run_settlement_for_date(
                 results = ev.get("results") or []
                 dividends = ev.get("dividends") or {}
                 status = ev.get("status") or status
+                if ev.get("positions_paid") is not None and int(ev.get("positions_paid") or 0) > 0:
+                    positions_paid = int(ev["positions_paid"])
+                fresh_scratched_runners = list(ev.get("scratched_runners") or [])
                 protest_lodged = bool(ev.get("protest_lodged"))
                 protest_upheld = bool(ev.get("protest_upheld"))
                 if ev.get("protest_summary"):
@@ -594,6 +640,7 @@ def run_settlement_for_date(
             "protest_lodged": protest_lodged,
             "protest_upheld": protest_upheld,
             "protest_summary": protest_summary,
+            **({"positions_paid": positions_paid} if positions_paid is not None else {}),
             **({"final_track_condition": final_track_condition} if final_track_condition else {}),
         }
         effective_bsp_lookup = _merge_existing_bsp_lookup(race, existing_settlement, bsp_lookup)
@@ -610,9 +657,14 @@ def run_settlement_for_date(
         now_iso = datetime.now(timezone.utc).isoformat()
         settlement_doc["settled_at"] = race.get("settled_at") or now_iso
 
+        raw_scored_pre_renorm = race.get("scored_runners") or []
         renorm_scored, did_renorm = renormalize_late_scratched_probabilities(
-            race.get("scored_runners") or [],
+            raw_scored_pre_renorm,
             scratched_numbers,
+        )
+        merged_scratched_runners = _merge_post_lock_scratched_runners(
+            race.get("scratched_runners"),
+            fresh_scratched_runners,
         )
         race_update: Dict[str, Any] = {
             "status": "Settled",
@@ -632,11 +684,23 @@ def run_settlement_for_date(
             "settled_at": settlement_doc["settled_at"],
             "updated_at": now_iso,
         }
+        if positions_paid is not None:
+            race_update["positions_paid"] = int(positions_paid)
+        if merged_scratched_runners:
+            race_update["scratched_runners"] = merged_scratched_runners
         if needs_full_field_tail:
             race_update["full_field_refresh_attempts"] = int(race.get("full_field_refresh_attempts") or 0) + 1
         if final_track_condition:
             race_update["final_track_condition"] = final_track_condition
         if did_renorm:
+            if not race.get("pre_jump_probabilities"):
+                race_update["pre_jump_probabilities"] = {
+                    str(int(sr["runner_number"])): dict(sr["probabilities"])
+                    for sr in raw_scored_pre_renorm
+                    if isinstance(sr, dict)
+                    and sr.get("runner_number")
+                    and isinstance(sr.get("probabilities"), dict)
+                }
             race_update["scored_runners"] = renorm_scored
             # Filter late-scratched runners out of `top_10` so Top 4 never displays a scratched horse (e.g. Gosford R7 #12)
             existing_top10 = race.get("top_10") or []
@@ -668,9 +732,14 @@ def run_settlement_for_date(
         now_bias_iso = datetime.now(timezone.utc).isoformat()
 
         for r in m_races_sorted:
-            # Never mutate scored_runners[].audit_23pt on races that are already locked (pre_jump_analyzed) or settled,
-            # so shadow_v1_0 always evaluates the exact pre-jump locked factor snapshot with zero post-lock drift.
-            if r.get("settled") or r.get("pre_jump_analyzed"):
+            # Never mutate scored_runners[].audit_23pt on races that are already locked (pre_jump_analyzed),
+            # settled, baseline_analyzed-only, or already jumped — prevents post-lock / baseline look-ahead drift.
+            if (
+                r.get("settled")
+                or r.get("pre_jump_analyzed")
+                or r.get("baseline_analyzed")
+                or _race_has_jumped(str(r.get("advertised_start") or ""), now_utc)
+            ):
                 if r.get("results"):
                     finished_so_far.append(r)
                 continue
@@ -787,9 +856,15 @@ def _log_coverage_audit(
     Merges any same-tick in-memory `extra_races` / `extra_settlements` without extra Firestore reads
     so freshly settled docs are always reflected accurately in the audit summary.
     """
-    races = list(store.list_collection("races"))
-    meetings = store.list_collection("meetings")
-    settlements = list(store.list_collection("settlements"))
+    def _list_all(coll: str) -> List[Dict[str, Any]]:
+        try:
+            return list(store.list_collection(coll, limit=5000))
+        except TypeError:
+            return list(store.list_collection(coll))
+
+    races = _list_all("races")
+    meetings = _list_all("meetings")
+    settlements = _list_all("settlements")
 
     if extra_races:
         race_idx = {str(r.get("race_id")): i for i, r in enumerate(races) if isinstance(r, dict) and r.get("race_id")}

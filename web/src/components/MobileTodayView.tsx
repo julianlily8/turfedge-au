@@ -355,6 +355,9 @@ export function MobileTodayView({
                         ${dayRecap.biggestFirmingWinner.openingWin.toFixed(2)} → $
                         {dayRecap.biggestFirmingWinner.liveWin.toFixed(2)} (+
                         {dayRecap.biggestFirmingWinner.movePct.toFixed(0)}%)
+                        {dayRecap.biggestFirmingWinner.sp
+                          ? ` · SP $${dayRecap.biggestFirmingWinner.sp.toFixed(2)}`
+                          : ''}
                       </div>
                     </button>
                   )}
@@ -579,7 +582,7 @@ export function MobileTodayView({
                               title={edgeTooltip}
                               className="shrink-0 rounded bg-[var(--rated-bg)] px-2 py-0.5 text-xs font-bold tabular-nums text-[var(--rated-text)]"
                             >
-                              +{Math.round(item.edgePct)}% edge
+                              +{Math.round(item.edgePct)}% vs no-vig
                             </span>
                           </button>
                         ))}

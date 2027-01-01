@@ -346,7 +346,7 @@ export function FullFormCard({
         {sm.hasData && sm.normT !== null ? (
           <div className="mt-2.5">
             <div className="relative h-2.5 w-full rounded-full border border-[var(--hairline)] bg-[var(--surface-band)]">
-              {[20, 40, 60, 80].map((tick) => (
+              {[25, 50, 75].map((tick) => (
                 <span
                   key={tick}
                   style={{ left: `${tick}%` }}
@@ -362,12 +362,19 @@ export function FullFormCard({
                 className="absolute top-1/2 h-3.5 w-3.5 -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white bg-[#E05A2B] shadow-sm"
               />
             </div>
-            <div className="mt-1 flex justify-between text-[9.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-              <span>Back</span>
-              <span className="hidden sm:inline">Off Mid</span>
-              <span>Midfield</span>
-              <span className="hidden sm:inline">Off Pace</span>
-              <span>Lead</span>
+            <div
+              data-testid="speedmap-label-grid"
+              className="mt-1 grid grid-cols-5 text-[9.5px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]"
+            >
+              <span className="text-left">Back</span>
+              <span className="text-center">
+                <span className="hidden sm:inline">Off Mid</span>
+              </span>
+              <span className="text-center">Midfield</span>
+              <span className="text-center">
+                <span className="hidden sm:inline">Off Pace</span>
+              </span>
+              <span className="text-right">Lead</span>
             </div>
           </div>
         ) : (

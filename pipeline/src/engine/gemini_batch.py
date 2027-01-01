@@ -691,6 +691,7 @@ class GeminiBatchAnalyzer:
         *,
         used_meeting_openers: Optional[set] = None,
         enforce_no_cliches: bool = True,
+        extra_allowed_runner: Optional[Dict[str, Any]] = None,
     ) -> List[str]:
         """
         Return structured rejection reason codes for a candidate `race_preview` (empty list = VALID).
@@ -726,7 +727,14 @@ class GeminiBatchAnalyzer:
             return reasons
 
         top4_set = set(top4_nums)
-        extras = sorted({n for n in mentioned if n not in top4_set})
+        extra_num = (
+            int(extra_allowed_runner.get("runner_number") or 0)
+            if isinstance(extra_allowed_runner, dict)
+            else 0
+        )
+        has_extra = extra_num > 0 and extra_num not in top4_set
+        allowed_set = top4_set | ({extra_num} if has_extra else set())
+        extras = sorted({n for n in mentioned if n not in allowed_set})
         if extras:
             reasons.append(f"extra_non_top4_numbers:{extras}")
 
@@ -738,7 +746,8 @@ class GeminiBatchAnalyzer:
         if dups:
             reasons.append(f"duplicate_runner_mentions:{dups}")
 
-        if not extras and not missing and not dups and mentioned != top4_nums:
+        expected_orders = [top4_nums] + ([top4_nums + [extra_num]] if has_extra else [])
+        if not extras and not missing and not dups and mentioned not in expected_orders:
             reasons.append(f"wrong_top4_order:{mentioned}!={top4_nums}")
 
         top1_num = top4_nums[0]
@@ -764,6 +773,8 @@ class GeminiBatchAnalyzer:
             for r in top4_runners[:4]
             if int(r.get("runner_number") or 0) > 0
         }
+        if has_extra and isinstance(extra_allowed_runner, dict):
+            runner_by_num[extra_num] = extra_allowed_runner
         for seg_num, seg_txt in _extract_runner_segments(txt):
             r_obj = runner_by_num.get(seg_num)
             if not r_obj:
@@ -796,6 +807,7 @@ class GeminiBatchAnalyzer:
         *,
         used_meeting_openers: Optional[set] = None,
         enforce_no_cliches: bool = True,
+        extra_allowed_runner: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Backwards-compatible boolean wrapper around `get_race_preview_rejection_reasons`."""
         return len(
@@ -804,6 +816,7 @@ class GeminiBatchAnalyzer:
                 top4_runners,
                 used_meeting_openers=used_meeting_openers,
                 enforce_no_cliches=enforce_no_cliches,
+                extra_allowed_runner=extra_allowed_runner,
             )
         ) == 0
 
@@ -1003,7 +1016,7 @@ class GeminiBatchAnalyzer:
             f"You are an experienced Australian thoroughbred form analyst writing race-by-race Top 4 previews for {meeting_name}.\n"
             "MANDATORY HARD RULES:\n"
             "1. Each race provides `locked_top4_in_order` (Rank 1 -> Rank 2 -> Rank 3 -> Rank 4) with factual form cards (`last_start`, `splits`, `barrier`, `weight_carried`, `apprentice_claim_kg`, `speedmap`, `market_move`, `verified_media`). Discuss ALL 4 horses in EXACT 1 -> 2 -> 3 -> 4 order. ONLY `pick_rank: 1` (`is_top_selection: true`) is the top selection — NEVER frame Rank 2, 3, or 4 as the top pick, horse to beat, or standout.\n"
-            "2. ALWAYS write each horse using its exact `token` (e.g. `#11 Duomo`). NEVER write `#tab`, NEVER repeat any `#N` horse twice, and NEVER mention any horse outside `locked_top4_in_order`.\n"
+            "2. ALWAYS write each horse using its exact `token` (e.g. `#11 Duomo`). NEVER write `#tab`, NEVER repeat any `#N` horse twice, and NEVER mention any horse outside `locked_top4_in_order` (unless `value_top_pick` is provided, in which case you may note `value_top_pick` briefly at the very end after the 4 Top-4 horses without framing it as Rank #1).\n"
             "3. ZERO STOCK CLICHÉS (HARD BAN): NEVER use 'sets the standard', 'main danger', 'next best', 'keep safe', 'rounds out', 'one to beat', 'horse to beat', 'clear standout', 'hard to beat', 'hardest to beat', 'in the mix', 'clearly on top', 'value play', 'is the top pick', 'gets the nod on top', or 'takes top billing'. Instead of 'one to beat', cite the top pick's form or map edge (e.g. 'brings the strongest recent form', 'maps ideally to strike'); instead of 'in the mix', write 'a genuine threat' or 'firmly in calculations'; for the 4th selection, write 'completes the quartet', 'fills out the top four', or 'holds place claims' (NEVER 'rounds out').\n"
             "4. GROUND EVERY CLAIM IN THE PROVIDED FACT CARD: Cite real last-start wins/close margins, track/distance/wet splits, weight/claim relief, map/barrier setup, prep stage, or genuine firming moves. Vary your opening verb and sentence structure on EVERY race across the card. If `do_not_praise_class_drop` is true, NEVER praise a class drop for a horse beaten out of sight. If `do_not_call_consistent` is true, NEVER use 'consistent', 'consistently', or 'consistency' for that runner (even if `form_comment` or `ai_note` does) — NEVER call a runner 'consistent' if any of its last 4 runs finished outside the top 4. NEVER claim a horse won, placed in, or contested a specific historic/named feature race (e.g. a past Cup, Derby, Oaks, Guineas, or Stakes from earlier seasons) unless that exact result is explicitly present in the provided runner fact card.\n"
             "5. Write 3-4 crisp, natural Australian racing sentences per race (NO markdown `**`, NO em-dash fragment stitching, NO modelling jargon like 'Rating X/100', 'Bayes', 'EV', 'no-vig', or 'rated $X'). Match each runner's `sex_pronouns` strictly (`G/C/H` = he/his/debutant; `F/M` = she/her/debutante).\n"
@@ -1062,6 +1075,7 @@ class GeminiBatchAnalyzer:
             chunk = races[i : i + chunk_size]
             compact_payload = []
             top4_by_rid: Dict[str, List[Dict[str, Any]]] = {}
+            extra_by_rid: Dict[str, Optional[Dict[str, Any]]] = {}
             for race in chunk:
                 rid = str(race.get("race_id") or "")
                 active = [r for r in (race.get("scored_runners") or []) if not r.get("is_scratched")]
@@ -1069,19 +1083,32 @@ class GeminiBatchAnalyzer:
                 if not rid or len(top4) < 2:
                     continue
                 top4_by_rid[rid] = top4
-                compact_payload.append(
-                    {
-                        "race_id": rid,
-                        "race_number": race.get("race_number"),
-                        "name": race.get("name"),
-                        "distance": race.get("distance"),
-                        "track_condition": race.get("track_condition"),
-                        "locked_top4_in_order": [
-                            _build_runner_preview_fact_card(r, idx + 1)
-                            for idx, r in enumerate(top4)
-                        ],
-                    }
+                top4_nums_set = {int(r.get("runner_number") or 0) for r in top4}
+                ws = race.get("win_selection") or {}
+                ws_rn = int(ws.get("runner_number") or 0) if (ws and not ws.get("skipped")) else 0
+                ws_extra = (
+                    next((r for r in active if int(r.get("runner_number") or 0) == ws_rn), None)
+                    if (ws_rn > 0 and ws_rn not in top4_nums_set)
+                    else None
                 )
+                extra_by_rid[rid] = ws_extra
+                race_item: Dict[str, Any] = {
+                    "race_id": rid,
+                    "race_number": race.get("race_number"),
+                    "name": race.get("name"),
+                    "distance": race.get("distance"),
+                    "track_condition": race.get("track_condition"),
+                    "locked_top4_in_order": [
+                        _build_runner_preview_fact_card(r, idx + 1)
+                        for idx, r in enumerate(top4)
+                    ],
+                }
+                if ws_extra is not None:
+                    v_card = _build_runner_preview_fact_card(ws_extra, 0)
+                    v_card["is_top_selection"] = False
+                    v_card["role"] = "value_top_pick_outside_top4"
+                    race_item["value_top_pick"] = v_card
+                compact_payload.append(race_item)
             if not compact_payload:
                 continue
 
@@ -1102,15 +1129,18 @@ class GeminiBatchAnalyzer:
                 rid = str(race.get("race_id") or "")
                 cand = by_rid.get(rid, "")
                 top4 = top4_by_rid.get(rid, [])
+                ws_extra = extra_by_rid.get(rid)
                 if not cand:
                     race["race_preview"] = None
                     continue
-                normalized_cand, applied_repairs = self.normalize_race_preview_candidate(cand, top4)
+                norm_runners = top4 + ([ws_extra] if ws_extra is not None else [])
+                normalized_cand, applied_repairs = self.normalize_race_preview_candidate(cand, norm_runners)
                 reasons = self.get_race_preview_rejection_reasons(
                     normalized_cand,
                     top4,
                     used_meeting_openers=used_meeting_openers,
                     enforce_no_cliches=True,
+                    extra_allowed_runner=ws_extra,
                 )
                 if not reasons:
                     race["race_preview"] = normalized_cand

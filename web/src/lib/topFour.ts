@@ -1802,7 +1802,12 @@ export function buildUnifiedRacePreview(
   }
   const p4 = filteredTopFour[3];
   if (p4) {
-    const lead4 = SLOT_4_LEADS[(meetingHash + raceIdx * 7 + 3) % SLOT_4_LEADS.length];
+    let lead4: string = SLOT_4_LEADS[(meetingHash + raceIdx * 7 + 3) % SLOT_4_LEADS.length];
+    // Gate roughie/outsider phrasing strictly on odds >= $15.00
+    if ((p4.live_win ?? 0) < 15.0 && /\b(roughie|outsider|longer odds)\b/i.test(lead4)) {
+      const neutralSlot4Leads = SLOT_4_LEADS.filter((l) => !/\b(roughie|outsider|longer odds)\b/i.test(l));
+      lead4 = neutralSlot4Leads[(meetingHash + raceIdx * 7 + 3) % neutralSlot4Leads.length] || SLOT_4_LEADS[0];
+    }
     sentences.push(formatRunnerClause(lead4, p4, distinctAngles[3] || ''));
   }
 

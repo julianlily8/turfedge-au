@@ -20,6 +20,12 @@ MIN_FLEXI_PCT = 1.0
 UNIT_STAKE = 10.0
 SHORT_FAV_ODDS_THRESHOLD = 2.30
 TAB_EXOTIC_POOL_FACTOR = 0.79
+TAB_EXOTIC_POOL_FACTORS = {
+    "quinella": 0.84,
+    "exacta": 0.82,
+    "trifecta": 0.79,
+    "first4": 0.76,
+}
 
 # Minimum estimated $1 official dividend gates by exotic type
 MIN_EXOTIC_DIVIDEND = {
@@ -283,6 +289,7 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
     runners = race.get("scored_runners") or []
     if not runners:
         return {
+            "pricing_mode": pricing_mode,
             "win_selection": None,
             "top_10": [],
             "exotics": {"quinella": None, "exacta": None, "trifecta": None, "first4": None},
@@ -491,6 +498,7 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
                 exotics[ek]["passive_shadow"] = True
 
     return {
+        "pricing_mode": pricing_mode,
         "win_selection": win_selection,
         "top_10": top_10,
         "exotics": exotics,
@@ -590,16 +598,17 @@ def _build_single_exotic(
             "skip_reason": f"Skipped: Flexi {flexi_pct:.2f}% < {MIN_FLEXI_PCT:.1f}% AU operator minimum ({combos_count} combos)",
         }
 
+    pool_factor = TAB_EXOTIC_POOL_FACTORS.get(ex_key, TAB_EXOTIC_POOL_FACTOR)
     if unordered_pair:
         anchor_prob = _harville_quinella_prob(anchor_order[0], anchor_order[1], mkt_probs)
     else:
         anchor_prob = _harville_ordered_prob(anchor_order, mkt_probs)
-    est_anchor_div = round(TAB_EXOTIC_POOL_FACTOR / anchor_prob, 2)
+    est_anchor_div = round(pool_factor / anchor_prob, 2)
     effective_est_div = est_anchor_div
     if covered_combos:
         combo_divs = [
             round(
-                TAB_EXOTIC_POOL_FACTOR
+                pool_factor
                 / (
                     _harville_quinella_prob(combo[0], combo[1], mkt_probs)
                     if unordered_pair
@@ -682,8 +691,8 @@ def _build_exotics(runners: List[Dict[str, Any]]) -> Dict[str, Any]:
     mkt_probs = _normalized_market_probs(runners)
     live_win_map = {int(r["runner_number"]): float(r.get("live_win") or 0.0) for r in runners}
 
-    top1_live = live_win_map.get(nums[0], 0.0)
-    is_short_fav = bool(1.0 < top1_live < SHORT_FAV_ODDS_THRESHOLD)
+    top2_live = [live_win_map.get(rn, 0.0) for rn in nums[:2] if live_win_map.get(rn, 0.0) > 1.0]
+    is_short_fav = bool(top2_live and min(top2_live) < SHORT_FAV_ODDS_THRESHOLD)
 
     def _leg1_min_live(leg1_nums: List[int]) -> Optional[float]:
         valid = [live_win_map.get(rn, 0.0) for rn in leg1_nums if live_win_map.get(rn, 0.0) > 1.0]
@@ -800,17 +809,28 @@ def _build_multi_leg_ticket(
         r = race_by_num.get(int(rnum))
         if not r:
             return None
-        top_runners = (r.get("top_10") or [])[:max_picks_per_leg]
-        if not top_runners:
+        full_top10 = list(r.get("top_10") or [])
+        if not full_top10:
             return None
-        # Anchor with win_selection first if active & non-skipped in top_10, then remaining top p_model runners
+        # Anchor with win_selection first (searching full top_10 / scored_runners BEFORE slicing),
+        # then remaining top p_model runners up to max_picks_per_leg.
         ws = r.get("win_selection") or {}
         ws_rn = int(ws.get("runner_number") or 0) if (ws and not ws.get("skipped")) else 0
-        ordered_cands = list(top_runners)
+        ordered_cands = list(full_top10)
         if ws_rn > 0:
             ws_item = next((x for x in ordered_cands if int(x.get("runner_number") or 0) == ws_rn), None)
+            if ws_item is None:
+                ws_item = next(
+                    (
+                        x
+                        for x in (r.get("scored_runners") or [])
+                        if isinstance(x, dict) and not x.get("is_scratched") and int(x.get("runner_number") or 0) == ws_rn
+                    ),
+                    None,
+                )
             if ws_item is not None:
                 ordered_cands = [ws_item] + [x for x in ordered_cands if int(x.get("runner_number") or 0) != ws_rn]
+        ordered_cands = ordered_cands[:max_picks_per_leg]
         pick_count = 2 if float(ordered_cands[0]["probabilities"]["win"]) >= 0.30 else min(max_picks_per_leg, len(ordered_cands))
         selected = [int(x["runner_number"]) for x in ordered_cands[:pick_count]]
         total_combos *= len(selected)

@@ -96,14 +96,16 @@ export function DesktopModelView({
 
   const verdictSentence = useMemo(() => buildModelVerdictSentence(shadow), [shadow]);
   const brokenFeedCount = useMemo(
-    () => factorHealth.factors.filter((f) => f.coveragePct === 0 || f.isConstant).length,
+    () => factorHealth.factors.filter((f) => !f.isZeroed && (f.coveragePct === 0 || f.isConstant)).length,
     [factorHealth.factors]
   );
   const feedTelemetry = useMemo(() => {
-    const total = factorHealth.factors.length;
-    if (total === 0) return { total: 0, active: 0, lowOrNeutral: 0 };
-    const active = factorHealth.factors.filter((f) => f.coveragePct >= 20 && !f.isConstant).length;
-    return { total, active, lowOrNeutral: total - active };
+    const weighted = factorHealth.factors.filter((f) => !f.isZeroed);
+    const total = weighted.length;
+    if (total === 0) return { total: 0, active: 0, lowOrNeutral: 0, zeroedCount: factorHealth.factors.length };
+    const active = weighted.filter((f) => f.coveragePct >= 20 && !f.isConstant).length;
+    const zeroedCount = factorHealth.factors.length - total;
+    return { total, active, lowOrNeutral: total - active, zeroedCount };
   }, [factorHealth.factors]);
   const raceGoalPct = Math.min(100, Math.round((shadow.pairedCount / MODEL_SIGNIFICANCE_TARGET) * 100));
   const flippedAvgOdds = useMemo(
@@ -404,7 +406,11 @@ export function DesktopModelView({
                 />
               </div>
               <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                Solid line = {activeVerLabel} · Dashed line = frozen v1.0 ({shadow.pairedCount} same-race pairs)
+                Solid line = {activeVerLabel} · Dashed line = frozen v1.0 (
+                {shadow.skippedByLegacyCount > 0
+                  ? `${shadow.pairedCount} paired of ${shadow.totalStakedCurrentCount} settled — ${shadow.skippedByLegacyCount} skipped by old version`
+                  : `${shadow.pairedCount} same-race pairs`}
+                )
               </p>
             </div>
           </div>
@@ -643,7 +649,7 @@ export function DesktopModelView({
             <div className="text-[10.5px] text-[var(--ink-muted)]">
               {hygiene.clvSummary.positiveClvBspPct !== null
                 ? `${hygiene.clvSummary.positiveClvBspPct.toFixed(0)}% beat exchange BSP`
-                : 'Sync via local AU relay to populate BSP'}
+                : 'Unavailable from cloud CI (archived)'}
             </div>
           </div>
 
@@ -959,6 +965,7 @@ export function DesktopModelView({
                   <thead>
                     <tr className="border-b border-[var(--hairline)] bg-[var(--surface-band)]/75 text-[11px] font-semibold uppercase text-[var(--ink-muted)]">
                       <th className="px-3 py-2">Factor</th>
+                      <th className="px-3 py-2 text-right">Wt</th>
                       <th className="px-3 py-2 text-right">
                         <button
                           type="button"
@@ -1005,8 +1012,14 @@ export function DesktopModelView({
                   </thead>
                   <tbody className="divide-y divide-[var(--hairline)] tabular-nums">
                     {sortedFactors.map((f) => (
-                      <tr key={f.key} className="hover:bg-[var(--surface-band)]/50">
+                      <tr
+                        key={f.key}
+                        className={`hover:bg-[var(--surface-band)]/50 ${f.isZeroed ? 'opacity-65' : ''}`}
+                      >
                         <td className="px-3 py-2 font-semibold text-[var(--ink)]">{f.label}</td>
+                        <td className="px-3 py-2 text-right text-[11px] font-semibold text-[var(--ink-muted)]">
+                          {f.weight.toFixed(2)}%
+                        </td>
                         <td className="px-3 py-2 text-right">
                           <span className="font-semibold text-[var(--ink)]">
                             {f.coveragePct.toFixed(0)}%
@@ -1021,7 +1034,14 @@ export function DesktopModelView({
                             : '—'}
                         </td>
                         <td className="px-3 py-2">
-                          {f.isConstant ? (
+                          {f.isZeroed ? (
+                            <span
+                              data-testid="zeroed-factor-badge"
+                              className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
+                            >
+                              Zeroed (v2.0)
+                            </span>
+                          ) : f.isConstant ? (
                             <span
                               data-testid="constant-factor-badge"
                               className="inline-flex items-center gap-1 rounded border border-[var(--brand-coral)]/50 bg-[var(--value-tint)] px-1.5 py-0.5 text-[10px] font-bold text-[var(--brand-coral-text)]"

@@ -99,16 +99,17 @@ def _compute_win_dead_heat_count(results: List[Dict[str, Any]]) -> int:
 
 def _compute_places_paid(race: Dict[str, Any], active_runners_count: int) -> int:
     """
-    AU standard place eligibility:
+    AU standard TAB place eligibility:
       - <= 4 active runners -> 0 (Win-only; skip Place/Each-Way)
-      - 5..7 active runners -> 2 place dividends (honoring official `positions_paid` if <= 2)
+      - 5..7 active runners -> 2 place dividends, EXCEPT when official `positions_paid == 3`
+        (AU TAB still pays 3 places when 8+ declared starters are reduced to 5..7 by late scratchings)
       - >= 8 active runners -> 3 place dividends (honoring official `positions_paid` if explicitly 2)
     """
     if active_runners_count <= 4:
         return 0
     raw_pp = int(race.get("positions_paid") or 0)
     if active_runners_count <= 7:
-        if raw_pp in (1, 2):
+        if raw_pp in (1, 2, 3):
             return raw_pp
         return 2
     if raw_pp in (2, 3):
@@ -835,11 +836,13 @@ def settle_race(
                 recorded_tote_sp = 0.0
                 tote_sp_source = None
 
-            used_tote_div = tote_div > 1.0
+            # Settle primary win_all on Fixed SP (matching tote_sp & clv_sp_pct), falling back to
+            # One-Pool Tote (best_tote_win) only when Fixed SP is absent.
+            used_tote_div = (closing_sp_val <= 1.0) and (tote_div > 1.0)
             sp_div = (
-                tote_div
-                if used_tote_div
-                else (closing_sp_val if closing_sp_val > 1.0 else float(win_sel.get("live_price") or win_sel.get("opening_price") or 0.0))
+                closing_sp_val
+                if closing_sp_val > 1.0
+                else (tote_div if tote_div > 1.0 else float(win_sel.get("live_price") or win_sel.get("opening_price") or 0.0))
             )
 
             bsp_entry = bsp_lookup.get(normalize_horse_name(win_sel.get("name") or ""))
@@ -1114,10 +1117,20 @@ def settle_race(
         or "Steady"
     )
 
+    pricing_mode = str(
+        race.get("pricing_mode")
+        or (
+            "convex_log_pool"
+            if model_version == "v2.0"
+            else ("benter_log_pool" if model_version == "v1.2" else "legacy_72_28")
+        )
+    )
+
     settlement_doc: Dict[str, Any] = {
         "settlement_id": race["race_id"],
         "kind": "race",
         "model_version": model_version,
+        "pricing_mode": pricing_mode,
         "race_id": race["race_id"],
         "date": race.get("date"),
         "meeting_slug": race.get("meeting_slug"),

@@ -58,7 +58,7 @@ describe('Formline plain-English helpers & deterministic silks', () => {
         'Track shift (Wet -> Dry) reset at R3 · From 4 race(s): Pace=Neutral (2 on-pace / 1 closers) | Rail/Draw=Inside (3 inside / 0 wide)'
       )
     ).toBe(
-      'Dried out at R3 (4 races since): Even pace so far (2 on-pace, 1 closer) · Inside barriers favoured (3 inside, 0 wide)'
+      'Dried out at R3 (4 races on new rating): Even pace so far (2 on-pace, 1 closer) · Inside barriers favoured (3 inside, 0 wide)'
     );
 
     expect(
@@ -66,7 +66,7 @@ describe('Formline plain-English helpers & deterministic silks', () => {
         'Track shift (Wet -> Dry) reset at R3; From 6 race(s): Pace=Neutral (0 on-pace / 0 closers) | Rail/Draw=Inside (5 inside / 0 wide)'
       )
     ).toBe(
-      'Dried out at R3 (6 races since): Even pace so far (midfield/mixed winners) · Inside barriers favoured (5 inside, 0 wide)'
+      'Dried out at R3 (6 races on new rating): Even pace so far (midfield/mixed winners) · Inside barriers favoured (5 inside, 0 wide)'
     );
 
     expect(
@@ -278,6 +278,8 @@ describe('Formline plain-English helpers & deterministic silks', () => {
       overroundPct: 120.5,
       isModelLean: true,
       edgePct: 14.2,
+      trueEvPct: 5.0,
+      isPositiveEv: true,
       fairOdds: 3.6,
     };
     expect(getRunnerSingleTag(narrowOpenings, null, strongLean)).toMatchObject({

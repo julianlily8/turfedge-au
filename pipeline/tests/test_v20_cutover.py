@@ -289,14 +289,14 @@ def test_dead_heat_win_and_place_divisors_and_small_field_each_way():
     assert wa["minutes_to_jump"] == 12.5
     assert wa["clv_sp_pct"] == compute_clv_pct(wa["live_price"], 6.0)
 
-    # With declared Tote Win div ($3.10 already divided by tote), Tote return is NOT divided a second time,
-    # while BSP IS still divided by 2!
+    # When Fixed SP is absent and Tote Win div ($3.10 already divided by tote) is declared,
+    # Tote return is NOT divided a second time, while BSP IS still divided by 2!
     settled_tote = settle_race(
         race,
         results=results_dh2,
         dividends={"best_tote_win": {str(pick_rn): 3.10}, "best_tote_place": {str(pick_rn): 1.60}},
         bsp_lookup={pick_name: {"win_bsp": 6.4, "place_bsp": 2.2}},
-        final_sp_by_runner={str(pick_rn): 6.0},
+        final_sp_by_runner={},
     )
     assert settled_tote["win_all"]["return"] == 31.0  # $10 * $3.10 as declared
     assert settled_tote["win_all"]["bsp_return"] == 32.0  # BSP still divided by 2

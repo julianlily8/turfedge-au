@@ -336,19 +336,42 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
 
           {noVigEdge && (
             <div
-              title="Compares our rated price to the market after removing bookie margin"
+              data-testid="drawer-ev-strip"
+              title="Compares our rated price to both the margin-removed market fair price (vs no-vig) and raw live bookmaker odds (True EV = p_rated × live_win − 1)"
               className="mt-1.5 flex flex-wrap items-center justify-between gap-2 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5 text-[11px] text-[var(--ink-muted)] tabular-nums"
             >
-              <span>
-                vs. market (margin removed,{' '}
-                <strong className="text-[var(--ink)]">${noVigEdge.fairOdds.toFixed(2)}</strong>):{' '}
-                <strong className={noVigEdge.isModelLean ? 'text-[var(--rated-text)]' : 'text-[var(--ink)]'}>
-                  {noVigEdge.edgePct > 0 ? '+' : ''}
-                  {noVigEdge.edgePct.toFixed(1)}%
-                </strong>
+              <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                <span>
+                  vs. no-vig (fair{' '}
+                  <strong className="text-[var(--ink)]">${noVigEdge.fairOdds.toFixed(2)}</strong>):{' '}
+                  <strong className={noVigEdge.isModelLean ? 'text-[var(--rated-text)]' : 'text-[var(--ink)]'}>
+                    {noVigEdge.edgePct > 0 ? '+' : ''}
+                    {noVigEdge.edgePct.toFixed(1)}%
+                  </strong>
+                </span>
+                <span aria-hidden="true">·</span>
+                <span data-testid="drawer-true-ev">
+                  EV{' '}
+                  <strong
+                    className={
+                      noVigEdge.isPositiveEv
+                        ? 'text-[var(--pos)]'
+                        : noVigEdge.trueEvPct < 0
+                        ? 'text-[var(--neg)]'
+                        : 'text-[var(--ink)]'
+                    }
+                  >
+                    {noVigEdge.trueEvPct > 0 ? '+' : ''}
+                    {noVigEdge.trueEvPct.toFixed(1)}%
+                  </strong>
+                </span>
               </span>
               <span className="text-[10px] text-[var(--ink-muted)]/85">
-                {noVigEdge.isModelLean ? 'Shorter than market' : 'Market comparison'}
+                {noVigEdge.isPositiveEv
+                  ? '+EV vs live odds'
+                  : noVigEdge.isModelLean
+                  ? 'Rated shorter than no-vig market'
+                  : 'Market comparison'}
               </span>
             </div>
           )}
@@ -376,6 +399,7 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
               raceDateIso={raceDateIso}
               maxStarts={10}
               showHeader
+              hideClassInfoIcon
             />
           </section>
 

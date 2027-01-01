@@ -33,6 +33,8 @@ interface RecentStartsListProps {
   singleLineDesktop?: boolean;
   /** Enable Sportsbet-style expandable inset detail rows + View Long Form footer */
   expandableDetails?: boolean;
+  /** Suppress inline `?` InfoPopover buttons on compact drawer rows */
+  hideClassInfoIcon?: boolean;
 }
 
 interface DetailCell {
@@ -150,6 +152,7 @@ export function RecentStartsList({
   showHeader = false,
   singleLineDesktop = false,
   expandableDetails = false,
+  hideClassInfoIcon = false,
 }: RecentStartsListProps) {
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
   const [showAllStored, setShowAllStored] = useState<boolean>(false);
@@ -364,7 +367,7 @@ export function RecentStartsList({
                                     {restrictionPills.classPill}
                                   </span>
                                 )}
-                                {!(expandableDetails && hasDetailCells) && restrictionPills.tooltip && (
+                                {!hideClassInfoIcon && !(expandableDetails && hasDetailCells) && restrictionPills.tooltip && (
                                   <InfoPopover
                                     label="Class condition explained"
                                     content={restrictionPills.tooltip}

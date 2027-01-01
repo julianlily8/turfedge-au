@@ -523,9 +523,10 @@ export function buildMeetingSnapshots(
         : null;
 
     const bias = m.meeting_bias || mRaces[mRaces.length - 1]?.meeting_bias;
+    const isMeetingComplete = upcoming.length === 0 && resulted.length > 0;
     const biasSummary =
       bias && bias.sample_size > 0 && bias.summary && !/no earlier/i.test(bias.summary)
-        ? formatPlainBiasSummary(bias.summary)
+        ? formatPlainBiasSummary(bias.summary, { isComplete: isMeetingComplete })
         : null;
 
     // Surface real #23 Podcast / YouTube preview mentions from stored runner audits (unclipped full text)
@@ -554,13 +555,18 @@ export function buildMeetingSnapshots(
       }
     }
 
+    const latestRaceRail = [...mRaces]
+      .reverse()
+      .find((r) => typeof r.rail_position === 'string' && r.rail_position.trim().length > 0)
+      ?.rail_position;
+
     out.push({
       meetingSlug: m.meeting_slug,
       displayName: m.display_name || m.name,
       state: m.state || '',
       tier: m.tier,
       trackCondition: formatTrackCondition(m.track_condition || mRaces[0]?.track_condition),
-      railPosition: formatRailPosition(m.rail_position || mRaces[0]?.rail_position),
+      railPosition: formatRailPosition(latestRaceRail || m.rail_position || mRaces[0]?.rail_position),
       weatherLine: weatherBits.join(' · ') || 'Weather TBC',
       windEffect,
       biasSummary,
@@ -623,11 +629,13 @@ export function buildDayRecap(races: RaceDoc[]): DayRecapSummary {
     const winnerNums = new Set(winners.map((w) => w.runner_number));
     const top3Nums = new Set((r.results || []).filter((res) => res.position <= 3).map((x) => x.runner_number));
 
-    const top1: ScoredRunner | undefined = getTopFourRunners(r.scored_runners || [])[0];
-    if (top1) {
+    const topPickNum = r.win_selection
+      ? getActiveWinSelectionRunnerNumber(r)
+      : (getTopFourRunners(r.scored_runners || [])[0]?.runner_number ?? null);
+    if (topPickNum !== null) {
       topPickTotal += 1;
-      if (winnerNums.has(top1.runner_number)) topPickWins += 1;
-      if (top3Nums.has(top1.runner_number)) topPickPlaces += 1;
+      if (winnerNums.has(topPickNum)) topPickWins += 1;
+      if (top3Nums.has(topPickNum)) topPickPlaces += 1;
     }
 
     const edges = computeRaceNoVigEdges(r.scored_runners || []);
@@ -715,9 +723,13 @@ function summarizeMeetingBiasChip(m: MeetingSnapshot): { label: string; hasBias:
   if (m.biasSummary && m.biasSummary.trim()) {
     const low = m.biasSummary.toLowerCase();
     const bits: string[] = [];
-    if (low.includes('on-pace')) bits.push('On-pace favoured');
-    else if (low.includes('backmarkers')) bits.push('Backmarkers favoured');
-    else if (low.includes('even pace')) bits.push('Even pace');
+    if (low.includes('even pace') || low.includes('pace=neutral') || low.includes('neutral pace')) {
+      bits.push('Even pace');
+    } else if (low.includes('on-pace')) {
+      bits.push('On-pace favoured');
+    } else if (low.includes('backmarkers') || low.includes('swoopers')) {
+      bits.push('Backmarkers favoured');
+    }
     if (low.includes('inside barriers')) bits.push('Inside draw');
     else if (low.includes('wide barriers')) bits.push('Wide draw');
     if (bits.length > 0) return { label: bits.join(' · '), hasBias: true };

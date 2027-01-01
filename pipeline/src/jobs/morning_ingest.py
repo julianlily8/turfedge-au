@@ -796,7 +796,9 @@ def run_morning_ingest(
         # Price all fetched events BEFORE generating post-pricing Top 4 race previews
         priced_by_id: Dict[str, Dict[str, Any]] = {}
         for ev in fetched_events:
-            priced_by_id[ev["race_id"]] = price_and_generate_bets(ev)
+            p_res = price_and_generate_bets(ev)
+            priced_by_id[ev["race_id"]] = p_res
+            ev["win_selection"] = p_res.get("win_selection")
 
         if fetched_events:
             prev_meta = gemini.generate_post_pricing_previews(meeting["display_name"], fetched_events)
@@ -813,6 +815,7 @@ def run_morning_ingest(
                 "race_id": race_id,
                 "date": date_str,
                 "model_version": resolve_model_version_for_date(date_str),
+                "pricing_mode": pricing.get("pricing_mode"),
                 "meeting_id": meeting["meeting_id"],
                 "meeting_slug": slug,
                 "meeting_name": meeting["display_name"],
@@ -857,10 +860,21 @@ def run_morning_ingest(
                 "ingested_at": (existing or {}).get("ingested_at") or now_iso,
                 "updated_at": now_iso,
             }
-            active_top4 = [r for r in (ev.get("scored_runners") or []) if not r.get("is_scratched")][:4]
+            active_scored = [r for r in (ev.get("scored_runners") or []) if not r.get("is_scratched")]
+            active_top4 = active_scored[:4]
+            ws_rn_p = int((pricing.get("win_selection") or {}).get("runner_number") or 0)
+            ws_extra_p = (
+                next((r for r in active_scored if int(r.get("runner_number") or 0) == ws_rn_p), None)
+                if (ws_rn_p > 0 and not (pricing.get("win_selection") or {}).get("skipped") and ws_rn_p not in {int(r.get("runner_number") or 0) for r in active_top4})
+                else None
+            )
             preview_val = ev.get("race_preview")
             if not preview_val and existing and existing.get("race_preview"):
-                if gemini.validate_race_preview_against_top4(str(existing["race_preview"]), active_top4):
+                if gemini.validate_race_preview_against_top4(
+                    str(existing["race_preview"]),
+                    active_top4,
+                    extra_allowed_runner=ws_extra_p,
+                ):
                     preview_val = existing["race_preview"]
             race_doc["race_preview"] = preview_val or None
             store.set_doc("races", race_id, race_doc, merge=True)

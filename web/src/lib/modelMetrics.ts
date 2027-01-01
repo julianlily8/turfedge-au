@@ -12,6 +12,9 @@ export interface RunnerNoVigEdge {
   fairOdds: number;
   pModel: number;
   edgePct: number;
+  /** True Betting EV against live bookmaker odds: (pModel * live_win - 1) * 100 */
+  trueEvPct: number;
+  isPositiveEv: boolean;
   probDiffPp: number;
   overroundPct: number;
   isModelLean: boolean;
@@ -46,6 +49,8 @@ export function computeRaceNoVigEdges(runners: ScoredRunner[] = []): Map<number,
 
     const fairOdds = Math.round((1 / pNoVig) * 100) / 100;
     const edgePct = Math.round(((pModel / pNoVig) - 1) * 1000) / 10;
+    const trueEvPct = Math.round(((pModel * r.live_win) - 1) * 1000) / 10;
+    const isPositiveEv = trueEvPct > 0;
     const probDiffPp = Math.round((pModel - pNoVig) * 1000) / 10;
     const isModelLean =
       pNoVig >= MODEL_LEAN_MIN_NO_VIG_PROB && edgePct >= MODEL_LEAN_MIN_EDGE_PCT;
@@ -56,6 +61,8 @@ export function computeRaceNoVigEdges(runners: ScoredRunner[] = []): Map<number,
       fairOdds,
       pModel,
       edgePct,
+      trueEvPct,
+      isPositiveEv,
       probDiffPp,
       overroundPct,
       isModelLean,

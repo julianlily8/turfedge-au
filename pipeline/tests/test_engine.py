@@ -4436,7 +4436,7 @@ def test_same_pool_fixed_sp_and_recent_history_v12_sanitizer():
     from pipeline.scripts.backfill_recent_history_v12 import sanitize_recent_history_rows
     from pipeline.scripts.backfill_tote_sp import _resolve_consistent_sp
 
-    # 1. Winning pick: tote_sp uses Fixed SP (3.40) for same-pool CLV while settled_odds/profit stay on One Pool div (3.00)
+    # 1. Winning pick: unified Fixed SP (3.40) settles win_all & CLV while preserving one_pool_win_div (3.00)
     race = _sample_race(field_size=6)
     race["date"] = "2026-12-26"
     race["model_version"] = "v1.2"
@@ -4457,9 +4457,9 @@ def test_same_pool_fixed_sp_and_recent_history_v12_sanitizer():
     assert wa["tote_sp"] == 3.40
     assert wa["tote_sp_source"] == "fixed_sp"
     assert wa["one_pool_win_div"] == 3.00
-    assert wa["settled_odds"] == 3.00
-    assert wa["return"] == 30.0
-    assert wa["profit"] == 20.0
+    assert wa["settled_odds"] == 3.40
+    assert wa["return"] == 34.0
+    assert wa["profit"] == 24.0
 
     # 2. Backfill resolver aligns prior One Pool winner tote_sp to Fixed SP while preserving one_pool_win_div
     sp, src, op = _resolve_consistent_sp(
