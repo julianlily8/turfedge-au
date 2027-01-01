@@ -42,8 +42,10 @@ def run_refresh_race_previews(
             "meetings_count": 0,
             "races_scanned": 0,
             "previews_valid": 0,
+            "previews_repaired": 0,
             "previews_rejected": 0,
             "previews_cleared": 0,
+            "repair_reasons": {},
             "rejection_reasons": {},
             "patches_prepared": 0,
             "patches_written": 0,
@@ -66,8 +68,10 @@ def run_refresh_race_previews(
     patches: List[Tuple[str, str, Dict[str, Any]]] = []
     samples: List[Dict[str, Any]] = []
     valid_total = 0
+    repaired_total = 0
     rejected_total = 0
     cleared_total = 0
+    repair_reasons: Dict[str, int] = {}
     rejection_reasons: Dict[str, int] = {}
 
     for (d, m_name), m_races in sorted(by_meeting.items()):
@@ -80,7 +84,10 @@ def run_refresh_race_previews(
         else:
             meta = gemini.generate_post_pricing_previews(m_name, m_races_sorted)
             valid_total += int(meta.get("previews_valid") or 0)
+            repaired_total += int(meta.get("previews_repaired") or 0)
             rejected_total += int(meta.get("previews_rejected") or 0)
+            for rk, rv in (meta.get("repair_reasons") or {}).items():
+                repair_reasons[rk] = repair_reasons.get(rk, 0) + int(rv)
             for rk, rv in (meta.get("rejection_reasons") or {}).items():
                 rejection_reasons[rk] = rejection_reasons.get(rk, 0) + int(rv)
 
@@ -114,8 +121,10 @@ def run_refresh_race_previews(
         "meetings_count": len(by_meeting),
         "races_scanned": len(target_races),
         "previews_valid": valid_total,
+        "previews_repaired": repaired_total,
         "previews_rejected": rejected_total,
         "previews_cleared": cleared_total,
+        "repair_reasons": repair_reasons,
         "rejection_reasons": rejection_reasons,
         "patches_prepared": len(patches),
         "patches_written": written,

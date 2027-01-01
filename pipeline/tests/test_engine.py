@@ -6784,6 +6784,66 @@ def test_rsi_cycle3_preview_prevalidation_normalizer_and_telemetry(monkeypatch, 
     assert "gender_pronoun_fix:#6(E)" in rep_ent
     assert "talented entire who arrives as a debutant after he trialled sharply." in norm_ent
 
+    # 6. Cycle 3.1: positive wording nudge for 'one to beat' / 'in the mix' in prompt (while validator keeps both banned)
+    #    and `refresh_race_previews` summary forwards `previews_repaired` + `repair_reasons`
+    from pipeline.scripts import refresh_race_previews as rrp
+
+    assert "Instead of 'one to beat'" in prompt_txt
+    assert "instead of 'in the mix'" in prompt_txt
+    cliche_otb = (
+        "#12 Cosmic Awe is the one to beat after a strong Geelong run. "
+        "#4 Brandon Bay is firmly in the mix from gate three. "
+        "#7 Harbour Mist owns strong track splits, while #2 Riverstone holds place claims."
+    )
+    norm_otb, rep_otb = GeminiBatchAnalyzer.normalize_race_preview_candidate(cliche_otb, top4_morn)
+    assert rep_otb == []
+    reasons_otb = GeminiBatchAnalyzer.get_race_preview_rejection_reasons(norm_otb, top4_morn)
+    assert "banned_cliche:one to beat" in reasons_otb
+    assert "banned_cliche:in the mix" in reasons_otb
+
+    # Missing API key early return includes `previews_repaired` and `repair_reasons`
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    res_nokey = rrp.run_refresh_race_previews(start="2026-12-31", end="2026-12-31", apply_mode=False, clear_only=False)
+    assert res_nokey["previews_repaired"] == 0
+    assert res_nokey["repair_reasons"] == {}
+
+    # Normal dry-run aggregates `previews_repaired` and `repair_reasons` into summary JSON
+    class _StubGemini:
+        is_configured = True
+
+        def generate_post_pricing_previews(self, meeting_name, m_races):
+            m_races[0]["race_preview"] = norm_ro
+            return {
+                "used_gemini": True,
+                "previews_valid": 1,
+                "previews_repaired": 1,
+                "previews_rejected": 0,
+                "repair_reasons": {"cliche_swap:rounds_out": 1},
+                "rejection_reasons": {},
+            }
+
+    stub_races = [
+        {
+            "race_id": "morn-r2",
+            "date": "2026-12-31",
+            "meeting_name": "Mornington",
+            "race_number": 2,
+            "status": "Final",
+            "race_preview": None,
+            "scored_runners": top4_morn,
+        }
+    ]
+    monkeypatch.setattr(rrp, "GeminiBatchAnalyzer", lambda: _StubGemini())
+    monkeypatch.setattr(rrp, "load_collections", lambda **kw: ([], stub_races, [], None))
+    res_ok = rrp.run_refresh_race_previews(start="2026-12-31", end="2026-12-31", apply_mode=False, clear_only=False)
+    assert res_ok["status"] == "ok"
+    assert res_ok["previews_valid"] == 1
+    assert res_ok["previews_repaired"] == 1
+    assert res_ok["repair_reasons"] == {"cliche_swap:rounds_out": 1}
+    assert res_ok["previews_rejected"] == 0
+    assert res_ok["patches_written"] == 0
+
+
 
 
 
