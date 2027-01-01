@@ -18,6 +18,7 @@ import {
 } from '../lib/modelDiagnostics';
 import { DesktopModelView } from './DesktopModelView';
 import { MobileModelView } from './MobileModelView';
+import { useIsMdUp } from '../lib/useIsMdUp';
 
 interface Props {
   settlements: SettlementDoc[];
@@ -31,23 +32,6 @@ interface Props {
   isDark?: boolean;
   onOpenRace?: (date: string, meetingSlug: string, raceId?: string) => void;
   onNavigateResults?: () => void;
-}
-
-function useIsMdUp(): boolean {
-  const [isMdUp, setIsMdUp] = useState<boolean>(() =>
-    typeof window !== 'undefined' && window.matchMedia
-      ? window.matchMedia('(min-width: 768px)').matches
-      : true
-  );
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(min-width: 768px)');
-    const onChange = (e: MediaQueryListEvent) => setIsMdUp(e.matches);
-    setIsMdUp(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-  return isMdUp;
 }
 
 export function TabModel({

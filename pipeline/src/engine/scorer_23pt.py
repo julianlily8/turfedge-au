@@ -32,13 +32,13 @@ STRICT_TEXT_FACTORS = {
 }
 
 WET_SIRES = {
-    "so you think", "savabeel", "proisir", "ocean park", "d confiable", "shamus award",
-    "dunn", "reliable man", "shocking", "tarzino", "almanzor", "pierro", "street boss",
+    "so you think", "savabeel", "proisir", "ocean park", "d'argento", "shamus award",
+    "dundeel", "reliable man", "shocking", "tarzino", "almanzor", "pierro", "street boss",
     "toronado", "hellbent", "all too hard", "starspangledbanner", "written tycoon",
 }
 STAYING_SIRES = {
     "savabeel", "so you think", "camelot", "frankel", "galileo", "teofilo", "tarzino",
-    "shocking", "reliable man", "dundeel", "ocean park", "almanzor", "pierro", "tosen stardon",
+    "shocking", "reliable man", "dundeel", "ocean park", "almanzor", "pierro", "tosen stardom",
 }
 SPRINT_SIRES = {
     "i am invincible", "snitzel", "exceed and excel", "extreme choice", "capitalist",

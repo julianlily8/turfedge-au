@@ -28,6 +28,12 @@ from pipeline.src.sources.weather import has_valid_weather_wind
 # - VIC, QLD, SA, WA, TAS, NT: 8% (0.92 net winning profit multiplier)
 # - NZ / International: 6% (0.94 net winning profit multiplier)
 BETFAIR_MBR_NSW_ACT = 0.10
+ABANDONED_STATUSES = frozenset({"abandoned", "postponed", "cancelled"})
+
+
+def is_abandoned_status(status: Any) -> bool:
+    """Return True when a race/meeting status denotes abandonment, postponement, or cancellation."""
+    return str(status or "").strip().lower() in ABANDONED_STATUSES
 BETFAIR_MBR_AU_OTHER = 0.08
 BETFAIR_MBR_INTL = 0.06
 _AU_STATES_8PCT = {"VIC", "QLD", "SA", "WA", "TAS", "NT"}
@@ -131,7 +137,19 @@ def _compute_place_dead_heat_multiplier(
     """
     if finish_pos is None or finish_pos <= 0 or places_paid <= 0 or finish_pos > places_paid:
         return False, 0.0, 0
-    valid_pos = [int(r.get("position") or 0) for r in results if int(r.get("position") or 0) > 0]
+    pos_by_runner: Dict[int, int] = {}
+    anon_pos: List[int] = []
+    for r in results:
+        pos = int(r.get("position") or 0)
+        if pos <= 0:
+            continue
+        rn = int(r.get("runner_number") or 0)
+        if rn > 0:
+            if rn not in pos_by_runner or pos < pos_by_runner[rn]:
+                pos_by_runner[rn] = pos
+        else:
+            anon_pos.append(pos)
+    valid_pos = list(pos_by_runner.values()) + anon_pos
     strictly_ahead = sum(1 for p in valid_pos if p < finish_pos)
     n_tied = max(1, sum(1 for p in valid_pos if p == finish_pos))
     if strictly_ahead >= places_paid:
@@ -318,6 +336,10 @@ def settle_single_exotic(
 
     matched_combo_entries: List[Dict[str, Any]] = []
     matched_divs: List[float] = []
+    is_dh_exotic = len(winning_combos) > 1
+    has_by_combo_map = isinstance(by_combo_map, dict) and any(
+        float(v or 0.0) > 0.0 for v in by_combo_map.values()
+    )
     if won:
         for mc in matched_combos:
             ck = "-".join(str(x) for x in mc)
@@ -328,7 +350,13 @@ def settle_single_exotic(
                     rev_ck = f"{mc[1]}-{mc[0]}"
                     d_val = float(by_combo_map.get(rev_ck) or 0.0)
             if d_val <= 0.0:
-                d_val = fallback_div
+                if not is_dh_exotic:
+                    d_val = fallback_div
+                elif not has_by_combo_map and fallback_div > 0.0:
+                    # Dead heat with only a single scalar dividend (no *_by_combo):
+                    # split conservatively across winning DH combos rather than crediting
+                    # the full unsplit max(exotics) to every matched combo.
+                    d_val = fallback_div / float(len(winning_combos))
             if d_val > 0.0:
                 d_rounded = round(d_val, 2)
                 matched_divs.append(d_rounded)
@@ -495,7 +523,7 @@ def _settle_multi_leg_ticket(
         if not r:
             return None
         r_status = (r.get("status") or "").strip().lower()
-        is_abandoned_leg = r_status == "abandoned" or meeting_abandoned
+        is_abandoned_leg = is_abandoned_status(r_status) or meeting_abandoned
         has_results = bool(r.get("results") or [])
         if not has_results and not is_abandoned_leg:
             return None
@@ -576,7 +604,7 @@ def _settle_multi_leg_ticket(
         r_status = (r.get("status") or "").strip().lower()
         results = r.get("results") or []
 
-        if r_status == "abandoned" and not results:
+        if is_abandoned_status(r_status) and not results:
             effective_legs.append(list(orig_runners))
             leg_match_counts.append(len(orig_runners))
             leg_winner_mults.append({None: len(orig_runners)})
@@ -639,6 +667,45 @@ def _settle_multi_leg_ticket(
     legs_won = sum(1 for c in leg_match_counts if c > 0)
     hit_count = math.prod(leg_match_counts) if all(c > 0 for c in leg_match_counts) else 0
     won = hit_count > 0
+
+    if unresolved_any and not won:
+        out_unresolved: Dict[str, Any] = {
+            "category": category,
+            "display": ticket["display"],
+            "legs": [
+                {
+                    "race_number": leg["race_number"],
+                    "runner_numbers": [int(x) for x in leg["runner_numbers"]],
+                    "runner_names": leg.get("runner_names") or [],
+                }
+                for leg in legs
+            ],
+            "effective_legs": effective_legs,
+            "combinations": combos_orig,
+            "combos_orig": combos_orig,
+            "flexi_pct": orig_flexi_pct,
+            "legs_won": legs_won,
+            "hit_count": 0,
+            "substitutions": substitutions,
+            "has_substitutions": bool(substitutions),
+            "unresolved_substitutions": True,
+            "abandoned_legs": abandoned_leg_nums,
+            "stake": 0.0,
+            "effective_stake": 0.0,
+            "original_stake": UNIT_STAKE,
+            "refund": UNIT_STAKE,
+            "status": "VOID",
+            "void": True,
+            "won": False,
+            "dividend": None,
+            "matched_combos": [],
+            "actual_odds_override": None,
+            "return": 0.0,
+            "profit": 0.0,
+        }
+        if ticket.get("pair_key"):
+            out_unresolved["pair_key"] = ticket["pair_key"]
+        return out_unresolved
 
     reported_div = multi_div
     matched_combo_entries: List[Dict[str, Any]] = []
@@ -791,7 +858,7 @@ def settle_race(
     each_way_bet = None
     win_skipped_reason: Optional[str] = None
     top_runner_won: Optional[bool] = None
-    race_abandoned = str(race.get("status") or "").strip().lower() == "abandoned"
+    race_abandoned = is_abandoned_status(race.get("status"))
     has_official_results = bool(results)
 
     if win_sel:
@@ -1238,7 +1305,7 @@ def settle_meeting_multis(
     compatible with legacy `kind: "quaddie"` readers because top-level `quaddie` is preserved!).
     """
     race_by_id = {r["race_id"]: r for r in meeting_races if r.get("race_id")}
-    meeting_abandoned = (meeting.get("status") or "").strip().lower() == "abandoned"
+    meeting_abandoned = is_abandoned_status(meeting.get("status"))
 
     q_ticket = meeting.get("quaddie_ticket")
     eq_ticket = meeting.get("early_quaddie_ticket")

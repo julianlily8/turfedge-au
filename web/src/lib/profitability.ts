@@ -266,58 +266,8 @@ export interface CumulativePoint {
   quaddieCum: number;
 }
 
-const SHORT_VENUE_MAP: Record<string, string> = {
-  mornington: 'Morn',
-  hawkesbury: 'Hawk',
-  geelong: 'Geel',
-  ipswich: 'Ipsw',
-  launceston: 'Laun',
-  wyong: 'Wyong',
-  flemington: 'Flem',
-  randwick: 'Rand',
-  rosehill: 'Rose',
-  caulfield: 'Caul',
-  sandown: 'Sand',
-  doomben: 'Doom',
-  'eagle farm': 'EF',
-  'moonee valley': 'MV',
-  'the valley': 'MV',
-  'warwick farm': 'WF',
-  canterbury: 'Cant',
-  kensington: 'Kens',
-  'kembla grange': 'Kembla',
-  newcastle: 'Newc',
-  gosford: 'Gosf',
-  pakenham: 'Pak',
-  cranbourne: 'Cran',
-  bendigo: 'Bend',
-  ballarat: 'Ball',
-  morphettville: 'Morph',
-  ascot: 'Ascot',
-  belmont: 'Belm',
-  'sunshine coast': 'SCst',
-  'gold coast': 'GCst',
-  hobart: 'Hob',
-  canberra: 'Canb',
-  warrnambool: 'Warrn',
-  wodonga: 'Wod',
-  traralgon: 'Trar',
-  queanbeyan: 'Qbyn',
-  albury: 'Alb',
-  wagga: 'Wagga',
-  scone: 'Scone',
-  grafton: 'Graf',
-};
-
-export function formatShortVenue(meetingName: string): string {
-  const cleaned = (meetingName || '')
-    .replace(/^(ladbrokes|sportsbet|tab|royal|bet365|thomas farms|southside)\s+/i, '')
-    .trim();
-  const key = cleaned.toLowerCase();
-  if (SHORT_VENUE_MAP[key]) return SHORT_VENUE_MAP[key];
-  const firstWord = cleaned.split(/\s+/)[0] || cleaned;
-  return firstWord.length <= 5 ? firstWord : firstWord.slice(0, 4);
-}
+import { formatShortVenue } from './auVenues';
+export { formatShortVenue };
 
 export const MIN_SAMPLE_WINS_FOR_TUNING = 100;
 

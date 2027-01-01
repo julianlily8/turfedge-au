@@ -13,7 +13,13 @@ from pipeline.src.engine.scorer_23pt import (
     compute_meeting_bias,
     extract_pre_jump_top_fluc,
 )
-from pipeline.src.engine.settlement import settle_meeting_multis, settle_meeting_quaddie, settle_race
+from pipeline.src.engine.settlement import (
+    ABANDONED_STATUSES,
+    is_abandoned_status,
+    settle_meeting_multis,
+    settle_meeting_quaddie,
+    settle_race,
+)
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.jobs.pre_jump_analyze import parse_utc_timestamp
@@ -54,7 +60,7 @@ def compute_final_sp_coverage(races: List[Dict[str, Any]]) -> Dict[str, Any]:
         if not isinstance(r, dict):
             continue
         st = str(r.get("status") or "").strip().lower()
-        if st == "abandoned":
+        if is_abandoned_status(st):
             continue
         if not (bool(r.get("settled")) or st == "settled"):
             continue
@@ -449,14 +455,14 @@ def run_settlement_for_date(
             # Backfill Official Result Top 4 strip & Final status on Tab 1 for historical
             # non-analyzed races WITHOUT creating a Tab 2 POT% settlement record.
             has_results = bool(race.get("results"))
-            if (not has_results or status_lower not in ("final", "closed", "abandoned")) and _race_has_jumped(
+            if (not has_results or status_lower not in ("final", "closed", *ABANDONED_STATUSES)) and _race_has_jumped(
                 race.get("advertised_start") or "", now_utc
             ):
                 try:
                     ev = ladbrokes.fetch_race_event(race["race_id"])
                     ev_results = ev.get("results") or []
                     ev_status = (ev.get("status") or "").strip()
-                    if ev_results or ev_status.lower() in ("final", "closed", "abandoned"):
+                    if ev_results or ev_status.lower() in ("final", "closed", *ABANDONED_STATUSES):
                         update_hist = {
                             "status": "Final" if ev_results else (ev_status or "Final"),
                             "results": ev_results,
@@ -496,7 +502,7 @@ def run_settlement_for_date(
         needs_fetch = (
             (
                 not already_settled
-                and status_lower != "abandoned"
+                and not is_abandoned_status(status_lower)
                 and (
                     bool(race.get("recovered_post_jump"))
                     or _race_has_jumped(race.get("advertised_start") or "", now_utc)
@@ -580,8 +586,12 @@ def run_settlement_for_date(
                 by_meeting[slug].append(race)
                 continue
 
-        if status.lower() == "abandoned" and not results:
-            if status_lower != "abandoned" or (dividends and dividends.get("quaddie")):
+        if is_abandoned_status(status) and not results:
+            has_multi_leg_div = bool(
+                dividends
+                and any(float(dividends.get(k) or 0.0) > 0.0 for k in ("quaddie", "early_quaddie", "running_double"))
+            )
+            if not is_abandoned_status(status_lower) or has_multi_leg_div:
                 aband_update: Dict[str, Any] = {
                     "status": "Abandoned",
                     "settled": False,
@@ -917,7 +927,7 @@ def _log_coverage_audit(
         if rid:
             race_by_id[rid] = r
         st = (r.get("status") or "").lower()
-        if st == "abandoned":
+        if is_abandoned_status(st):
             continue
         is_tracked = bool(r.get("pre_jump_analyzed") or r.get("baseline_analyzed"))
         finished = bool(r.get("settled") or st in ("final", "settled", "closed", "paying") or (r.get("results") or []))

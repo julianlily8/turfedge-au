@@ -8,10 +8,11 @@ import logging
 import os
 import re
 import xml.etree.ElementTree as ET
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote_plus
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -26,6 +27,54 @@ from pipeline.src.sources.youtube import (
 )
 
 logger = logging.getLogger(__name__)
+
+_SYDNEY_TZ = ZoneInfo("Australia/Sydney")
+
+
+def _easter_sunday(year: int) -> date:
+    """Anonymous Gregorian algorithm for Western Easter Sunday."""
+    a = year % 19
+    b = year // 100
+    c = year % 100
+    d = b // 4
+    e = b % 4
+    f = (b + 8) // 25
+    g = (b - f + 1) // 3
+    h = (19 * a + b - d - g + 15) % 30
+    i = c // 4
+    k = c % 4
+    l = (32 + 2 * e + 2 * i - h - k) % 7
+    m = (a + 11 * h + 22 * l) // 451
+    month = (h + l - 7 * m + 114) // 31
+    day = ((h + l - 7 * m + 114) % 31) + 1
+    return date(year, month, day)
+
+
+def is_major_au_racing_holiday(target_date: Optional[date]) -> bool:
+    """
+    Return True for major Australian public-holiday / feature racing days where
+    national multi-state preview shows apply to Metro cards (explicitly excluding Good Friday).
+    Covers: New Year's Day (Jan 1), Anzac Day (Apr 25), Victoria Derby Day (Sat before
+    1st Tue of Nov), Melbourne Cup Day (1st Tue of Nov), VRC Oaks Day (Thu after Cup Day),
+    and Boxing Day (Dec 26).
+    """
+    if target_date is None:
+        return False
+    good_friday = _easter_sunday(target_date.year) - timedelta(days=2)
+    if target_date == good_friday:
+        return False
+    if (target_date.month, target_date.day) in ((1, 1), (4, 25), (12, 26)):
+        return True
+    if target_date.month in (10, 11):
+        # First Tuesday of November = Melbourne Cup Day
+        nov1 = date(target_date.year, 11, 1)
+        days_until_tue = (1 - nov1.weekday()) % 7
+        cup_day = nov1 + timedelta(days=days_until_tue)
+        derby_day = cup_day - timedelta(days=3)
+        oaks_day = cup_day + timedelta(days=2)
+        if target_date in (derby_day, cup_day, oaks_day):
+            return True
+    return False
 
 YOUTUBE_DATA_API_BASE = "https://www.googleapis.com/youtube/v3"
 CHANNELS_CONFIG_PATH = Path(__file__).resolve().parents[2] / "config" / "youtube_channels.json"
@@ -254,8 +303,8 @@ def is_video_date_compatible(video: Dict[str, Any], target_date_str: Optional[st
     t_low = title.lower()
     pub_dt = _parse_iso_utc(str(video.get("published_at") or ""))
     pub_date = pub_dt.date() if pub_dt else None
-    # Also allow Australia/Sydney local publish date (UTC+10/+11) for recording-date titles like 'Sandown Preview (17/12/26)'
-    pub_syd_date = (pub_dt + timedelta(hours=11)).date() if pub_dt else None
+    # Also allow Australia/Sydney local publish date (DST-aware AEST/AEDT) for recording-date titles like 'Sandown Preview (17/12/26)'
+    pub_syd_date = pub_dt.astimezone(_SYDNEY_TZ).date() if pub_dt else None
 
     # 0) Past-year throwback guard (e.g., '2022 Northerly Stakes' must not match a 2026 card; allows future years like '2027')
     for ym in re.finditer(r"\b(20\d{2})\b", title):
@@ -567,13 +616,20 @@ def match_videos_to_meeting(
     is_metro_or_feature = tier_l in ("metro", "country feature")
     region_pat = _STATE_REGION_PATTERNS.get(st_up) if is_metro else None
 
+    target_d: Optional[date] = None
     target_wd: Optional[int] = None
     if target_date_str:
         try:
-            target_wd = datetime.strptime(target_date_str[:10], "%Y-%m-%d").weekday()
+            target_d = datetime.strptime(target_date_str[:10], "%Y-%m-%d").date()
+            target_wd = target_d.weekday()
         except ValueError:
+            target_d = None
             target_wd = None
-    is_saturday = target_wd == 5 if target_wd is not None else True
+    is_feature_national_day = (
+        (target_wd == 5 or is_major_au_racing_holiday(target_d))
+        if target_d is not None
+        else True
+    )
 
     candidates: List[Dict[str, Any]] = []
     seen_ids = set()
@@ -623,9 +679,9 @@ def match_videos_to_meeting(
             continue
 
         # Genuine national multi-state preview show ('Weekend Preview', 'Racing Across Australia', 'Australia Wide'):
-        # Match if (a) this venue is explicitly named in title, OR (b) Saturday Metro meeting, OR
-        # (c) description explicitly lists this meeting AND it's a Saturday Metro/Country Feature card.
-        if title_venue_hit or (is_metro and is_saturday) or (desc_venue_hit and is_metro_or_feature and is_saturday):
+        # Match if (a) this venue is explicitly named in title, OR (b) Saturday / major AU public-holiday Metro meeting, OR
+        # (c) description explicitly lists this meeting AND it's a Saturday / holiday Metro/Country Feature card.
+        if title_venue_hit or (is_metro and is_feature_national_day) or (desc_venue_hit and is_metro_or_feature and is_feature_national_day):
             candidates.append(v)
             seen_ids.add(vid)
 

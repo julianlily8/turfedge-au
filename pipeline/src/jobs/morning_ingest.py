@@ -82,12 +82,19 @@ def is_evening_refresh_run(force: bool = False, now_syd: Optional[datetime] = No
     return False
 
 
+_ABANDONED_STATUSES = frozenset({"abandoned", "postponed", "cancelled"})
+
+
+def _is_abandoned_status(status: Any) -> bool:
+    return str(status or "").strip().lower() in _ABANDONED_STATUSES
+
+
 def _is_meeting_abandoned(meeting: Dict[str, Any]) -> bool:
-    """Return True if a meeting's official feed status is ABANDONED or every race on the card is ABANDONED."""
-    if (meeting.get("status") or "").strip().lower() == "abandoned":
+    """Return True if a meeting's official feed status is ABANDONED/POSTPONED/CANCELLED or every race on the card is."""
+    if _is_abandoned_status(meeting.get("status")):
         return True
     races = meeting.get("races") or []
-    if races and all((r.get("status") or "").strip().lower() == "abandoned" for r in races):
+    if races and all(_is_abandoned_status(r.get("status")) for r in races):
         return True
     return False
 
@@ -96,7 +103,7 @@ def _is_race_already_started(r_summary: Dict[str, Any], existing: Optional[Dict[
     """Return True if a race is closed/finished/settled or within 2 minutes of jump."""
     for src in (r_summary, existing or {}):
         st = (src.get("status") or "").strip().lower()
-        if st in ("final", "closed", "paying", "settled", "abandoned", "interim"):
+        if st in ("final", "closed", "paying", "settled", "interim") or st in _ABANDONED_STATUSES:
             return True
     if existing and existing.get("settled"):
         return True
@@ -377,7 +384,7 @@ def run_morning_ingest(
             )
             for er in existing_meeting_races:
                 rid = er.get("race_id")
-                if rid and not er.get("settled") and (er.get("status") or "").strip().lower() != "abandoned":
+                if rid and not er.get("settled") and not _is_abandoned_status(er.get("status")):
                     store.set_doc(
                         "races",
                         str(rid),
@@ -438,10 +445,10 @@ def run_morning_ingest(
             existing_map[race_id] = existing
             summary_map[race_id] = r_summary
 
-            summary_abandoned = (r_summary.get("status") or "").strip().lower() == "abandoned"
+            summary_abandoned = _is_abandoned_status(r_summary.get("status"))
             if summary_abandoned:
                 if existing:
-                    if not existing.get("settled") and (existing.get("status") or "").strip().lower() != "abandoned":
+                    if not existing.get("settled") and not _is_abandoned_status(existing.get("status")):
                         store.set_doc("races", race_id, {"status": "Abandoned", "updated_at": now_iso}, merge=True)
                         existing = {**existing, "status": "Abandoned", "updated_at": now_iso}
                     preserved_races.append(existing)
@@ -499,9 +506,9 @@ def run_morning_ingest(
                 continue
 
             raw_status = (raw_ev.get("status") or "").strip()
-            if raw_status.lower() == "abandoned":
+            if _is_abandoned_status(raw_status):
                 if existing:
-                    if not existing.get("settled") and (existing.get("status") or "").strip().lower() != "abandoned":
+                    if not existing.get("settled") and not _is_abandoned_status(existing.get("status")):
                         store.set_doc("races", race_id, {"status": "Abandoned", "updated_at": now_iso}, merge=True)
                         existing = {**existing, "status": "Abandoned", "updated_at": now_iso}
                     preserved_races.append(existing)

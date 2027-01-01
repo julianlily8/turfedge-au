@@ -20,6 +20,7 @@ from pipeline.src.sources.youtube_feed import (
     _STATE_REGION_PATTERNS,
     _YT_NON_THOROUGHBRED_RE,
     _extract_title_venues_and_states,
+    is_major_au_racing_holiday,
     is_post_race_youtube_title,
     is_video_date_compatible,
 )
@@ -389,13 +390,20 @@ def match_podcasts_to_meeting(
     is_metro = tier_l == "metro"
     is_metro_or_feature = tier_l in ("metro", "country feature")
 
+    target_d = None
     target_wd: Optional[int] = None
     if target_date_str:
         try:
-            target_wd = datetime.strptime(target_date_str[:10], "%Y-%m-%d").weekday()
+            target_d = datetime.strptime(target_date_str[:10], "%Y-%m-%d").date()
+            target_wd = target_d.weekday()
         except ValueError:
+            target_d = None
             target_wd = None
-    is_saturday = target_wd == 5 if target_wd is not None else True
+    is_saturday = (
+        (target_wd == 5 or is_major_au_racing_holiday(target_d))
+        if target_d is not None
+        else True
+    )
 
     cutoff_utc = cutoff_utc.astimezone(timezone.utc)
     yt_list = list(existing_youtube_videos or [])
@@ -532,7 +540,7 @@ class PodcastFeedDiscovery:
     """Public Podcast RSS discovery & transcript/audio fetcher across verified Australian racing podcasts."""
 
     def __init__(self, http: Optional[PoliteHttpClient] = None) -> None:
-        self.http = http
+        self.http = http or PoliteHttpClient(min_delay_seconds=3.0, max_retries=1, timeout_seconds=25.0)
         self.cfg = load_podcast_feeds_config()
         self.last_matched_episodes: List[Dict[str, Any]] = []
 
@@ -560,16 +568,16 @@ class PodcastFeedDiscovery:
             lb = max(default_lb, float(fcfg.get("lookback_hours") or default_lb))
             s_utc = start_utc.astimezone(timezone.utc) if start_utc is not None else (anchor - timedelta(hours=lb))
             try:
-                resp = requests.get(
+                resp = self.http.get(
                     url,
                     headers={"User-Agent": "TurfEdgeAU/1.0 (+https://github.com/julianlily8/turfedge-au)"},
-                    timeout=25,
+                    allow_404=True,
                 )
-                status = resp.status_code
-                eps = parse_podcast_rss_xml(resp.text, fcfg, start_utc=s_utc, end_utc=anchor) if status == 200 else []
+                status = resp.status_code if resp is not None else 404
+                eps = parse_podcast_rss_xml(resp.text, fcfg, start_utc=s_utc, end_utc=anchor) if (resp is not None and status == 200) else []
             except Exception as exc:
                 logger.warning("Podcast RSS fetch failed for %s (%s): %s", slug, url, exc)
-                status = 0
+                status = getattr(getattr(exc, "response", None), "status_code", 0) or 0
                 eps = []
             all_eps.extend(eps)
             stats[slug] = {

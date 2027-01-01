@@ -7,23 +7,7 @@ import {
 } from '../lib/historyScope';
 import { getVisibleMeetingMultis } from '../lib/betVisibility';
 import { HistoryScopeSelect } from './HistoryScopeSelect';
-
-function useIsMdUp(): boolean {
-  const [isMdUp, setIsMdUp] = useState<boolean>(() =>
-    typeof window !== 'undefined' && window.matchMedia
-      ? window.matchMedia('(min-width: 768px)').matches
-      : true
-  );
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(min-width: 768px)');
-    const onChange = (e: MediaQueryListEvent) => setIsMdUp(e.matches);
-    setIsMdUp(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-  return isMdUp;
-}
+import { useIsMdUp } from '../lib/useIsMdUp';
 import {
   formatJumpTimeSydney,
   formatRailPosition,

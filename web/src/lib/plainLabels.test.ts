@@ -105,7 +105,7 @@ describe('Formline plain-English helpers & deterministic silks', () => {
     const secClean = cleanFactorReason("Recent starts '1' rated 9.5/10.", true, 'adjusted_sectionals', 9.5);
     expect(secClean).not.toContain('/10');
     expect(secClean).not.toContain("'1'");
-    expect(secClean).toBe('Standout sectional figure from latest run.');
+    expect(secClean).toBe('Standout finishing/margin form from latest run.');
 
     expect(
       cleanFactorReason('1W-0P from last 1 tracked starts (Win 100%).', true, 'class_track_distance')

@@ -785,6 +785,20 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
         const cd = Math.round((0.79 / harvilleOrderProb(c)) * 100) / 100;
         if (cd < estDiv) estDiv = cd;
       });
+    } else {
+      const seenPairs = new Set<string>();
+      const legA = legs[0] || [];
+      const legB = legs[1] || legA;
+      legA.forEach((a) => {
+        legB.forEach((b) => {
+          if (a === b) return;
+          const key = a < b ? `${a}-${b}` : `${b}-${a}`;
+          if (seenPairs.has(key)) return;
+          seenPairs.add(key);
+          const cd = Math.round((0.79 / harvilleQuinellaProb(a, b)) * 100) / 100;
+          if (cd < estDiv) estDiv = cd;
+        });
+      });
     }
     const estRet = Math.round(estDiv * (10 / Math.max(combosCount, 1)) * 100) / 100;
     const minDiv = MIN_EXOTIC_OFFICIAL_DIV[type] ?? 10.0;

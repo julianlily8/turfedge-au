@@ -230,72 +230,8 @@ export interface DailyPnlEntry {
   potPct: number;
 }
 
-const SHORT_TRACK_CODES: Record<string, string> = {
-  canterbury: 'CAN',
-  'canterbury park': 'CAN',
-  mornington: 'MNG',
-  'murray bridge': 'MB',
-  'murray bridge gh': 'MB',
-  flemington: 'FLEM',
-  randwick: 'RAND',
-  'royal randwick': 'RAND',
-  caulfield: 'CAUL',
-  'caulfield heath': 'CAUL',
-  'moonee valley': 'MV',
-  'the valley': 'MV',
-  'eagle farm': 'EF',
-  doomben: 'DOOM',
-  morphettville: 'MORP',
-  'morphettville parks': 'MORP',
-  ascot: 'ASC',
-  belmont: 'BELM',
-  'belmont park': 'BELM',
-  sandown: 'SAND',
-  'sandown hillside': 'SAND',
-  'sandown lakeside': 'SAND',
-  rosehill: 'RHIL',
-  'rosehill gardens': 'RHIL',
-  'warwick farm': 'WF',
-  'kembla grange': 'KG',
-  newcastle: 'NEW',
-  'gold coast': 'GC',
-  'sunshine coast': 'SC',
-  pinjarra: 'PINJ',
-  'pinjarra park': 'PINJ',
-  geelong: 'GEEL',
-  bendigo: 'BEND',
-  ballarat: 'BALL',
-  pakenham: 'PAK',
-  cranbourne: 'CRAN',
-  sale: 'SALE',
-  ipswich: 'IPS',
-  toowoomba: 'TWBA',
-  gosford: 'GOSF',
-  wyong: 'WYNG',
-  hawkesbury: 'HAWK',
-  kensington: 'KENS',
-  bunbury: 'BUNB',
-  geraldton: 'GER',
-};
-
-/** Compact uppercase track code for single-day chart X-axis labels (e.g. "Canterbury" -> "CAN"). */
-export function formatShortTrackCode(meetingName?: string | null): string {
-  const clean = (meetingName || '').replace(/\s+/g, ' ').trim();
-  if (!clean) return '';
-  const low = clean.toLowerCase();
-  if (SHORT_TRACK_CODES[low]) return SHORT_TRACK_CODES[low];
-  for (const [k, code] of Object.entries(SHORT_TRACK_CODES)) {
-    if (low.startsWith(k)) return code;
-  }
-  const words = clean.split(/[^A-Za-z0-9]+/).filter(Boolean);
-  if (words.length >= 2) {
-    return words
-      .slice(0, 3)
-      .map((w) => w[0].toUpperCase())
-      .join('');
-  }
-  return clean.slice(0, 3).toUpperCase();
-}
+import { formatShortTrackCode } from './auVenues';
+export { formatShortTrackCode };
 
 export interface ProminentExoticChip {
   key: RaceExoticKey;

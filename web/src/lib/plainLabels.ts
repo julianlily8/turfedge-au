@@ -174,7 +174,8 @@ const FACTOR_KEY_TO_GROUP: Record<string, FormGroupName> = {
 };
 
 const FACTOR_PLAIN_LABELS: Record<string, string> = {
-  adjusted_sectionals: 'Sectional Speed',
+  // #7 currently scores finishing-position & beaten-margin form (not raw FS% sectionals)
+  adjusted_sectionals: 'Recent Form & Margin Speed',
   speedmap_pace: 'Run Style & Pace Map',
   class_track_distance: 'Class, Track & Distance',
   recent_trials: 'Recent Trials & Jumpouts',
@@ -499,22 +500,22 @@ export function cleanFactorReason(
       const formDigits = secMatch[1].replace(/[^0-9]/g, '');
       const scVal = typeof score === 'number' && Number.isFinite(score) ? score : Number(secMatch[2]);
       const runWord = formDigits.length === 1 ? 'latest run' : 'recent runs';
-      if (scVal >= 8.0) return `Standout sectional figure from ${runWord}.`;
-      if (scVal >= 6.5) return `Strong sectional figure from ${runWord}.`;
-      if (scVal >= 5.3) return `Solid sectional profile from ${runWord}.`;
-      if (scVal >= 4.5) return `In line with field sectional average.`;
-      return `Below-average sectional profile from ${runWord}.`;
+      if (scVal >= 8.0) return `Standout finishing/margin form from ${runWord}.`;
+      if (scVal >= 6.5) return `Strong finishing/margin form from ${runWord}.`;
+      if (scVal >= 5.3) return `Solid finishing/margin profile from ${runWord}.`;
+      if (scVal >= 4.5) return `In line with field finishing/margin average.`;
+      return `Below-average finishing/margin profile from ${runWord}.`;
     }
     const structMatch = s.match(/^(?:Structured\s+)?[Ff]orm\s*\((\d+)\s+recent\s+starts?\)\s+rated\s+([\d.]+)\/10(.*)$/i);
     if (structMatch) {
       const nSt = Number(structMatch[1]);
       const scVal = typeof score === 'number' && Number.isFinite(score) ? score : Number(structMatch[2]);
       const startWord = nSt === 1 ? '1 recent start' : `${nSt} recent starts`;
-      if (scVal >= 8.0) return `Standout sectional rating from ${startWord}.`;
-      if (scVal >= 6.5) return `Strong sectional rating from ${startWord}.`;
-      if (scVal >= 5.3) return `Solid sectional rating from ${startWord}.`;
+      if (scVal >= 8.0) return `Standout finishing/margin form from ${startWord}.`;
+      if (scVal >= 6.5) return `Strong finishing/margin form from ${startWord}.`;
+      if (scVal >= 5.3) return `Solid finishing/margin form from ${startWord}.`;
       if (scVal >= 4.5) return `In line with field average across ${startWord}.`;
-      return `Below-average sectional rating from ${startWord}.`;
+      return `Below-average finishing/margin form from ${startWord}.`;
     }
   }
 

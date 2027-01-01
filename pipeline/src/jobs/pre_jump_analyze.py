@@ -153,7 +153,7 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
         all_by_meeting[slug].append(race)
 
         status = (race.get("status") or "Open").lower()
-        if status in ("final", "closed", "abandoned", "paying", "settled"):
+        if status in ("final", "closed", "abandoned", "postponed", "cancelled", "paying", "settled"):
             continue
 
         mins = _minutes_until_jump(race.get("advertised_start") or "", now_utc)

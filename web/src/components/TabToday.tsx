@@ -15,6 +15,7 @@ import {
 } from '../lib/todayAnalytics';
 import { DesktopTodayView, type TodayTierFilter } from './DesktopTodayView';
 import { MobileTodayView } from './MobileTodayView';
+import { useIsMdUp } from '../lib/useIsMdUp';
 
 interface Props {
   dates: string[];
@@ -32,23 +33,6 @@ interface Props {
   onRetry?: () => void;
   onJumpToRace: (meetingSlug: string, raceId: string, runnerNumber?: number) => void;
   onNavigateTab: (tab: 'upcoming' | 'profitability' | 'model') => void;
-}
-
-function useIsMdUp(): boolean {
-  const [isMdUp, setIsMdUp] = useState<boolean>(() =>
-    typeof window !== 'undefined' && window.matchMedia
-      ? window.matchMedia('(min-width: 768px)').matches
-      : true
-  );
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(min-width: 768px)');
-    const onChange = (e: MediaQueryListEvent) => setIsMdUp(e.matches);
-    setIsMdUp(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-  return isMdUp;
 }
 
 export function TabToday({

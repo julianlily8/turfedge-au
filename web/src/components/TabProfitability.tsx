@@ -14,6 +14,7 @@ import {
   type HistoryScope,
 } from '../lib/historyScope';
 import { getVisibleExotics, getVisibleMeetingMultis } from '../lib/betVisibility';
+import { useIsMdUp } from '../lib/useIsMdUp';
 import {
   buildEquityCurveSeries,
   buildExoticsEquitySeries,
@@ -63,23 +64,6 @@ function getTodaySydneyIso(): string {
   } catch {
     return new Date().toISOString().slice(0, 10);
   }
-}
-
-function useIsMdUp(): boolean {
-  const [isMdUp, setIsMdUp] = useState<boolean>(() =>
-    typeof window !== 'undefined' && window.matchMedia
-      ? window.matchMedia('(min-width: 768px)').matches
-      : true
-  );
-  useEffect(() => {
-    if (typeof window === 'undefined' || !window.matchMedia) return;
-    const mq = window.matchMedia('(min-width: 768px)');
-    const onChange = (e: MediaQueryListEvent) => setIsMdUp(e.matches);
-    setIsMdUp(mq.matches);
-    mq.addEventListener('change', onChange);
-    return () => mq.removeEventListener('change', onChange);
-  }, []);
-  return isMdUp;
 }
 
 const EMPTY_SLICE: ActiveSliceFilter = {
