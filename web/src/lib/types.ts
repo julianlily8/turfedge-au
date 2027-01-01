@@ -66,6 +66,8 @@ export interface RecentStart {
   pos_400m?: number;
   starting_price?: number;
   is_spell_before?: boolean;
+  is_dead_heat?: boolean;
+  protest_outcome?: 'upheld' | 'dismissed' | 'promoted' | 'relegated' | string | null;
 }
 
 export interface RunnerFormStats {
@@ -82,6 +84,7 @@ export interface RunnerFormStats {
   second_up?: string;
   third_up?: string;
   fourth_up?: string;
+  jumps_record?: string;
 }
 
 export interface StatBucket {
@@ -142,6 +145,7 @@ export interface ScoredRunner {
   rated_price: number;
   is_value_overlay: boolean;
   edge_pct: number;
+  no_vig_edge_pct?: number;
   speedmap_label: string;
   settling_lengths?: number | null;
   composite_score: number;
@@ -209,9 +213,12 @@ export interface WinSelection {
   rated_price: number;
   opening_price: number;
   live_price: number;
+  live_place?: number | null;
   top_fluc?: number | null;
   is_value_overlay: boolean;
   edge_pct: number;
+  no_vig_edge_pct?: number;
+  selection_rule?: string | null;
   market_fluc: MarketFluc;
   ai_note?: string;
   unit_stake?: number;
@@ -231,30 +238,10 @@ export interface Top10Entry {
   rated_price: number;
   live_price: number;
   is_value_overlay: boolean;
+  no_vig_edge_pct?: number;
   fluc_direction: 'Firmer' | 'Drifter' | 'Steady';
   fluc_pct: number;
   probabilities: RunnerProbabilities;
-}
-
-export interface SrmLeg {
-  runner_number: number;
-  name: string;
-  market: string;
-  prob: number;
-}
-
-export interface SrmCombo {
-  leg_count: number;
-  label: string;
-  legs: SrmLeg[];
-  raw_harville_odds: number;
-  haircut_factor: number;
-  min_odds_gate?: number;
-  estimated_odds: number;
-  unit_stake: number;
-  skipped?: boolean;
-  skip_reason?: string | null;
-  skip_badge?: string | null;
 }
 
 export interface ExoticTicket {
@@ -299,10 +286,13 @@ export interface MeetingBias {
 }
 
 export interface QuaddieTicket {
+  type?: string;
+  pair_key?: string;
   meeting_slug: string;
   meeting_name: string;
   date: string;
-  quaddie_races: number[];
+  quaddie_races?: number[] | null;
+  leg_races?: number[];
   legs: {
     race_id: string;
     race_number: number;
@@ -329,7 +319,11 @@ export interface MeetingDoc {
   track_condition_band: string;
   rail_position: string;
   quaddie_races: number[];
+  early_quaddie_races?: number[];
   quaddie_ticket?: QuaddieTicket | null;
+  early_quaddie_ticket?: QuaddieTicket | null;
+  running_double_tickets?: QuaddieTicket[];
+  multis_settlement?: SettlementDoc | null;
   weather: WeatherInfo;
   meeting_bias: MeetingBias;
   race_count: number;
@@ -374,15 +368,26 @@ export interface RaceDoc {
   scratched_numbers?: number[];
   win_selection: WinSelection | null;
   top_10: Top10Entry[];
-  srm_combos: SrmCombo[];
   exotics: {
+    quinella?: ExoticTicket | null;
     exacta: ExoticTicket | null;
     trifecta: ExoticTicket | null;
     first4: ExoticTicket | null;
   };
   results?: RaceResultEntry[];
+  dividends?: Record<string, unknown>;
   final_sp_by_runner?: Record<string, number>;
   final_place_by_runner?: Record<string, number>;
+  final_place_sp_by_runner?: Record<string, number>;
+  minutes_to_jump?: number | null;
+  protest_lodged?: boolean;
+  protest_upheld?: boolean;
+  protest_summary?: string | null;
+  relegated_numbers?: number[];
+  promoted_numbers?: number[];
+  full_field_refresh_attempts?: number;
+  positions_paid?: number;
+  settlement?: SettlementDoc | null;
   race_preview?: string | null;
   ai_summary?: string;
   ai_model?: string | null;
@@ -404,12 +409,20 @@ export interface SettledWinBet {
   skipped?: boolean;
   skip_reason?: string | null;
   finish_position?: number | null;
+  is_dead_heat?: boolean;
+  dead_heat_count?: number;
   settled_odds: number;
   tote_sp?: number | null;
+  tote_sp_source?: string | null;
+  one_pool_win_div?: number | null;
+  best_tote_win?: number | null;
   betfair_bsp?: number | null;
   top_fluc?: number | null;
   top_fluc_return?: number | null;
   top_fluc_profit?: number | null;
+  clv_sp_pct?: number | null;
+  clv_bsp_pct?: number | null;
+  minutes_to_jump?: number | null;
   actual_odds_override?: number | null;
   return: number;
   profit: number;
@@ -420,26 +433,60 @@ export interface SettledWinBet {
   is_value_overlay: boolean;
   rated_price?: number;
   live_price?: number;
+  no_vig_edge_pct?: number | null;
+  selection_rule?: string | null;
   fluc_direction: 'Firmer' | 'Drifter' | 'Steady';
   fluc_pct: number;
 }
 
-export interface SettledSrmBet {
+export interface SettledPlaceBet {
   category: string;
-  leg_count: number;
-  label: string;
-  legs: SrmLeg[];
+  runner_number: number;
+  runner_name: string;
   stake: number;
   won: boolean;
   void?: boolean;
-  skipped?: boolean;
-  skip_reason?: string | null;
-  raw_harville_odds: number;
-  haircut_factor: number;
+  scratched?: boolean;
+  finish_position?: number | null;
+  places_paid?: number;
+  is_dead_heat?: boolean;
+  dead_heat_multiplier?: number;
+  dead_heat_count?: number;
+  live_place?: number | null;
+  sp_place?: number | null;
+  one_pool_place_div?: number | null;
+  betfair_place_bsp?: number | null;
   settled_odds: number;
-  actual_odds_override?: number | null;
+  place_clv_sp_pct?: number | null;
+  place_clv_bsp_pct?: number | null;
   return: number;
   profit: number;
+  bsp_return?: number | null;
+  bsp_profit?: number | null;
+  bsp_profit_net?: number | null;
+}
+
+export interface SettledEachWayBet {
+  category: string;
+  runner_number: number;
+  runner_name: string;
+  stake: number;
+  win_stake: number;
+  place_stake: number;
+  won: boolean;
+  win_won: boolean;
+  place_won: boolean;
+  void?: boolean;
+  scratched?: boolean;
+  finish_position?: number | null;
+  places_paid?: number;
+  return: number;
+  profit: number;
+}
+
+export interface MatchedExoticCombo {
+  combo: string;
+  dividend: number;
 }
 
 export interface QuaddieSubstitution {
@@ -455,6 +502,7 @@ export interface QuaddieSubstitution {
 
 export interface SettledExoticBet {
   category: string;
+  pair_key?: string;
   display: string;
   legs?: {
     race_number: number;
@@ -483,6 +531,7 @@ export interface SettledExoticBet {
   void?: boolean;
   skipped?: boolean;
   dividend: number | null;
+  matched_combos?: MatchedExoticCombo[];
   actual_odds_override?: number | null;
   return: number;
   profit: number;
@@ -496,20 +545,24 @@ export interface ShadowV1Settlement {
   fluc_direction?: string;
   win_all?: SettledWinBet | null;
   win_overlay?: SettledWinBet | null;
+  place_all?: SettledPlaceBet | null;
+  each_way?: SettledEachWayBet | null;
   win_skipped_reason?: string | null;
   top_runner_won?: boolean | null;
-  srm?: SettledSrmBet[];
+  quinella?: SettledExoticBet | null;
   exacta?: SettledExoticBet | null;
   trifecta?: SettledExoticBet | null;
   first4?: SettledExoticBet | null;
   quaddie?: SettledExoticBet | null;
+  early_quaddie?: SettledExoticBet | null;
+  running_doubles?: SettledExoticBet[];
   top_runner_factor_scores?: Record<string, number>;
   top_runner_factor_populated?: Record<string, boolean>;
 }
 
 export interface SettlementDoc {
   settlement_id: string;
-  kind: 'race' | 'quaddie';
+  kind: 'race' | 'quaddie' | 'meeting_multis';
   model_version?: string;
   original_model_version?: string;
   reassessed_from_version?: string;
@@ -528,16 +581,24 @@ export interface SettlementDoc {
   distance_band: string;
   fluc_direction: string;
   wind_kph?: number | null;
+  minutes_to_jump?: number | null;
+  protest_lodged?: boolean;
+  protest_upheld?: boolean;
+  protest_summary?: string | null;
   top4_order?: number[];
   win_all?: SettledWinBet | null;
   win_overlay?: SettledWinBet | null;
+  place_all?: SettledPlaceBet | null;
+  each_way?: SettledEachWayBet | null;
   win_skipped_reason?: string | null;
   top_runner_won?: boolean | null;
-  srm?: SettledSrmBet[];
+  quinella?: SettledExoticBet | null;
   exacta?: SettledExoticBet | null;
   trifecta?: SettledExoticBet | null;
   first4?: SettledExoticBet | null;
   quaddie?: SettledExoticBet | null;
+  early_quaddie?: SettledExoticBet | null;
+  running_doubles?: SettledExoticBet[];
   shadow_v1_0?: ShadowV1Settlement | null;
   top_runner_factor_scores?: Record<string, number>;
   top_runner_factor_populated?: Record<string, boolean>;

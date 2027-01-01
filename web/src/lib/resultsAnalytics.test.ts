@@ -418,16 +418,17 @@ describe('resultsAnalytics', () => {
     expect(series.netProfit).toBe(45);
     expect(series.hasLegacySeries).toBe(false);
     expect(series.points.map((p) => p.cumProfit)).toEqual([50, 45]);
-    expect(series.availableTypes).toEqual(['exacta', 'trifecta']);
+    expect(series.availableTypes).toEqual(['trifecta', 'exacta']);
     expect(series.byType.exacta.netProfit).toBe(50);
     expect(series.byType.trifecta.netProfit).toBe(-5);
   });
 
-  it('builds per-exotic-type cumulative curves (Exacta, Trifecta, First 4, Quaddie, Legacy SRM) with parallel shadow_v1_0 overlays and dynamic summaries', () => {
+  it('builds per-exotic-type cumulative curves (Trifecta, First 4, Exacta, Quaddie, Early Quaddie, Running Double) without SRM and supports prominent filtering', () => {
     const docs: SettlementDoc[] = [
       makeRace({
         settlement_id: 'ex-m1',
-        date: '2026-12-26',
+        date: '2027-01-01',
+        model_version: 'v2.0',
         meeting_slug: 'sandown',
         meeting_name: 'Sandown',
         race_number: 1,
@@ -481,9 +482,10 @@ describe('resultsAnalytics', () => {
       }),
       {
         ...makeRace({
-          settlement_id: 'quaddie_2026-12-26_sandown',
-          kind: 'quaddie',
-          date: '2026-12-26',
+          settlement_id: 'meeting_multis_2027-01-01_sandown',
+          kind: 'meeting_multis',
+          model_version: 'v2.0',
+          date: '2027-01-01',
           meeting_slug: 'sandown',
           meeting_name: 'Sandown',
           state: 'VIC',
@@ -501,43 +503,29 @@ describe('resultsAnalytics', () => {
           return: 100,
           profit: 90,
         },
+        early_quaddie: {
+          category: 'early_quaddie',
+          display: '2 / 3 / 1 / 4',
+          combinations: 8,
+          flexi_pct: 125,
+          stake: 10,
+          won: false,
+          dividend: 0,
+          return: 0,
+          profit: -10,
+        },
       },
-      // Legacy v1.0 race with SRM included only when legacy SRMs are in scope
-      makeRace({
-        settlement_id: 'leg-srm-1',
-        model_version: 'v1.0',
-        date: '2026-12-01',
-        meeting_slug: 'sandown',
-        meeting_name: 'Sandown',
-        race_number: 2,
-        srm: [
-          {
-            category: 'srm_2leg',
-            leg_count: 2,
-            label: '2-Leg SRM',
-            legs: [],
-            raw_harville_odds: 5.0,
-            haircut_factor: 0.9,
-            stake: 10,
-            won: true,
-            settled_odds: 4.5,
-            return: 45,
-            profit: 35,
-          },
-        ],
-      }),
     ];
 
-    const series = buildExoticsEquitySeries(docs, true, true);
-    expect(series.availableTypes).toEqual(['exacta', 'first4', 'quaddie', 'srm']);
+    const series = buildExoticsEquitySeries(docs, true);
+    expect(series.availableTypes).toEqual(['first4', 'exacta', 'quaddie', 'early_quaddie']);
     expect(series.byType.exacta.netProfit).toBe(40);
     expect(series.byType.exacta.hasLegacy).toBe(true);
     expect(series.byType.exacta.legacyNetProfit).toBe(-10);
     expect(series.byType.first4.netProfit).toBe(-10);
     expect(series.byType.first4.legacyNetProfit).toBe(70);
     expect(series.byType.quaddie.netProfit).toBe(90);
-    expect(series.byType.quaddie.hasLegacy).toBe(false);
-    expect(series.byType.srm.netProfit).toBe(35);
+    expect(series.byType.early_quaddie.netProfit).toBe(-10);
 
     const lastPt = series.multiPoints[series.multiPoints.length - 1];
     expect(lastPt.exactaCum).toBe(40);
@@ -545,7 +533,11 @@ describe('resultsAnalytics', () => {
     expect(lastPt.first4Cum).toBe(-10);
     expect(lastPt.first4LegacyCum).toBe(70);
     expect(lastPt.quaddieCum).toBe(90);
-    expect(lastPt.srmCum).toBe(35);
+    expect(lastPt.early_quaddieCum).toBe(-10);
+
+    // Prominent-only filter restricts v2.0 Live cleanly to trifecta & first4
+    const prominentOnly = buildExoticsEquitySeries(docs, true, ['trifecta', 'first4']);
+    expect(prominentOnly.availableTypes).toEqual(['first4']);
 
     // Single-type summary uses "Total Stake"; combined/multi uses "Combined Stake"
     const singleSummary = computeSelectedExoticsSummary(series, 'individual', ['exacta']);
@@ -557,7 +549,68 @@ describe('resultsAnalytics', () => {
     const bundledSummary = computeSelectedExoticsSummary(series, 'bundled', ['exacta']);
     expect(bundledSummary.stakeVerb).toBe('Combined Stake');
     expect(bundledSummary.staked).toBe(40);
-    expect(bundledSummary.netProfit).toBe(155);
+    expect(bundledSummary.netProfit).toBe(110);
+  });
+
+  it('builds DH WIN, one_pool Tote dividend, and prominent TRI/F4 chips on settled ticket rows', () => {
+    const doc = makeRace({
+      settlement_id: 'dh-r5',
+      date: '2027-01-01',
+      model_version: 'v2.0',
+      meeting_slug: 'murray-bridge',
+      meeting_name: 'Murray Bridge',
+      race_number: 5,
+      win_all: {
+        category: 'win_all',
+        runner_number: 1,
+        runner_name: 'Equal First',
+        stake: 10,
+        won: true,
+        finish_position: 1,
+        is_dead_heat: true,
+        dead_heat_count: 2,
+        settled_odds: 1.8,
+        tote_sp: 2.1,
+        tote_sp_source: 'one_pool',
+        one_pool_win_div: 1.8,
+        live_price: 2.4,
+        rated_price: 2.0,
+        return: 18,
+        profit: 8,
+        is_value_overlay: true,
+        fluc_direction: 'Firmer',
+        fluc_pct: 12,
+      },
+      trifecta: {
+        category: 'trifecta',
+        display: '1 / 2,3 / 2,3,4',
+        combinations: 4,
+        flexi_pct: 250,
+        stake: 10,
+        won: true,
+        dividend: 22,
+        return: 55,
+        profit: 45,
+      },
+      first4: {
+        category: 'first4',
+        display: '1 / 2 / 3 / 4',
+        combinations: 10,
+        flexi_pct: 100,
+        stake: 10,
+        won: false,
+        dividend: 0,
+        return: 0,
+        profit: -10,
+      },
+    });
+    const rows = buildSettledTicketRows([doc], stateLookup, {}, []);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].isDeadHeat).toBe(true);
+    expect(rows[0].deadHeatCount).toBe(2);
+    expect(rows[0].onePoolWinDiv).toBe(1.8);
+    expect(rows[0].toteSpSource).toBe('one_pool');
+    expect(rows[0].prominentExoticChips.map((c) => `${c.shortTag}:${c.won}`)).toEqual(['TRI:true', 'F4:false']);
   });
 
   it('filters quaddie settlements using direct quaddie_doc.state and falls back cleanly to stateLookup for historical docs', () => {

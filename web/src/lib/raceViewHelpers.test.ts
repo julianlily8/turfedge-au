@@ -183,6 +183,35 @@ describe('extractRaceResultsPodium', () => {
     expect(data.topPickOutcome?.label).toBe('Top Pick #1 · 2nd');
     expect(formatPositionMedal(5)).toBe('5th');
   });
+
+  it('detects client-side Dead Heat in any position (e.g. Dead Heat for 2nd) and labels 2nd = cleanly', () => {
+    const race = {
+      race_id: 'r-dh2',
+      settled: true,
+      scored_runners: [
+        makeRunner({ runner_number: 1, name: 'Solo Winner', barrier: 1, live_win: 2.5 }),
+        makeRunner({ runner_number: 2, name: 'Joint Second A', barrier: 2, live_win: 4.0 }),
+        makeRunner({ runner_number: 5, name: 'Joint Second B', barrier: 5, live_win: 6.5 }),
+        makeRunner({ runner_number: 8, name: 'Fourth Home', barrier: 8, live_win: 12.0 }),
+      ],
+      win_selection: { runner_number: 2, name: 'Joint Second A' },
+      results: [
+        { position: 1, runner_number: 1, name: 'Solo Winner', barrier: 1, margin_length: 0 },
+        { position: 2, runner_number: 2, name: 'Joint Second A', barrier: 2, margin_length: 0.4 },
+        { position: 2, runner_number: 5, name: 'Joint Second B', barrier: 5, margin_length: 0.4 },
+        { position: 4, runner_number: 8, name: 'Fourth Home', barrier: 8, margin_length: 1.8 },
+      ],
+    } as unknown as RaceDoc;
+
+    const data = extractRaceResultsPodium(race);
+    expect(data.deadHeatPositions).toEqual([2]);
+    expect(data.deadHeatSummary).toBe('Dead Heat for 2nd');
+    expect(data.podium[1].isDeadHeat).toBe(true);
+    expect(data.podium[1].positionLabel).toBe('2nd =');
+    expect(data.podium[2].isDeadHeat).toBe(true);
+    expect(data.podium[2].positionLabel).toBe('2nd =');
+    expect(data.topPickOutcome?.label).toBe('Top Pick #2 · 2nd = (DH)');
+  });
 });
 
 describe('buildScratchedRunnersSummary', () => {

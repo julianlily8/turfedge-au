@@ -16,6 +16,7 @@ import {
 import {
   buildRaLongFormUrl,
   buildRaceRestrictionPills,
+  detectJumpsBadge,
   expandVenueCode,
   formatOrdinalPosition,
   formatRecentStartClassDisplay,
@@ -67,7 +68,10 @@ export function buildExpandedDetailRows(st: RecentStart): {
   mobileRight: DetailCell[];
   footerNote: string | null;
 } {
-  const marginVal = formatStartMarginDisplay(st.margin_l, st.finish_pos, { verbose: true });
+  const marginVal = formatStartMarginDisplay(st.margin_l, st.finish_pos, {
+    verbose: true,
+    isDeadHeat: st.is_dead_heat,
+  });
   const jockeyBase = st.jockey ? normalizePersonName(st.jockey) : '';
   const jockeyVal = jockeyBase
     ? st.claim_kg && st.claim_kg > 0
@@ -234,8 +238,17 @@ export function RecentStartsList({
                     {prep.starts.map((st, sIdx) => {
                       const rowKey = `${pIdx}-${st.date}-${st.track}-${sIdx}`;
                       const isTrial = st.type !== 'race';
+                      const jumpsBadge = !isTrial ? detectJumpsBadge(st) : null;
                       const typeLabel =
-                        st.type === 'race' ? 'RACE' : st.type === 'jumpout' ? 'JUMPOUT' : 'TRIAL';
+                        st.type === 'race'
+                          ? jumpsBadge || 'RACE'
+                          : st.type === 'jumpout'
+                          ? 'JUMPOUT'
+                          : 'TRIAL';
+                      const isRowDeadHeat = Boolean(
+                        !isTrial && (st.is_dead_heat || (st.finish_pos === 1 && st.margin_l === 0))
+                      );
+                      const protestOutcome = st.protest_outcome || null;
                       const posText =
                         st.finish_pos !== undefined
                           ? st.field_size !== undefined
@@ -248,7 +261,9 @@ export function RecentStartsList({
                             ? `${st.type === 'jumpout' ? 'J' : 'T'} ${st.finish_pos}${st.field_size ? `/${st.field_size}` : ''}`
                             : `${formatOrdinalPosition(st.finish_pos)}${st.field_size ? `/${st.field_size}` : ''}`
                           : null;
-                      const marginText = formatStartMarginDisplay(st.margin_l, st.finish_pos);
+                      const marginText = formatStartMarginDisplay(st.margin_l, st.finish_pos, {
+                        isDeadHeat: st.is_dead_heat,
+                      });
                       const trackCondText = st.track_condition ? formatTrackCondition(st.track_condition) : null;
                       const restrictionPills = !isTrial ? buildRaceRestrictionPills(st) : null;
                       const spShort =
@@ -290,10 +305,13 @@ export function RecentStartsList({
                               </span>
                             )}
                             <span
+                              data-testid={jumpsBadge ? 'recent-start-jumps-badge' : undefined}
                               className={`shrink-0 rounded px-1.5 py-0.5 text-center text-[9.5px] font-bold leading-none ${
                                 expandableDetails ? 'hidden md:inline-block' : ''
-                              } ${singleLineDesktop ? 'w-[54px]' : ''} ${
-                                st.type === 'race'
+                              } ${singleLineDesktop ? 'min-w-[54px]' : ''} ${
+                                jumpsBadge
+                                  ? 'border border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-300'
+                                  : st.type === 'race'
                                   ? 'bg-[var(--brand-petrol-btn)] text-white'
                                   : 'border border-[var(--hairline)] bg-[var(--market-pill)] text-[var(--ink-muted)]'
                               }`}
@@ -337,9 +355,9 @@ export function RecentStartsList({
                                   <span
                                     data-testid="recent-start-class-pill"
                                     title={restrictionPills.tooltip}
-                                    className={`inline-block max-w-[130px] truncate rounded px-1.5 py-0.5 text-[10px] leading-none sm:max-w-none ${
+                                    className={`inline-block max-w-[140px] truncate rounded px-1.5 py-0.5 text-[10px] leading-none sm:max-w-none ${
                                       restrictionPills.isRawFallback
-                                        ? 'border border-dashed border-[var(--hairline)] bg-[var(--surface)] italic font-medium text-[var(--ink-muted)]'
+                                        ? 'bg-[var(--surface-band)] font-medium text-[var(--ink)]'
                                         : 'bg-[#0D3B4C]/10 font-semibold text-[var(--ink)] dark:bg-sky-400/15 dark:text-sky-100'
                                     }`}
                                   >
@@ -361,7 +379,34 @@ export function RecentStartsList({
                             )}
                           </div>
 
-                          <div className="flex shrink-0 items-center gap-2 whitespace-nowrap text-right">
+                          <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-right">
+                            {isRowDeadHeat && (
+                              <span
+                                data-testid="recent-start-dh-pill"
+                                title="Dead Heat"
+                                className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-bold leading-none text-amber-800 dark:text-amber-300"
+                              >
+                                DH
+                              </span>
+                            )}
+                            {protestOutcome === 'promoted' && (
+                              <span
+                                data-testid="recent-start-protest-pill"
+                                title="Promoted on protest"
+                                className="rounded bg-[var(--pos-bg)] px-1 py-0.5 text-[9px] font-bold leading-none text-[var(--pos)]"
+                              >
+                                PROTEST ↑
+                              </span>
+                            )}
+                            {protestOutcome === 'relegated' && (
+                              <span
+                                data-testid="recent-start-protest-pill"
+                                title="Relegated on protest"
+                                className="rounded bg-[var(--neg-bg)] px-1 py-0.5 text-[9px] font-bold leading-none text-[var(--neg)]"
+                              >
+                                PROTEST ↓
+                              </span>
+                            )}
                             {posText && (
                               <span
                                 className={`font-bold ${

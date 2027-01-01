@@ -53,7 +53,7 @@ export function computeCoverageAudit(
   );
   const settledQuaddieKeys = new Set(
     scopedSettlements
-      .filter((s) => s.kind === 'quaddie')
+      .filter((s) => s.kind === 'quaddie' || s.kind === 'meeting_multis')
       .map((s) => `${s.date}_${s.meeting_slug}`)
   );
 
@@ -128,16 +128,24 @@ export function computeCoverageAudit(
 }
 
 export type RollingWindow = 'all' | '50' | '25';
-export type ModelVersionView = 'all' | 'v1.0' | 'v1.1' | 'v1.2';
+export type ModelVersionView = 'all' | 'v1.0' | 'v1.1' | 'v1.2' | 'v2.0';
 
 export const V1_1_START_DATE = '2026-12-06';
 export const V1_2_START_DATE = '2026-12-22';
+export const V2_0_START_DATE = '2027-01-01';
 export const ALL_AU_STATES = ['NSW', 'VIC', 'QLD', 'SA', 'WA', 'TAS', 'ACT', 'NT'] as const;
 export const CORE_PROFITABLE_STATES: string[] = ['VIC', 'NSW', 'QLD', 'WA', 'SA'];
 export const CORE_PROFITABLE_CATEGORIES: string[] = ['win_all', 'win_overlay'];
 export const CORE_UNIQUE_ROLLUP_CATEGORIES: string[] = ['win_all'];
-export const RETIRED_SRM_CATEGORIES: string[] = ['srm_2leg', 'srm_3leg', 'srm_4leg'];
-export const PASSIVE_SHADOW_CATEGORIES: string[] = ['exacta', 'trifecta', 'first4', 'quaddie'];
+export const PASSIVE_SHADOW_CATEGORIES: string[] = [
+  'trifecta',
+  'first4',
+  'exacta',
+  'quinella',
+  'quaddie',
+  'early_quaddie',
+  'running_double',
+];
 
 export interface ProfitabilityFilters {
   states: string[];       // [] = All States; non-empty = subset of ALL_AU_STATES
@@ -147,10 +155,12 @@ export interface ProfitabilityFilters {
   tier: string;           // 'All' | 'Metro' | 'Provincial' | 'Country Feature'
 }
 
-export function getSettlementModelVersion(s: SettlementDoc): 'v1.0' | 'v1.1' | 'v1.2' {
+export function getSettlementModelVersion(s: SettlementDoc): 'v1.0' | 'v1.1' | 'v1.2' | 'v2.0' {
+  if (s.model_version === 'v2.0') return 'v2.0';
   if (s.model_version === 'v1.2') return 'v1.2';
   if (s.model_version === 'v1.1') return 'v1.1';
   if (s.model_version === 'v1.0') return 'v1.0';
+  if (s.date && s.date >= V2_0_START_DATE) return 'v2.0';
   if (s.date && s.date >= V1_2_START_DATE) return 'v1.2';
   return s.date && s.date >= V1_1_START_DATE ? 'v1.1' : 'v1.0';
 }
@@ -160,13 +170,16 @@ export function applyModelVersionView(
   view: ModelVersionView
 ): SettlementDoc[] {
   if (view === 'all') return settlements;
+  if (view === 'v2.0') {
+    return settlements.filter((s) => getSettlementModelVersion(s) === 'v2.0');
+  }
   if (view === 'v1.2') {
     return settlements.filter((s) => getSettlementModelVersion(s) === 'v1.2');
   }
   if (view === 'v1.1') {
     return settlements.filter((s) => getSettlementModelVersion(s) === 'v1.1');
   }
-  // 'v1.0' Uncalibrated control: keep historical <2026-12-06 records + project 2026-12-06+ (v1.1 & v1.2) via shadow_v1_0
+  // 'v1.0' Uncalibrated control: keep historical <2026-12-06 records + project 2026-12-06+ (v1.1, v1.2, v2.0) via shadow_v1_0
   const out: SettlementDoc[] = [];
   for (const s of settlements) {
     if (getSettlementModelVersion(s) === 'v1.0') {
@@ -175,12 +188,14 @@ export function applyModelVersionView(
     }
     const sh = s.shadow_v1_0;
     if (!sh) continue;
-    if (s.kind === 'quaddie') {
-      if (!sh.quaddie) continue;
+    if (s.kind === 'quaddie' || s.kind === 'meeting_multis') {
+      if (!sh.quaddie && !sh.early_quaddie && !(sh.running_doubles && sh.running_doubles.length > 0)) continue;
       out.push({
         ...s,
         model_version: 'v1.0',
-        quaddie: sh.quaddie,
+        quaddie: sh.quaddie ?? null,
+        early_quaddie: sh.early_quaddie ?? null,
+        running_doubles: sh.running_doubles ?? [],
       });
     } else {
       out.push({
@@ -189,9 +204,11 @@ export function applyModelVersionView(
         fluc_direction: sh.fluc_direction || s.fluc_direction,
         win_all: sh.win_all ?? null,
         win_overlay: sh.win_overlay ?? null,
+        place_all: sh.place_all ?? null,
+        each_way: sh.each_way ?? null,
         win_skipped_reason: sh.win_skipped_reason ?? null,
         top_runner_won: sh.top_runner_won ?? null,
-        srm: sh.srm || [],
+        quinella: sh.quinella ?? null,
         exacta: sh.exacta ?? null,
         trifecta: sh.trifecta ?? null,
         first4: sh.first4 ?? null,
@@ -218,10 +235,8 @@ export interface StateCoverageRow {
   hasTrialsAndStewards: boolean;
   winAll: StateBetMetric;
   winOverlay: StateBetMetric;
+  quinella: StateBetMetric;
   exacta: StateBetMetric;
-  srm2: StateBetMetric;
-  srm3: StateBetMetric;
-  srm4: StateBetMetric;
   trifecta: StateBetMetric;
   first4: StateBetMetric;
   quaddie: StateBetMetric;
@@ -244,9 +259,7 @@ export interface CumulativePoint {
   date: string;
   winAllCum: number;
   winOverlayCum: number;
-  srm2Cum: number;
-  srm3Cum: number;
-  srm4Cum: number;
+  quinellaCum: number;
   exactaCum: number;
   trifectaCum: number;
   first4Cum: number;
@@ -311,9 +324,7 @@ export const MIN_SAMPLE_WINS_FOR_TUNING = 100;
 export const COMBINED_CATEGORY_OPTIONS: { key: string; shortLabel: string }[] = [
   { key: 'win_all', shortLabel: 'Win (All)' },
   { key: 'win_overlay', shortLabel: 'Win (Overlays)' },
-  { key: 'srm_2leg', shortLabel: '2-Leg SRM' },
-  { key: 'srm_3leg', shortLabel: '3-Leg SRM' },
-  { key: 'srm_4leg', shortLabel: '4-Leg SRM' },
+  { key: 'quinella', shortLabel: 'Quinella' },
   { key: 'exacta', shortLabel: 'Exacta' },
   { key: 'trifecta', shortLabel: 'Trifecta' },
   { key: 'first4', shortLabel: 'First 4' },
@@ -485,32 +496,8 @@ export function getLedgerBetDetails(
     });
   }
 
-  (s.srm || []).forEach((srm) => {
-    if (srm.skipped || (srm.stake <= 0 && !srm.void)) return;
-    const betKey = `srm_${srm.leg_count}leg`;
-    const isVoid = Boolean(srm.void || srm.stake <= 0);
-    const oKey = overrideKey(s.settlement_id, betKey);
-    const ov = overrides[oKey];
-    const ret = isVoid ? 0 : effectiveReturn(srm.won, srm.stake, srm.return, ov);
-    const stake = isVoid ? 0 : srm.stake;
-    items.push({
-      betKey,
-      shortTag: `${srm.leg_count}L`,
-      label: `${srm.leg_count}-Leg SRM`,
-      status: isVoid ? 'VOID' : srm.won ? 'W' : 'L',
-      stake,
-      officialOdds: srm.settled_odds > 0 ? srm.settled_odds : null,
-      effectiveReturn: ret,
-      profit: Math.round((ret - stake) * 100) / 100,
-      isFlexi: false,
-      overrideKey: oKey,
-      hasOverride: ov !== undefined,
-      comboText: (srm.legs || []).map((l) => `#${l.runner_number} ${l.name} (${l.market})`).join(' + '),
-      subText: `${(srm.haircut_factor ?? 0.75).toFixed(2)}x est. $${srm.settled_odds.toFixed(2)} (raw Harville $${srm.raw_harville_odds.toFixed(2)})`,
-    });
-  });
-
-  const exoticSpecs: { key: 'exacta' | 'trifecta' | 'first4'; shortTag: string; label: string }[] = [
+  const exoticSpecs: { key: 'quinella' | 'exacta' | 'trifecta' | 'first4'; shortTag: string; label: string }[] = [
+    { key: 'quinella', shortTag: 'Quin', label: 'Quinella' },
     { key: 'exacta', shortTag: 'Ex', label: 'Exacta' },
     { key: 'trifecta', shortTag: 'Tri', label: 'Trifecta' },
     { key: 'first4', shortTag: 'F4', label: 'First 4' },
@@ -880,9 +867,7 @@ export function computeProfitability(
   const buckets: Record<string, { label: string; bets: number; wins: number; staked: number; ret: number }> = {
     win_all: { label: 'Win (All)', bets: 0, wins: 0, staked: 0, ret: 0 },
     win_overlay: { label: 'Win (Value Overlays Only)', bets: 0, wins: 0, staked: 0, ret: 0 },
-    srm_2leg: { label: 'Same Race Multi (2-Leg · 0.75x)', bets: 0, wins: 0, staked: 0, ret: 0 },
-    srm_3leg: { label: 'Same Race Multi (3-Leg · 0.68x)', bets: 0, wins: 0, staked: 0, ret: 0 },
-    srm_4leg: { label: 'Same Race Multi (4-Leg · 0.62x)', bets: 0, wins: 0, staked: 0, ret: 0 },
+    quinella: { label: 'Quinella ($10 Flexi)', bets: 0, wins: 0, staked: 0, ret: 0 },
     exacta: { label: 'Exacta ($10 Flexi)', bets: 0, wins: 0, staked: 0, ret: 0 },
     trifecta: { label: 'Trifecta ($10 Flexi)', bets: 0, wins: 0, staked: 0, ret: 0 },
     first4: { label: 'First 4 ($10 Flexi)', bets: 0, wins: 0, staked: 0, ret: 0 },
@@ -911,9 +896,7 @@ export function computeProfitability(
 
   let winAllCum = 0;
   let winOverlayCum = 0;
-  let srm2Cum = 0;
-  let srm3Cum = 0;
-  let srm4Cum = 0;
+  let quinellaCum = 0;
   let exactaCum = 0;
   let trifectaCum = 0;
   let first4Cum = 0;
@@ -1012,23 +995,7 @@ export function computeProfitability(
       winOverlayCum = Math.round((winOverlayCum + ret - s.win_overlay.stake) * 100) / 100;
     }
 
-    (s.srm || []).forEach((srm) => {
-      if (srm.void || srm.skipped || srm.stake <= 0) return;
-      const key = `srm_${srm.leg_count}leg`;
-      const ov = overrides[overrideKey(s.settlement_id, key)];
-      const ret = effectiveReturn(srm.won, srm.stake, srm.return, ov);
-      add(key, srm.stake, srm.won, ret, srm.void);
-      const delta = ret - srm.stake;
-      if (srm.leg_count === 2) {
-        srm2Cum = Math.round((srm2Cum + delta) * 100) / 100;
-      } else if (srm.leg_count === 3) {
-        srm3Cum = Math.round((srm3Cum + delta) * 100) / 100;
-      } else if (srm.leg_count === 4) {
-        srm4Cum = Math.round((srm4Cum + delta) * 100) / 100;
-      }
-    });
-
-    (['exacta', 'trifecta', 'first4'] as const).forEach((exKey) => {
+    (['quinella', 'exacta', 'trifecta', 'first4'] as const).forEach((exKey) => {
       const bet = s[exKey];
       if (!bet || isExoticVoid(bet)) return;
       const effStake = getEffectiveStake(bet);
@@ -1037,7 +1004,9 @@ export function computeProfitability(
       const ret = effectiveReturn(bet.won, effStake, bet.return, ov, bet.flexi_pct);
       add(exKey, effStake, bet.won, ret, false);
       const delta = ret - effStake;
-      if (exKey === 'exacta') {
+      if (exKey === 'quinella') {
+        quinellaCum = Math.round((quinellaCum + delta) * 100) / 100;
+      } else if (exKey === 'exacta') {
         exactaCum = Math.round((exactaCum + delta) * 100) / 100;
       } else if (exKey === 'trifecta') {
         trifectaCum = Math.round((trifectaCum + delta) * 100) / 100;
@@ -1059,13 +1028,11 @@ export function computeProfitability(
 
     const shortVenue = formatShortVenue(s.meeting_name);
     cumulative.push({
-      label: s.kind === 'quaddie' ? `${shortVenue} Q` : `${shortVenue} R${s.race_number}`,
+      label: s.kind === 'quaddie' || s.kind === 'meeting_multis' ? `${shortVenue} Q` : `${shortVenue} R${s.race_number}`,
       date: s.date,
       winAllCum,
       winOverlayCum,
-      srm2Cum,
-      srm3Cum,
-      srm4Cum,
+      quinellaCum,
       exactaCum,
       trifectaCum,
       first4Cum,
@@ -1222,10 +1189,8 @@ export function computeStateCoverageBreakdown(
     hasTrialsAndStewards: boolean;
     winAll: RawBucket;
     winOverlay: RawBucket;
+    quinella: RawBucket;
     exacta: RawBucket;
-    srm2: RawBucket;
-    srm3: RawBucket;
-    srm4: RawBucket;
     trifecta: RawBucket;
     first4: RawBucket;
     quaddie: RawBucket;
@@ -1242,10 +1207,8 @@ export function computeStateCoverageBreakdown(
         hasTrialsAndStewards: st === 'NSW',
         winAll: mkBucket(),
         winOverlay: mkBucket(),
+        quinella: mkBucket(),
         exacta: mkBucket(),
-        srm2: mkBucket(),
-        srm3: mkBucket(),
-        srm4: mkBucket(),
         trifecta: mkBucket(),
         first4: mkBucket(),
         quaddie: mkBucket(),
@@ -1259,7 +1222,7 @@ export function computeStateCoverageBreakdown(
     const st = resolveSettlementState(s, stateLookup);
     const acc = getAcc(st);
 
-    if (s.kind === 'quaddie') {
+    if (s.kind === 'quaddie' || s.kind === 'meeting_multis') {
       if (s.quaddie && !isExoticVoid(s.quaddie)) {
         const effStake = getEffectiveStake(s.quaddie);
         if (effStake > 0) {
@@ -1331,17 +1294,7 @@ export function computeStateCoverageBreakdown(
       pushBucket(acc.winOverlay, s.win_overlay.stake, s.win_overlay.won, ret);
     }
 
-    (s.srm || []).forEach((srm) => {
-      if (srm.void || srm.skipped || srm.stake <= 0) return;
-      const key = `srm_${srm.leg_count}leg`;
-      const ov = overrides[overrideKey(s.settlement_id, key)];
-      const ret = effectiveReturn(srm.won, srm.stake, srm.return, ov);
-      if (srm.leg_count === 2) pushBucket(acc.srm2, srm.stake, srm.won, ret);
-      else if (srm.leg_count === 3) pushBucket(acc.srm3, srm.stake, srm.won, ret);
-      else if (srm.leg_count === 4) pushBucket(acc.srm4, srm.stake, srm.won, ret);
-    });
-
-    (['exacta', 'trifecta', 'first4'] as const).forEach((exKey) => {
+    (['quinella', 'exacta', 'trifecta', 'first4'] as const).forEach((exKey) => {
       const bet = s[exKey];
       if (!bet || isExoticVoid(bet)) return;
       const effStake = getEffectiveStake(bet);
@@ -1370,10 +1323,8 @@ export function computeStateCoverageBreakdown(
       hasTrialsAndStewards: acc.hasTrialsAndStewards,
       winAll: finishBucket(acc.winAll),
       winOverlay: finishBucket(acc.winOverlay),
+      quinella: finishBucket(acc.quinella),
       exacta: finishBucket(acc.exacta),
-      srm2: finishBucket(acc.srm2),
-      srm3: finishBucket(acc.srm3),
-      srm4: finishBucket(acc.srm4),
       trifecta: finishBucket(acc.trifecta),
       first4: finishBucket(acc.first4),
       quaddie: finishBucket(acc.quaddie),
@@ -1493,7 +1444,7 @@ export function computeTopFlucOverlayBenchmark(
 }
 
 export interface HeadToHeadComparison {
-  activeVersion: 'v1.1' | 'v1.2';
+  activeVersion: 'v1.1' | 'v1.2' | 'v2.0';
   racesCount: number;
   rankChangedCount: number;
   v11WinPotPct: number;
@@ -1507,12 +1458,16 @@ export interface HeadToHeadComparison {
 export function computeHeadToHeadComparison(
   settlements: SettlementDoc[],
   overrides: OddsOverrideMap = {},
-  targetVersion?: 'v1.1' | 'v1.2'
+  targetVersion?: 'v1.1' | 'v1.2' | 'v2.0'
 ): HeadToHeadComparison {
+  const hasV20 = settlements.some(
+    (s) => s.kind === 'race' && getSettlementModelVersion(s) === 'v2.0' && Boolean(s.shadow_v1_0)
+  );
   const hasV12 = settlements.some(
     (s) => s.kind === 'race' && getSettlementModelVersion(s) === 'v1.2' && Boolean(s.shadow_v1_0)
   );
-  const resolvedTarget: 'v1.1' | 'v1.2' = targetVersion || (hasV12 ? 'v1.2' : 'v1.1');
+  const resolvedTarget: 'v1.1' | 'v1.2' | 'v2.0' =
+    targetVersion || (hasV20 ? 'v2.0' : hasV12 ? 'v1.2' : 'v1.1');
   const paired = settlements.filter(
     (s) => s.kind === 'race' && getSettlementModelVersion(s) === resolvedTarget && Boolean(s.shadow_v1_0)
   );

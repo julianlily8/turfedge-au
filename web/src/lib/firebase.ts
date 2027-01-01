@@ -16,7 +16,7 @@ import type { MeetingDoc, RaceDoc, SettlementDoc } from './types';
 import type { HistoryScope } from './historyScope';
 
 export function scopeRequiresFullHistory(scope: HistoryScope): boolean {
-  return scope !== 'v1.2_live';
+  return scope !== 'v2.0_live';
 }
 
 export function mergeSettlementsById(

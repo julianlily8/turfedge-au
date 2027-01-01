@@ -1,13 +1,15 @@
-import type { RaceDoc, SettlementDoc, SettledExoticBet, SettledWinBet } from './types';
+import type { RaceDoc, SettlementDoc, SettledWinBet } from './types';
 import {
-  PASSIVE_SHADOW_CATEGORIES,
   formatOrdinal,
+  getEffectiveStake,
   getSettlementModelVersion,
+  isExoticVoid,
   overrideKey,
   resolveSettlementState,
   type OddsOverrideMap,
 } from './profitability';
 import { PLAIN_CATEGORY_LABELS, formatSkipLabel, formatTrackCondition } from './plainLabels';
+import { BET_TYPE_SHORT_TAGS, getVisibleExotics, type RaceExoticKey } from './betVisibility';
 
 export type ResultsTimeframe = 'today' | '7d' | '30d' | 'all';
 export type BreakdownDimension = 'state' | 'odds' | 'condition' | 'distance';
@@ -53,22 +55,33 @@ export interface ReconciledReturnsSummary {
   bspPotPct: number | null;
 }
 
-export type ExoticSeriesKey = 'exacta' | 'trifecta' | 'first4' | 'quaddie' | 'srm';
+export type ExoticSeriesKey =
+  | 'trifecta'
+  | 'first4'
+  | 'exacta'
+  | 'quinella'
+  | 'quaddie'
+  | 'early_quaddie'
+  | 'running_double';
 
 export const EXOTIC_SERIES_ORDER: ExoticSeriesKey[] = [
-  'exacta',
   'trifecta',
   'first4',
+  'exacta',
+  'quinella',
   'quaddie',
-  'srm',
+  'early_quaddie',
+  'running_double',
 ];
 
 export const EXOTIC_SERIES_LABELS: Record<ExoticSeriesKey, string> = {
-  exacta: 'Exacta',
   trifecta: 'Trifecta',
   first4: 'First 4',
+  exacta: 'Exacta',
+  quinella: 'Quinella',
   quaddie: 'Quaddie',
-  srm: 'SRM (Legacy)',
+  early_quaddie: 'Early Quaddie',
+  running_double: 'Running Double',
 };
 
 export interface ExoticTypeStats {
@@ -93,16 +106,20 @@ export interface ExoticMultiPoint {
   raceLabel: string;
   bundledCum: number;
   bundledLegacyCum: number | null;
-  exactaCum: number | null;
-  exactaLegacyCum: number | null;
   trifectaCum: number | null;
   trifectaLegacyCum: number | null;
   first4Cum: number | null;
   first4LegacyCum: number | null;
+  exactaCum: number | null;
+  exactaLegacyCum: number | null;
+  quinellaCum: number | null;
+  quinellaLegacyCum: number | null;
   quaddieCum: number | null;
   quaddieLegacyCum: number | null;
-  srmCum: number | null;
-  srmLegacyCum: number | null;
+  early_quaddieCum: number | null;
+  early_quaddieLegacyCum: number | null;
+  running_doubleCum: number | null;
+  running_doubleLegacyCum: number | null;
   eventSummary: string;
 }
 
@@ -213,6 +230,18 @@ export interface DailyPnlEntry {
   potPct: number;
 }
 
+export interface ProminentExoticChip {
+  key: RaceExoticKey;
+  shortTag: string;
+  label: string;
+  won: boolean;
+  isVoid: boolean;
+  profit: number;
+  returnAmt: number;
+  stake: number;
+  matchedCombosCount: number;
+}
+
 export interface SettledTicketRow {
   settlement: SettlementDoc;
   settlementId: string;
@@ -229,14 +258,22 @@ export interface SettledTicketRow {
   silkUrl?: string;
   outcome: 'W' | 'L' | 'SKIPPED' | 'VOID';
   finishLabel: string;
+  isDeadHeat: boolean;
+  deadHeatCount: number | null;
   skipLabel: string | null;
   livePrice: number | null;
   spPrice: number | null;
+  toteSpSource: string | null;
+  onePoolWinDiv: number | null;
+  hasDeduction: boolean;
   ratedPrice: number | null;
   settledOdds: number | null;
+  clvSpPct: number | null;
+  clvBspPct: number | null;
   stake: number;
   effectiveReturn: number;
   netProfit: number;
+  prominentExoticChips: ProminentExoticChip[];
   overrideKey: string;
   hasOverride: boolean;
   overrideValue?: number;
@@ -441,16 +478,19 @@ export function computeReconciledSummary(
 }
 
 /**
- * Builds a dedicated cumulative P/L series strictly for Tracked Exotics / Multis / Quaddies
+ * Builds a dedicated cumulative P/L series strictly for Tracked Exotics / Multis
  * (never blended into Top Picks Win), computing BOTH the combined curve and per-exotic-type
- * cumulative P/L curves (`exacta`, `trifecta`, `first4`, `quaddie`, plus legacy `srm` when
- * present in scope) with parallel `shadow_v1_0` overlays from already-loaded records (`0` extra reads).
+ * cumulative P/L curves (`trifecta`, `first4`, `exacta`, `quinella`, `quaddie`, `early_quaddie`,
+ * `running_double`) with parallel `shadow_v1_0` overlays from already-loaded records (`0` extra reads).
+ * Supports both legacy `kind: 'quaddie'` and v2.0 `kind: 'meeting_multis'` docs; SRM is completely removed.
  */
 export function buildExoticsEquitySeries(
   settlements: SettlementDoc[],
   allowLegacyComparison: boolean,
-  includeLegacySrm: boolean = false
+  allowedSeriesKeys?: ExoticSeriesKey[]
 ): ExoticsEquitySeriesResult {
+  const allowedSet =
+    allowedSeriesKeys && allowedSeriesKeys.length > 0 ? new Set<ExoticSeriesKey>(allowedSeriesKeys) : null;
   const ordered = [...settlements].sort(
     (a, b) =>
       (a.date || '').localeCompare(b.date || '') ||
@@ -487,11 +527,13 @@ export function buildExoticsEquitySeries(
   });
 
   const accByType: Record<ExoticSeriesKey, TypeAcc> = {
-    exacta: mkAcc(),
     trifecta: mkAcc(),
     first4: mkAcc(),
+    exacta: mkAcc(),
+    quinella: mkAcc(),
     quaddie: mkAcc(),
-    srm: mkAcc(),
+    early_quaddie: mkAcc(),
+    running_double: mkAcc(),
   };
 
   let totalBets = 0;
@@ -512,10 +554,11 @@ export function buildExoticsEquitySeries(
   };
 
   for (const s of ordered) {
+    const isMeetingMulti = s.kind === 'quaddie' || s.kind === 'meeting_multis';
     const shortLabel = multiDay
       ? formatShortCalendarDate(s.date).shortDate
-      : s.kind === 'quaddie'
-      ? 'Quaddie'
+      : isMeetingMulti
+      ? 'Multis'
       : `R${s.race_number ?? ''}`;
 
     const ticketDefs: {
@@ -525,61 +568,59 @@ export function buildExoticsEquitySeries(
       shadowBet?: { stake: number; effective_stake?: number; won: boolean; void?: boolean; skipped?: boolean; return: number } | null;
     }[] = [];
 
-    if (s.kind === 'quaddie' && s.quaddie) {
-      ticketDefs.push({
-        seriesKey: 'quaddie',
-        labelKey: 'quaddie',
-        bet: s.quaddie,
-        shadowBet: allowLegacyComparison ? s.shadow_v1_0?.quaddie : null,
-      });
-    } else if (s.kind === 'race') {
-      for (const catKey of PASSIVE_SHADOW_CATEGORIES) {
-        if (catKey === 'quaddie') continue;
-        if (catKey === 'exacta') {
-          ticketDefs.push({
-            seriesKey: 'exacta',
-            labelKey: catKey,
-            bet: s.exacta,
-            shadowBet: allowLegacyComparison ? s.shadow_v1_0?.exacta : null,
-          });
-        } else if (catKey === 'trifecta') {
-          ticketDefs.push({
-            seriesKey: 'trifecta',
-            labelKey: catKey,
-            bet: s.trifecta,
-            shadowBet: allowLegacyComparison ? s.shadow_v1_0?.trifecta : null,
-          });
-        } else if (catKey === 'first4') {
-          ticketDefs.push({
-            seriesKey: 'first4',
-            labelKey: catKey,
-            bet: s.first4,
-            shadowBet: allowLegacyComparison ? s.shadow_v1_0?.first4 : null,
-          });
-        }
+    if (isMeetingMulti) {
+      if (s.quaddie && (!allowedSet || allowedSet.has('quaddie'))) {
+        ticketDefs.push({
+          seriesKey: 'quaddie',
+          labelKey: 'quaddie',
+          bet: s.quaddie,
+          shadowBet: allowLegacyComparison ? s.shadow_v1_0?.quaddie : null,
+        });
       }
-
-      // Include legacy SRMs only when explicitly enabled or on non-v1.2 legacy races where SRMs were active
-      const modelVer = getSettlementModelVersion(s);
-      if ((includeLegacySrm || modelVer !== 'v1.2') && Array.isArray(s.srm) && s.srm.length > 0) {
-        for (const srmBet of s.srm) {
-          const shadowMatch = allowLegacyComparison
-            ? (s.shadow_v1_0?.srm || []).find((x) => x.leg_count === srmBet.leg_count) || null
+      if (s.early_quaddie && (!allowedSet || allowedSet.has('early_quaddie'))) {
+        ticketDefs.push({
+          seriesKey: 'early_quaddie',
+          labelKey: 'early_quaddie',
+          bet: s.early_quaddie,
+          shadowBet: allowLegacyComparison ? s.shadow_v1_0?.early_quaddie : null,
+        });
+      }
+      if (Array.isArray(s.running_doubles) && (!allowedSet || allowedSet.has('running_double'))) {
+        s.running_doubles.forEach((rd, idx) => {
+          const shRd = allowLegacyComparison
+            ? (s.shadow_v1_0?.running_doubles || []).find(
+                (x) => (rd.pair_key && x.pair_key === rd.pair_key) || x.display === rd.display
+              ) || (s.shadow_v1_0?.running_doubles || [])[idx] || null
             : null;
           ticketDefs.push({
-            seriesKey: 'srm',
-            labelKey: `srm_${srmBet.leg_count}leg`,
-            bet: srmBet,
-            shadowBet: shadowMatch,
+            seriesKey: 'running_double',
+            labelKey: rd.pair_key ? `running_double_${rd.pair_key}` : `running_double_${idx}`,
+            bet: rd,
+            shadowBet: shRd,
           });
-        }
+        });
+      }
+    } else if (s.kind === 'race') {
+      const raceExotics: ('trifecta' | 'first4' | 'exacta' | 'quinella')[] = [
+        'trifecta',
+        'first4',
+        'exacta',
+        'quinella',
+      ];
+      for (const ek of raceExotics) {
+        if (allowedSet && !allowedSet.has(ek)) continue;
+        ticketDefs.push({
+          seriesKey: ek,
+          labelKey: ek,
+          bet: s[ek],
+          shadowBet: allowLegacyComparison ? s.shadow_v1_0?.[ek] : null,
+        });
       }
     }
 
-    const raceLabel =
-      s.kind === 'quaddie'
-        ? `${s.meeting_name} Quaddie`
-        : `${s.meeting_name} R${s.race_number ?? ''}`.trim();
+    const raceLabel = isMeetingMulti
+      ? `${s.meeting_name} Multis`
+      : `${s.meeting_name} R${s.race_number ?? ''}`.trim();
 
     let eventTouched = false;
     const eventParts: string[] = [];
@@ -632,7 +673,7 @@ export function buildExoticsEquitySeries(
         date: s.date,
         shortLabel,
         raceLabel,
-        pickLabel: `${PLAIN_CATEGORY_LABELS[def.labelKey] || EXOTIC_SERIES_LABELS[def.seriesKey]} · $${stake.toFixed(0)} stake`,
+        pickLabel: `${PLAIN_CATEGORY_LABELS[def.seriesKey] || EXOTIC_SERIES_LABELS[def.seriesKey]} · $${stake.toFixed(0)} stake`,
         odds: 0,
         outcome: bet.won ? 'W' : 'L',
         raceProfit: profit,
@@ -650,16 +691,20 @@ export function buildExoticsEquitySeries(
         raceLabel,
         bundledCum: cumProfit,
         bundledLegacyCum: legacyPairedCount > 0 ? legacyCumProfit : null,
-        exactaCum: accByType.exacta.seen ? accByType.exacta.cum : null,
-        exactaLegacyCum: accByType.exacta.legPaired > 0 ? accByType.exacta.legCum : null,
         trifectaCum: accByType.trifecta.seen ? accByType.trifecta.cum : null,
         trifectaLegacyCum: accByType.trifecta.legPaired > 0 ? accByType.trifecta.legCum : null,
         first4Cum: accByType.first4.seen ? accByType.first4.cum : null,
         first4LegacyCum: accByType.first4.legPaired > 0 ? accByType.first4.legCum : null,
+        exactaCum: accByType.exacta.seen ? accByType.exacta.cum : null,
+        exactaLegacyCum: accByType.exacta.legPaired > 0 ? accByType.exacta.legCum : null,
+        quinellaCum: accByType.quinella.seen ? accByType.quinella.cum : null,
+        quinellaLegacyCum: accByType.quinella.legPaired > 0 ? accByType.quinella.legCum : null,
         quaddieCum: accByType.quaddie.seen ? accByType.quaddie.cum : null,
         quaddieLegacyCum: accByType.quaddie.legPaired > 0 ? accByType.quaddie.legCum : null,
-        srmCum: accByType.srm.seen ? accByType.srm.cum : null,
-        srmLegacyCum: accByType.srm.legPaired > 0 ? accByType.srm.legCum : null,
+        early_quaddieCum: accByType.early_quaddie.seen ? accByType.early_quaddie.cum : null,
+        early_quaddieLegacyCum: accByType.early_quaddie.legPaired > 0 ? accByType.early_quaddie.legCum : null,
+        running_doubleCum: accByType.running_double.seen ? accByType.running_double.cum : null,
+        running_doubleLegacyCum: accByType.running_double.legPaired > 0 ? accByType.running_double.legCum : null,
         eventSummary: eventParts.join(' · '),
       });
     }
@@ -687,11 +732,13 @@ export function buildExoticsEquitySeries(
   };
 
   const byType: Record<ExoticSeriesKey, ExoticTypeStats> = {
-    exacta: finalizeType('exacta'),
     trifecta: finalizeType('trifecta'),
     first4: finalizeType('first4'),
+    exacta: finalizeType('exacta'),
+    quinella: finalizeType('quinella'),
     quaddie: finalizeType('quaddie'),
-    srm: finalizeType('srm'),
+    early_quaddie: finalizeType('early_quaddie'),
+    running_double: finalizeType('running_double'),
   };
   const availableTypes = EXOTIC_SERIES_ORDER.filter((k) => byType[k].bets > 0);
 
@@ -1251,12 +1298,40 @@ export function buildSettledTicketRows(
     }
   }
 
+  const prominentKeys = getVisibleExotics();
+
+  const buildProminentChips = (s: SettlementDoc): ProminentExoticChip[] => {
+    const chips: ProminentExoticChip[] = [];
+    for (const ek of prominentKeys) {
+      const bet = s[ek];
+      if (!bet || bet.skipped) continue;
+      const isVoid = isExoticVoid(bet);
+      const stake = isVoid ? 0 : getEffectiveStake(bet);
+      if (!isVoid && stake <= 0) continue;
+      const ret = isVoid ? 0 : bet.won ? bet.return : 0;
+      const profit = round2(ret - stake);
+      chips.push({
+        key: ek,
+        shortTag: BET_TYPE_SHORT_TAGS[ek] || ek.toUpperCase(),
+        label: EXOTIC_SERIES_LABELS[ek],
+        won: Boolean(!isVoid && bet.won),
+        isVoid,
+        profit,
+        returnAmt: ret,
+        stake,
+        matchedCombosCount: Array.isArray(bet.matched_combos) ? bet.matched_combos.length : 0,
+      });
+    }
+    return chips;
+  };
+
   const rows: SettledTicketRow[] = [];
   for (const s of settlements) {
     if (s.kind !== 'race') continue;
     const state = resolveSettlementStatePreferDirect(s, stateLookup);
     const w = s.win_all;
     const oKey = overrideKey(s.settlement_id, 'win_all');
+    const prominentExoticChips = buildProminentChips(s);
 
     if (!w || w.skipped) {
       rows.push({
@@ -1274,14 +1349,22 @@ export function buildSettledTicketRows(
         runnerName: w?.runner_name || 'Skipped Race',
         outcome: 'SKIPPED',
         finishLabel: 'Skipped',
+        isDeadHeat: false,
+        deadHeatCount: null,
         skipLabel: formatSkipLabel(s.win_skipped_reason || w?.skip_reason),
         livePrice: w?.live_price ?? null,
         spPrice: w?.tote_sp ?? null,
+        toteSpSource: w?.tote_sp_source ?? null,
+        onePoolWinDiv: typeof w?.one_pool_win_div === 'number' && w.one_pool_win_div > 1 ? w.one_pool_win_div : null,
+        hasDeduction: false,
         ratedPrice: w?.rated_price ?? null,
         settledOdds: null,
+        clvSpPct: null,
+        clvBspPct: null,
         stake: 0,
         effectiveReturn: 0,
         netProfit: 0,
+        prominentExoticChips,
         overrideKey: oKey,
         hasOverride: false,
       });
@@ -1295,6 +1378,19 @@ export function buildSettledTicketRows(
 
     const silkUrl =
       s.race_id ? silkByRaceRunner.get(`${s.race_id}::${w.runner_number}`) : undefined;
+    const isDeadHeat = Boolean(w.is_dead_heat || (typeof w.dead_heat_count === 'number' && w.dead_heat_count >= 2));
+    const deadHeatCount =
+      typeof w.dead_heat_count === 'number' && w.dead_heat_count >= 2 ? w.dead_heat_count : isDeadHeat ? 2 : null;
+    const toteSpSource = w.tote_sp_source ?? null;
+    const onePoolWinDiv =
+      typeof w.one_pool_win_div === 'number' && w.one_pool_win_div > 1
+        ? w.one_pool_win_div
+        : typeof w.best_tote_win === 'number' && w.best_tote_win > 1
+        ? w.best_tote_win
+        : null;
+    const hasDeduction = Boolean(
+      toteSpSource && /deduct/i.test(toteSpSource)
+    );
 
     rows.push({
       settlement: s,
@@ -1312,16 +1408,26 @@ export function buildSettledTicketRows(
       silkUrl,
       outcome: isVoid ? 'VOID' : w.won ? 'W' : 'L',
       finishLabel: w.won
-        ? '1st'
+        ? isDeadHeat
+          ? '1st ='
+          : '1st'
         : formatOrdinal(w.finish_position, w.void, w.scratched),
+      isDeadHeat,
+      deadHeatCount,
       skipLabel: null,
       livePrice: typeof w.live_price === 'number' && w.live_price > 1 ? w.live_price : null,
       spPrice: typeof w.tote_sp === 'number' && w.tote_sp > 1 ? w.tote_sp : null,
+      toteSpSource,
+      onePoolWinDiv,
+      hasDeduction,
       ratedPrice: typeof w.rated_price === 'number' && w.rated_price > 1 ? w.rated_price : null,
       settledOdds: eff.odds > 0 ? eff.odds : null,
+      clvSpPct: typeof w.clv_sp_pct === 'number' && Number.isFinite(w.clv_sp_pct) ? w.clv_sp_pct : null,
+      clvBspPct: typeof w.clv_bsp_pct === 'number' && Number.isFinite(w.clv_bsp_pct) ? w.clv_bsp_pct : null,
       stake: eff.stake,
       effectiveReturn: eff.ret,
       netProfit: eff.profit,
+      prominentExoticChips,
       overrideKey: eff.oKey,
       hasOverride: eff.hasOverride,
       overrideValue: overrides[eff.oKey],

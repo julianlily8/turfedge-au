@@ -6,7 +6,7 @@ import time
 from collections import Counter
 from typing import Any, Dict, List, Optional, Tuple
 
-from pipeline.src.engine.scorer_23pt import NEUTRAL_SCORE, load_factor_weights
+from pipeline.src.engine.scorer_23pt import NEUTRAL_SCORE, load_factor_weights_v1_2
 from pipeline.src.firestore_client import FirestoreStore
 
 
@@ -47,7 +47,7 @@ def _recompute_benter_v12(
 def run_smoke_test(target_date: str = "2026-12-23") -> None:
     t0 = time.monotonic()
     store = FirestoreStore(dry_run=False)
-    v12_cfg = load_factor_weights()
+    v12_cfg = load_factor_weights_v1_2()
     expected_w = {str(f["key"]): float(f["weight"]) for f in (v12_cfg.get("factors") or [])}
 
     meetings = store.query_by_field("meetings", "date", target_date)

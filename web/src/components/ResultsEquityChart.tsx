@@ -20,27 +20,33 @@ import {
 } from '../lib/resultsAnalytics';
 
 export const EXOTIC_SERIES_COLORS: Record<ExoticSeriesKey, { light: string; dark: string }> = {
-  exacta: { light: '#0D9488', dark: '#2DD4BF' },
   trifecta: { light: '#E05A2B', dark: '#FB923C' },
   first4: { light: '#4F46E5', dark: '#818CF8' },
+  exacta: { light: '#0D9488', dark: '#2DD4BF' },
+  quinella: { light: '#0284C7', dark: '#38BDF8' },
   quaddie: { light: '#D97706', dark: '#FBBF24' },
-  srm: { light: '#7C3AED', dark: '#C084FC' },
+  early_quaddie: { light: '#059669', dark: '#34D399' },
+  running_double: { light: '#DB2777', dark: '#F472B6' },
 };
 
 const EXOTIC_DATA_KEY: Record<ExoticSeriesKey, keyof ExoticMultiPoint> = {
-  exacta: 'exactaCum',
   trifecta: 'trifectaCum',
   first4: 'first4Cum',
+  exacta: 'exactaCum',
+  quinella: 'quinellaCum',
   quaddie: 'quaddieCum',
-  srm: 'srmCum',
+  early_quaddie: 'early_quaddieCum',
+  running_double: 'running_doubleCum',
 };
 
 const EXOTIC_LEGACY_KEY: Record<ExoticSeriesKey, keyof ExoticMultiPoint> = {
-  exacta: 'exactaLegacyCum',
   trifecta: 'trifectaLegacyCum',
   first4: 'first4LegacyCum',
+  exacta: 'exactaLegacyCum',
+  quinella: 'quinellaLegacyCum',
   quaddie: 'quaddieLegacyCum',
-  srm: 'srmLegacyCum',
+  early_quaddie: 'early_quaddieLegacyCum',
+  running_double: 'running_doubleLegacyCum',
 };
 
 interface Props {
@@ -334,8 +340,8 @@ interface ExoticsChartProps {
 
 /**
  * Multi-series Recharts equity chart strictly for individual Tracked Exotics curves
- * (`Exacta`, `Trifecta`, `First 4`, `Quaddie`, and optional Legacy `SRM`) with parallel
- * dashed `shadow_v1_0` overlays. Stays strictly inside the lazy `vendor-charts` chunk.
+ * (`Trifecta`, `First 4`, `Exacta`, `Quinella`, `Quaddie`, `Early Quaddie`, `Running Double`)
+ * with parallel dashed `shadow_v1_0` overlays. Stays strictly inside the lazy `vendor-charts` chunk.
  */
 export function ExoticsEquityChart({
   points,

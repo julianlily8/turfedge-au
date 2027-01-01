@@ -10,7 +10,12 @@ from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
 from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
-from pipeline.src.engine.pricing import build_meeting_quaddie, price_and_generate_bets
+from pipeline.src.engine.pricing import (
+    build_meeting_early_quaddie,
+    build_meeting_quaddie,
+    build_meeting_running_doubles,
+    price_and_generate_bets,
+)
 from pipeline.src.engine.scorer_23pt import (
     compute_meeting_bias,
     resolve_model_version_for_date,
@@ -488,6 +493,11 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                         sr.pop("audit_23pt", None)
                         sr["locked_composite_score"] = sr.get("composite_score")
             m_to_jump = mins_lookup.get(live_ev["race_id"])
+            if m_to_jump is None and live_ev.get("advertised_start"):
+                adv_dt = parse_utc_timestamp(live_ev["advertised_start"])
+                if adv_dt is not None:
+                    m_to_jump = (adv_dt - datetime.now(timezone.utc)).total_seconds() / 60.0
+            minutes_to_jump_val = round(float(m_to_jump), 1) if m_to_jump is not None else None
             stage = "final" if (force_all or m_to_jump is None or m_to_jump <= FINAL_LOCK_THRESHOLD_MINUTES) else "early"
             race_bias = race_bias_by_id.get(live_ev["race_id"], meeting_bias)
             update_doc = {
@@ -504,7 +514,6 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 "scratched_numbers": live_ev.get("scratched_numbers") or [],
                 "win_selection": pricing["win_selection"],
                 "top_10": pricing["top_10"],
-                "srm_combos": pricing["srm_combos"],
                 "exotics": pricing["exotics"],
                 "ai_summary": live_ev.get("ai_summary", ""),
                 "ai_model": live_ev.get("ai_model"),
@@ -513,6 +522,7 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 "pre_jump_analyzed": True,
                 "pre_jump_stage": stage,
                 "pre_jump_analyzed_at": now_iso,
+                "minutes_to_jump": minutes_to_jump_val,
                 "updated_at": now_iso,
             }
             active_top4 = [r for r in (live_ev.get("scored_runners") or []) if not r.get("is_scratched")][:4]
@@ -529,12 +539,16 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                     all_by_meeting[slug][idx] = {**existing_r, **update_doc}
                     break
 
-        # Refresh meeting Quaddie, live steward track condition, & live track bias
+        # Refresh meeting Quaddie / Early Quaddie / Running Doubles, live steward track condition, & live track bias
         if meeting:
             quaddie = build_meeting_quaddie(meeting, all_by_meeting[slug])
+            early_quaddie = build_meeting_early_quaddie(meeting, all_by_meeting[slug])
+            running_doubles = build_meeting_running_doubles(meeting, all_by_meeting[slug])
             meeting_patch: Dict[str, Any] = {
                 "meeting_bias": latest_batch_bias,
                 "quaddie_ticket": quaddie,
+                "early_quaddie_ticket": early_quaddie,
+                "running_double_tickets": running_doubles,
                 "updated_at": now_iso,
             }
             if latest_live_track_cond:

@@ -8,7 +8,12 @@ from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
 from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
-from pipeline.src.engine.pricing import build_meeting_quaddie, price_and_generate_bets
+from pipeline.src.engine.pricing import (
+    build_meeting_early_quaddie,
+    build_meeting_quaddie,
+    build_meeting_running_doubles,
+    price_and_generate_bets,
+)
 from pipeline.src.engine.scorer_23pt import (
     attach_enrichment_to_runners,
     compute_meeting_bias,
@@ -166,8 +171,15 @@ def build_morning_channel_yield_summary(
         if not isinstance(st, dict) or not st.get("enabled", True):
             continue
         status_code = st.get("http_status")
-        if status_code != 200:
-            pod_http_errors += 1
+        if status_code is None:
+            if st.get("error"):
+                pod_http_errors += 1
+        else:
+            try:
+                if int(status_code) != 200:
+                    pod_http_errors += 1
+            except (TypeError, ValueError):
+                pod_http_errors += 1
         if int(st.get("episodes") or 0) == 0:
             pod_zero_feeds.append(str(st.get("name") or slug))
 
@@ -769,7 +781,7 @@ def run_morning_ingest(
             )
 
         # Run Gemini meeting-level batch at 8:27 AM (or 4:30 PM pre-evening refresh) so EVERY race on the card gets full
-        # Gemini ratings, #1 Win, SRM, Exotic, and Quaddie picks immediately (immune to cron jitter!).
+        # Gemini ratings, Win, Exotic, and meeting multi-leg picks immediately (immune to cron jitter!).
         if fetched_events:
             ai_meta = gemini.analyze_meeting_batch(
                 meeting_name=meeting["display_name"],
@@ -829,7 +841,6 @@ def run_morning_ingest(
                 "scratched_numbers": ev.get("scratched_numbers") or [],
                 "win_selection": pricing["win_selection"],
                 "top_10": pricing["top_10"],
-                "srm_combos": pricing["srm_combos"],
                 "exotics": pricing["exotics"],
                 "results": ev["results"],
                 "dividends": ev["dividends"],
@@ -864,6 +875,8 @@ def run_morning_ingest(
                 merged_meeting_map[str(r["race_id"])] = r
         all_meeting_races = sorted(merged_meeting_map.values(), key=lambda r: int(r.get("race_number") or 0))
         quaddie_ticket = build_meeting_quaddie(meeting, all_meeting_races)
+        early_quaddie_ticket = build_meeting_early_quaddie(meeting, all_meeting_races)
+        running_double_tickets = build_meeting_running_doubles(meeting, all_meeting_races)
         meeting_doc = {
             "meeting_id": meeting["meeting_id"],
             "meeting_slug": slug,
@@ -880,7 +893,10 @@ def run_morning_ingest(
             "track_condition_band": meeting_races[-1]["track_condition_band"] if meeting_races else meeting["track_condition_band"],
             "rail_position": rail_position,
             "quaddie_races": meeting["quaddie_races"],
+            "early_quaddie_races": meeting.get("early_quaddie_races") or [],
             "quaddie_ticket": quaddie_ticket,
+            "early_quaddie_ticket": early_quaddie_ticket,
+            "running_double_tickets": running_double_tickets,
             "weather": weather,
             "track_meta": meeting["track_meta"],
             "meeting_bias": meeting_bias,

@@ -526,7 +526,8 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
     expect(ffHtml).toContain('md:grid-cols-5');
     expect(ffHtml).not.toContain('col-span-5');
     expect(ffHtml).toContain('data-testid="full-form-rating-badge"');
-    expect(ffHtml).toContain('data-testid="prep-strip"');
+    expect(ffHtml).toContain('data-testid="prep-stat-cards"');
+    expect(ffHtml).not.toContain('data-testid="prep-strip"');
     expect(ffHtml).toContain('Today: 3rd Up');
   });
 
@@ -611,7 +612,7 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
       classPill: 'PROV CL1',
     });
 
-    // Named cup/feature fallback preserved honestly with zero fabricated grades
+    // Named cup/feature fallback preserved honestly in upright Title Case with zero fabricated grades
     const namedCup = buildRaceRestrictionPills({
       type: 'race',
       date: '2026-12-15',
@@ -621,8 +622,21 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
     expect(namedCup).toMatchObject({
       agePill: null,
       sexPill: null,
-      classPill: 'GRANDSTAND CUP',
+      classPill: 'Grandstand Cup',
       isRawFallback: true,
+    });
+
+    // Regression: "3YO+ BM64" preserves the '+' token cleanly
+    const threeYoPlus = buildRaceRestrictionPills({
+      type: 'race',
+      date: '2026-12-20',
+      track: 'FLEM',
+      class_label: '3YO+ BM64',
+    });
+    expect(threeYoPlus).toMatchObject({
+      agePill: '3YO+',
+      sexPill: null,
+      classPill: 'BM64',
     });
   });
 
@@ -912,7 +926,7 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
 
     const resultsHtml = renderToStaticMarkup(
       createElement(DesktopResultsView, {
-        historyScope: 'v1.2_live',
+        historyScope: 'v2.0_live',
         onHistoryScopeChange: () => {},
         coreOnly: true,
         onToggleCoreOnly: () => {},
@@ -971,14 +985,22 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
             silkUrl: '',
             outcome: 'W',
             finishLabel: '1st',
+            isDeadHeat: false,
+            deadHeatCount: null,
             skipLabel: null,
             livePrice: 3.5,
             spPrice: 3.5,
+            toteSpSource: null,
+            onePoolWinDiv: null,
+            hasDeduction: false,
             ratedPrice: 3.1,
             settledOdds: 3.5,
+            clvSpPct: null,
+            clvBspPct: null,
             stake: 10,
             effectiveReturn: 35,
             netProfit: 25,
+            prominentExoticChips: [],
             overrideKey: 'res-1:win_all',
             hasOverride: false,
           },
@@ -998,14 +1020,22 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
             silkUrl: '',
             outcome: 'L',
             finishLabel: '4th',
+            isDeadHeat: false,
+            deadHeatCount: null,
             skipLabel: null,
             livePrice: 4.0,
             spPrice: 4.0,
+            toteSpSource: null,
+            onePoolWinDiv: null,
+            hasDeduction: false,
             ratedPrice: 3.8,
             settledOdds: 4.0,
+            clvSpPct: null,
+            clvBspPct: null,
             stake: 10,
             effectiveReturn: 0,
             netProfit: -10,
+            prominentExoticChips: [],
             overrideKey: 'res-2:win_all',
             hasOverride: false,
           },

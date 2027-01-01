@@ -19,7 +19,7 @@ import {
   type MeetingSnapshot,
   type NextToJumpItem,
 } from '../lib/todayAnalytics';
-import { V1_2_LIVE_START_DATE, type HistoryScope } from '../lib/historyScope';
+import { V2_0_LIVE_START_DATE, type HistoryScope } from '../lib/historyScope';
 import { normalizeApostropheCasing } from '../lib/plainLabels';
 import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { InfoPopover } from './InfoPopover';
@@ -70,7 +70,7 @@ export function DesktopTodayView({
   dates,
   selectedDate,
   onDateChange,
-  historyScope = 'v1.2_live',
+  historyScope = 'v2.0_live',
   onHistoryScopeChange,
   hiddenEarlierDatesCount = 0,
   tierFilter,
@@ -170,22 +170,22 @@ export function DesktopTodayView({
             />
           )}
 
-          {historyScope === 'v1.2_live' && hiddenEarlierDatesCount > 0 && onHistoryScopeChange && (
+          {historyScope === 'v2.0_live' && hiddenEarlierDatesCount > 0 && onHistoryScopeChange && (
             <button
               type="button"
-              onClick={() => onHistoryScopeChange('v1.2_reassessed_all')}
+              onClick={() => onHistoryScopeChange('v1.2_archived')}
               className="text-[11px] font-medium text-[var(--ink-muted)] underline decoration-dotted underline-offset-2 hover:text-[var(--ink)]"
             >
               +{hiddenEarlierDatesCount} earlier
             </button>
           )}
 
-          {selectedDate < V1_2_LIVE_START_DATE && historyScope === 'v1.2_reassessed_all' && (
+          {selectedDate < V2_0_LIVE_START_DATE && historyScope === 'all' && (
             <span
               data-testid="reassessed-date-pill"
               className="rounded bg-[var(--surface-band)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-muted)]"
             >
-              Reassessed
+              Archived
             </span>
           )}
         </div>
@@ -216,55 +216,73 @@ export function DesktopTodayView({
         </div>
       </div>
 
-      {/* Calm Dark-Slate Daily Briefing Strip (non-promotional) */}
+      {/* Light Tinted Scoreboard Rail + Equal Meeting Status Chips */}
       {totalRaces > 0 && (
         <div
           data-testid="daily-briefing-strip"
-          className="flex flex-wrap items-center gap-x-2.5 gap-y-1 rounded-lg border border-[#1E3B4B] bg-[#132936] px-4 py-2 text-xs text-slate-200 tabular-nums dark:border-[var(--hairline)] dark:bg-[#0B1C24]"
+          className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-band)] text-xs text-[var(--ink)] tabular-nums"
         >
-          <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400">
-            Daily Briefing
-          </span>
-          <span className="text-slate-600" aria-hidden="true">|</span>
-          <span className="font-semibold text-white">{briefing.meetingsText}</span>
-          <span className="text-slate-500" aria-hidden="true">·</span>
-          <span>{briefing.progressText}</span>
-          {briefing.standoutText && (
-            <>
-              <span className="text-slate-500" aria-hidden="true">·</span>
-              <span className="font-medium text-sky-200">{briefing.standoutText}</span>
-            </>
-          )}
-          {briefing.topFirmer && (
-            <>
-              <span className="text-slate-500" aria-hidden="true">·</span>
-              <button
-                type="button"
-                onClick={() =>
-                  onJumpToRace(
-                    briefing.topFirmer!.meetingSlug,
-                    briefing.topFirmer!.raceId,
-                    briefing.topFirmer!.runnerNumber
-                  )
-                }
-                className="inline-flex items-center gap-1 text-left text-emerald-300 hover:underline"
-              >
-                <span className="text-slate-400">Top firmer:</span>
-                <span className="font-semibold text-white">{briefing.topFirmer.label}</span>
-                <span className="font-bold text-emerald-300">
-                  +{Math.round(briefing.topFirmer.movePct)}%
-                </span>
-              </button>
-            </>
-          )}
-          {briefing.activeBias && (
-            <>
-              <span className="text-slate-500" aria-hidden="true">·</span>
-              <span className="truncate text-slate-300">
-                <span className="font-semibold text-slate-100">{briefing.activeBias.meetingName}:</span>{' '}
-                {briefing.activeBias.summary}
-              </span>
-            </>
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 py-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--rated-text)]">
+              Daily Briefing
+            </span>
+            <span className="h-3.5 w-px bg-[var(--hairline)]" aria-hidden="true" />
+            <span className="font-bold text-[var(--ink)]">{briefing.meetingsText}</span>
+            <span className="h-3.5 w-px bg-[var(--hairline)]" aria-hidden="true" />
+            <span className="text-[var(--ink-muted)]">{briefing.progressText}</span>
+            {briefing.standoutText && (
+              <>
+                <span className="h-3.5 w-px bg-[var(--hairline)]" aria-hidden="true" />
+                <span className="font-semibold text-[var(--rated-text)]">{briefing.standoutText}</span>
+              </>
+            )}
+            {briefing.topFirmer && (
+              <>
+                <span className="h-3.5 w-px bg-[var(--hairline)]" aria-hidden="true" />
+                <button
+                  type="button"
+                  onClick={() =>
+                    onJumpToRace(
+                      briefing.topFirmer!.meetingSlug,
+                      briefing.topFirmer!.raceId,
+                      briefing.topFirmer!.runnerNumber
+                    )
+                  }
+                  className="inline-flex items-center gap-1 text-left hover:underline"
+                >
+                  <span className="text-[var(--ink-muted)]">Top firmer:</span>
+                  <span className="font-semibold text-[var(--ink)]">{briefing.topFirmer.label}</span>
+                  <span className="font-bold text-[var(--pos)]">
+                    +{Math.round(briefing.topFirmer.movePct)}%
+                  </span>
+                </button>
+              </>
+            )}
+          </div>
+          {briefing.meetingStatuses.length > 0 && (
+            <div
+              data-testid="daily-briefing-meeting-chips"
+              className="flex flex-wrap items-center gap-1.5 border-t border-[var(--hairline)] bg-[var(--surface)]/75 px-4 py-1.5"
+            >
+              {briefing.meetingStatuses.map((ms) => (
+                <button
+                  key={ms.meetingSlug}
+                  type="button"
+                  onClick={() => onJumpToRace(ms.meetingSlug, ms.firstRaceId || '')}
+                  className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition hover:border-[var(--rated-border)] ${
+                    ms.hasBias
+                      ? 'border-[var(--rated-border)]/45 bg-[var(--rated-bg)] text-[var(--ink)]'
+                      : 'border-[var(--hairline)] bg-[var(--surface-band)]/70 text-[var(--ink-muted)]'
+                  }`}
+                >
+                  <span className="font-semibold text-[var(--ink)]">{ms.displayName}</span>
+                  <span aria-hidden="true" className="text-[var(--ink-muted)]">·</span>
+                  <span className={ms.hasBias ? 'font-medium text-[var(--rated-text)]' : ''}>
+                    {ms.statusLabel}
+                  </span>
+                </button>
+              ))}
+            </div>
           )}
         </div>
       )}
@@ -276,7 +294,7 @@ export function DesktopTodayView({
           className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface-band)] px-3.5 py-2 text-xs text-[var(--ink-muted)]"
         >
           <span>
-            <strong className="text-[var(--ink)]">Legacy (v1.0)</strong> history scope is active — today&apos;s live v1.2 raceday cards stay visible here; compare frozen v1.0 outcomes on Results &amp; Model.
+            <strong className="text-[var(--ink)]">Legacy (v1.0)</strong> history scope is active — today&apos;s live v2.0 raceday cards stay visible here; compare frozen v1.0 outcomes on Results &amp; Model.
           </span>
           <button
             type="button"
@@ -537,9 +555,9 @@ export function DesktopTodayView({
                           key={item.raceId}
                           type="button"
                           onClick={() => onJumpToRace(item.meetingSlug, item.raceId)}
-                          className="flex min-w-[232px] max-w-[280px] flex-1 shrink-0 flex-col justify-between px-3.5 py-2.5 text-left transition hover:bg-[var(--surface-band)]/55"
+                          className="flex min-w-[238px] max-w-[288px] flex-1 shrink-0 flex-col justify-between text-left transition hover:bg-[var(--surface-band)]/40"
                         >
-                          <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-start justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-band)]/85 px-3.5 py-2">
                             <div className="min-w-0">
                               <div className="truncate text-xs font-bold text-[var(--ink)]">
                                 {item.meetingName} R{item.raceNumber}
@@ -557,7 +575,7 @@ export function DesktopTodayView({
                           </div>
 
                           {item.topPick ? (
-                            <div className="mt-2 flex items-center justify-between gap-2 pt-1.5">
+                            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5">
                               <div className="flex min-w-0 items-center gap-2">
                                 <JockeySilk
                                   runnerName={item.topPick.name}
@@ -569,16 +587,28 @@ export function DesktopTodayView({
                                   <div className="truncate text-xs font-semibold text-[var(--ink)]">
                                     #{item.topPick.runnerNumber} {normalizeApostropheCasing(item.topPick.name)}
                                   </div>
-                                  <div className="text-[10px] tabular-nums text-[var(--ink-muted)]">
-                                    Mkt ${item.topPick.liveWin.toFixed(2)} · Rated $
-                                    {item.topPick.ratedPrice.toFixed(2)}
+                                  <div className="mt-0.5 flex flex-col text-[10px] leading-tight tabular-nums text-[var(--ink-muted)]">
+                                    <span className="whitespace-nowrap">
+                                      Mkt <strong className="font-semibold text-[var(--ink)]">${item.topPick.liveWin.toFixed(2)}</strong>
+                                    </span>
+                                    <span className="whitespace-nowrap">
+                                      Rated ${item.topPick.ratedPrice.toFixed(2)}
+                                    </span>
                                   </div>
                                 </div>
                               </div>
-                              {item.topPick.isModelLean && item.topPick.edgePct !== null ? (
+                              {item.topPick.isNoOverlaySkipped ? (
+                                <span
+                                  data-testid="no-overlay-skipped-pill"
+                                  title="No runner has positive no-vig edge within $1.50–$15.00"
+                                  className="shrink-0 whitespace-nowrap rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
+                                >
+                                  No overlay
+                                </span>
+                              ) : item.topPick.isModelLean && item.topPick.edgePct !== null ? (
                                 <span
                                   title={edgeTooltip}
-                                  className="shrink-0 rounded bg-[var(--rated-bg)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[var(--rated-text)]"
+                                  className="shrink-0 whitespace-nowrap rounded bg-[var(--rated-bg)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[var(--rated-text)]"
                                 >
                                   +{Math.round(item.topPick.edgePct)}% edge
                                 </span>
@@ -586,14 +616,14 @@ export function DesktopTodayView({
                                 <span
                                   data-testid="odds-on-skipped-pill"
                                   title="Under $1.50 odds-on floor — excluded from actionable edge badges"
-                                  className="shrink-0 rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]"
+                                  className="shrink-0 whitespace-nowrap rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]"
                                 >
                                   &lt;$1.50
                                 </span>
                               ) : null}
                             </div>
                           ) : (
-                            <div className="mt-2 text-[11px] text-[var(--ink-muted)]">
+                            <div className="px-3.5 py-2.5 text-[11px] text-[var(--ink-muted)]">
                               {item.jumpTimeLabel}
                             </div>
                           )}
@@ -611,9 +641,9 @@ export function DesktopTodayView({
                   data-testid="standout-prices-card"
                   className="flex flex-col overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--hairline)] px-4 py-3 lg:min-h-[78px] xl:min-h-[60px]">
+                  <div className="flex flex-col justify-between gap-2 border-b border-[var(--hairline)] px-4 py-3 lg:min-h-[86px]">
                     <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-1.5">
+                      <div className="flex items-center gap-1.5">
                         <Sparkles className="h-4 w-4 shrink-0 text-[var(--rated-text)]" />
                         <h2
                           data-testid="standout-prices-heading"
@@ -626,61 +656,64 @@ export function DesktopTodayView({
                           iconClassName="h-3.5 w-3.5"
                           content="Edge compares our Rated price against margin-removed market odds (bookie margin stripped out), so Rated can exceed Mkt and still show +edge. Minimum $1.50 market odds."
                         />
-                        {totalStandout > 10 && (
-                          <button
-                            type="button"
-                            data-testid="standout-expand-btn"
-                            onClick={() => setShowAllStandout((v) => !v)}
-                            className="inline-flex items-center gap-0.5 rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10.5px] font-semibold text-[var(--rated-text)] transition hover:bg-[var(--hairline)]/40"
-                          >
-                            {showAllStandout ? (
-                              <>
-                                Show top 10 <ChevronUp className="h-3 w-3" />
-                              </>
-                            ) : (
-                              <>
-                                Show all {totalStandout} <ChevronDown className="h-3 w-3" />
-                              </>
-                            )}
-                          </button>
-                        )}
                       </div>
                       <p className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
                         Rated shorter than margin-removed market fair price ($1.50+)
                       </p>
                     </div>
 
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        onClick={onToggleMainTracksOnly}
-                        aria-pressed={mainTracksOnly}
-                        title={
-                          allMeetingsAreMain
-                            ? 'All meetings today are Main Tracks'
-                            : 'Filter to Core 5 Main Tracks (VIC, NSW, QLD, SA, WA)'
-                        }
-                        className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition xl:min-h-[28px] ${
-                          mainTracksOnly
-                            ? 'bg-[#0D3B4C] text-white'
-                            : 'bg-[var(--surface-band)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                        }`}
-                      >
-                        Main Tracks{allMeetingsAreMain ? ' · All' : ''}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={onToggleLongshots}
-                        aria-pressed={includeLongshots}
-                        data-testid="toggle-longshots"
-                        className={`min-h-[34px] rounded-md px-2 text-[11px] font-semibold transition xl:min-h-[28px] ${
-                          includeLongshots
-                            ? 'bg-[#0D3B4C] text-white'
-                            : 'bg-[var(--surface-band)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                        }`}
-                      >
-                        $21+ Longshots ({bestLeans.hiddenLongshotCount})
-                      </button>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={onToggleMainTracksOnly}
+                          aria-pressed={mainTracksOnly}
+                          title={
+                            allMeetingsAreMain
+                              ? 'All meetings today are Main Tracks'
+                              : 'Filter to Core 5 Main Tracks (VIC, NSW, QLD, SA, WA)'
+                          }
+                          className={`min-h-[30px] rounded-md px-2 text-[11px] font-semibold transition ${
+                            mainTracksOnly
+                              ? 'bg-[#0D3B4C] text-white'
+                              : 'bg-[var(--surface-band)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                          }`}
+                        >
+                          Main Tracks{allMeetingsAreMain ? ' · All' : ''}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={onToggleLongshots}
+                          aria-pressed={includeLongshots}
+                          data-testid="toggle-longshots"
+                          className={`min-h-[30px] rounded-md px-2 text-[11px] font-semibold transition ${
+                            includeLongshots
+                              ? 'bg-[#0D3B4C] text-white'
+                              : 'bg-[var(--surface-band)] text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                          }`}
+                        >
+                          $21+ Longshots ({bestLeans.hiddenLongshotCount})
+                        </button>
+                      </div>
+
+                      {totalStandout > 10 && (
+                        <button
+                          type="button"
+                          data-testid="standout-expand-btn"
+                          onClick={() => setShowAllStandout((v) => !v)}
+                          className="inline-flex min-h-[30px] items-center gap-0.5 rounded-md bg-[var(--surface-band)] px-2 text-[11px] font-semibold text-[var(--rated-text)] transition hover:bg-[var(--hairline)]/40"
+                        >
+                          {showAllStandout ? (
+                            <>
+                              Show top 10 <ChevronUp className="h-3 w-3" />
+                            </>
+                          ) : (
+                            <>
+                              Show all {totalStandout} <ChevronDown className="h-3 w-3" />
+                            </>
+                          )}
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -697,7 +730,7 @@ export function DesktopTodayView({
                           onClick={() =>
                             onJumpToRace(item.meetingSlug, item.raceId, item.runnerNumber)
                           }
-                          className="flex min-h-[54px] w-full items-center justify-between gap-2.5 px-4 py-2 text-left transition hover:bg-[var(--surface-band)]/55"
+                          className="flex min-h-[64px] w-full items-center justify-between gap-2.5 px-4 py-2 text-left transition hover:bg-[var(--surface-band)]/55"
                         >
                           <div className="flex min-w-0 items-center gap-2.5">
                             <JockeySilk
@@ -712,7 +745,10 @@ export function DesktopTodayView({
                                   #{item.runnerNumber} {normalizeApostropheCasing(item.runnerName)}
                                 </span>
                                 {item.isTopPick && (
-                                  <span className="shrink-0 rounded bg-[#0D3B4C]/12 px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-[#0D3B4C] dark:bg-sky-400/15 dark:text-sky-200">
+                                  <span
+                                    data-testid="standout-top-pick-pill"
+                                    className="shrink-0 rounded bg-[#132936] px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-white dark:bg-[var(--brand-coral)] dark:text-white"
+                                  >
                                     Top Pick
                                   </span>
                                 )}
@@ -734,13 +770,13 @@ export function DesktopTodayView({
                               <div className="text-xs font-bold leading-tight text-[var(--ink)]">
                                 ${item.liveWin.toFixed(2)}
                               </div>
-                              <div className="mt-0.5 text-[10px] leading-tight text-[var(--ink-muted)]">
-                                Rated ${item.ratedPrice.toFixed(2)}
+                              <div className="mt-0.5 whitespace-nowrap text-[10px] leading-tight text-[var(--ink-muted)]">
+                                Rated ${item.ratedPrice.toFixed(2)} · Fair ${item.fairOdds.toFixed(2)}
                               </div>
                             </div>
                             <span
                               title={edgeTooltip}
-                              className="rounded bg-[var(--rated-bg)] px-2 py-1 text-xs font-bold text-[var(--rated-text)]"
+                              className="whitespace-nowrap rounded bg-[var(--rated-bg)] px-2 py-1 text-xs font-bold text-[var(--rated-text)]"
                             >
                               +{Math.round(item.edgePct)}% edge
                             </span>
@@ -756,7 +792,7 @@ export function DesktopTodayView({
                   data-testid="market-movers-card"
                   className="flex flex-col overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]"
                 >
-                  <div className="flex flex-wrap items-start justify-between gap-2 border-b border-[var(--hairline)] px-4 py-3 lg:min-h-[78px] xl:min-h-[60px]">
+                  <div className="flex flex-col justify-between gap-2 border-b border-[var(--hairline)] px-4 py-3 lg:min-h-[86px]">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5">
                         <TrendingUp className="h-4 w-4 shrink-0 text-[var(--pos)]" />
@@ -769,37 +805,39 @@ export function DesktopTodayView({
                       </p>
                     </div>
 
-                    <div
-                      className="inline-flex shrink-0 rounded-md bg-[var(--surface-band)] p-0.5"
-                      role="tablist"
-                      aria-label="Market mover direction"
-                    >
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={moverMode === 'firmers'}
-                        onClick={() => setMoverMode('firmers')}
-                        className={`min-h-[34px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[28px] ${
-                          moverMode === 'firmers'
-                            ? 'bg-[#0D3B4C] text-white'
-                            : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                        }`}
+                    <div className="flex items-center justify-between gap-2">
+                      <div
+                        className="inline-flex shrink-0 rounded-md bg-[var(--surface-band)] p-0.5"
+                        role="tablist"
+                        aria-label="Market mover direction"
                       >
-                        Firmers ({movers.firmers.length})
-                      </button>
-                      <button
-                        type="button"
-                        role="tab"
-                        aria-selected={moverMode === 'drifters'}
-                        onClick={() => setMoverMode('drifters')}
-                        className={`min-h-[34px] rounded px-2.5 text-xs font-semibold transition xl:min-h-[28px] ${
-                          moverMode === 'drifters'
-                            ? 'bg-[#0D3B4C] text-white'
-                            : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
-                        }`}
-                      >
-                        Drifters ({movers.drifters.length})
-                      </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={moverMode === 'firmers'}
+                          onClick={() => setMoverMode('firmers')}
+                          className={`min-h-[28px] rounded px-2.5 text-xs font-semibold transition ${
+                            moverMode === 'firmers'
+                              ? 'bg-[#0D3B4C] text-white'
+                              : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                          }`}
+                        >
+                          Firmers ({movers.firmers.length})
+                        </button>
+                        <button
+                          type="button"
+                          role="tab"
+                          aria-selected={moverMode === 'drifters'}
+                          onClick={() => setMoverMode('drifters')}
+                          className={`min-h-[28px] rounded px-2.5 text-xs font-semibold transition ${
+                            moverMode === 'drifters'
+                              ? 'bg-[#0D3B4C] text-white'
+                              : 'text-[var(--ink-muted)] hover:text-[var(--ink)]'
+                          }`}
+                        >
+                          Drifters ({movers.drifters.length})
+                        </button>
+                      </div>
                     </div>
                   </div>
 
@@ -822,7 +860,7 @@ export function DesktopTodayView({
                             key={`${m.raceId}-${m.runnerNumber}`}
                             type="button"
                             onClick={() => onJumpToRace(m.meetingSlug, m.raceId, m.runnerNumber)}
-                            className="flex min-h-[58px] w-full items-center justify-between gap-3 px-4 py-2.5 text-left transition hover:bg-[var(--surface-band)]/55"
+                            className="flex min-h-[64px] w-full items-center justify-between gap-3 px-4 py-2 text-left transition hover:bg-[var(--surface-band)]/55"
                           >
                             <div className="flex min-w-0 flex-1 items-center gap-2.5">
                               <JockeySilk
@@ -839,7 +877,7 @@ export function DesktopTodayView({
                                   {m.isTopPick && (
                                     <span
                                       data-testid="mover-top-pick-pill"
-                                      className="shrink-0 rounded bg-[#0D3B4C]/12 px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-[#0D3B4C] dark:bg-sky-400/15 dark:text-sky-200"
+                                      className="shrink-0 rounded bg-[#132936] px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-white dark:bg-[var(--brand-coral)] dark:text-white"
                                     >
                                       Top Pick
                                     </span>

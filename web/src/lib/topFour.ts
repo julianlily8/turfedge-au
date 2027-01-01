@@ -20,11 +20,64 @@ function getRunnerWinProb(r: ScoredRunner): number {
 }
 
 /**
+ * Collects every scratched runner number on a race across `scored_runners[].is_scratched`,
+ * `scratched_runners[]`, and `scratched_numbers[]` so late scratchings are always excluded.
+ */
+export function getRaceScratchedNumberSet(
+  race?: Pick<RaceDoc, 'scored_runners' | 'scratched_runners' | 'scratched_numbers'> | null
+): Set<number> {
+  const out = new Set<number>();
+  if (!race) return out;
+  for (const r of race.scored_runners || []) {
+    if (r.is_scratched && typeof r.runner_number === 'number') out.add(r.runner_number);
+  }
+  for (const s of race.scratched_runners || []) {
+    if (typeof s.runner_number === 'number') out.add(s.runner_number);
+  }
+  for (const n of race.scratched_numbers || []) {
+    const num = Number(n);
+    if (Number.isFinite(num) && num > 0) out.add(num);
+  }
+  return out;
+}
+
+/**
+ * Returns the active Top Pick runner number for a race:
+ * - On `v2.0` (`selection_rule === 'no_vig_edge'`), returns `win_selection.runner_number` ONLY when
+ *   not skipped (`skip_reason !== 'no_qualifying_overlay'`), otherwise `null`.
+ * - On legacy races, prefers `win_selection.runner_number` (when active) or Top 4 #1.
+ */
+export function getActiveWinSelectionRunnerNumber(
+  race?: Pick<RaceDoc, 'win_selection' | 'scored_runners' | 'scratched_runners' | 'scratched_numbers'> | null
+): number | null {
+  if (!race) return null;
+  const scratched = getRaceScratchedNumberSet(race);
+  const ws = race.win_selection;
+  if (ws) {
+    if (ws.skipped && ws.skip_reason === 'no_qualifying_overlay') {
+      return null;
+    }
+    if (typeof ws.runner_number === 'number' && ws.runner_number > 0 && !scratched.has(ws.runner_number)) {
+      return ws.runner_number;
+    }
+  }
+  const top1 = getTopFourRunners(race.scored_runners || [], Array.from(scratched))[0];
+  return top1 ? top1.runner_number : null;
+}
+
+/**
  * Returns up to 4 active (non-scratched) runners ordered strictly by unclipped
  * `probabilities.win` descending (falling back to `rated_price` asc -> `rank` asc -> `runner_number` asc).
+ * Also excludes any runner number listed in optional `scratchedNumbers`.
  */
-export function getTopFourRunners(runners: ScoredRunner[] = []): ScoredRunner[] {
-  const active = runners.filter((r) => !r.is_scratched);
+export function getTopFourRunners(
+  runners: ScoredRunner[] = [],
+  scratchedNumbers?: Iterable<number> | null
+): ScoredRunner[] {
+  const scratchSet = scratchedNumbers ? new Set<number>(scratchedNumbers) : null;
+  const active = runners.filter(
+    (r) => !r.is_scratched && (!scratchSet || !scratchSet.has(r.runner_number))
+  );
   return [...active]
     .sort((a, b) => {
       const pA = getRunnerWinProb(a);
@@ -1706,16 +1759,20 @@ export function buildUnifiedRacePreview(
   topFour: ScoredRunner[],
   _noVigEdges?: Map<number, RunnerNoVigEdge>
 ): string {
+  const scratchSet = getRaceScratchedNumberSet(race);
+  const filteredTopFour = topFour.filter((r) => !r.is_scratched && !scratchSet.has(r.runner_number));
   const stored = (race.race_preview || '').replace(/\s+/g, ' ').trim();
   if (stored.length >= 40) {
     const cleaned = cleanEditorialBlurb(stored);
-    if (cleaned && isStoredPreviewValidForTopFour(cleaned, topFour)) {
+    if (cleaned && isStoredPreviewValidForTopFour(cleaned, filteredTopFour)) {
       return cleaned;
     }
   }
 
   const cond = formatTrackCondition(race.track_condition || meeting.track_condition);
-  const activeCount = (race.scored_runners || []).filter((r) => !r.is_scratched).length;
+  const activeCount = (race.scored_runners || []).filter(
+    (r) => !r.is_scratched && !scratchSet.has(r.runner_number)
+  ).length;
   const sentences: string[] = [];
 
   // 1. Race-specific natural opener (only calls out extreme Heavy surface or strong >=25 km/h wind)
@@ -1728,22 +1785,22 @@ export function buildUnifiedRacePreview(
   const meetingHash = hashString(meeting.meeting_slug || race.meeting_slug || race.race_id || 'meeting');
   const raceIdx = Number(race.race_number) || 1;
   const raceSeed = meetingHash + raceIdx * 3;
-  const distinctAngles = selectDistinctTopFourAngles(topFour.slice(0, 4), cond, raceSeed);
-  const p1 = topFour[0];
+  const distinctAngles = selectDistinctTopFourAngles(filteredTopFour.slice(0, 4), cond, raceSeed);
+  const p1 = filteredTopFour[0];
   if (p1) {
     sentences.push(formatTopPickSentence(p1, distinctAngles[0] || '', raceSeed));
   }
-  const p2 = topFour[1];
+  const p2 = filteredTopFour[1];
   if (p2) {
     const lead2 = SLOT_2_LEADS[(meetingHash + raceIdx * 3 + 1) % SLOT_2_LEADS.length];
     sentences.push(formatRunnerClause(lead2, p2, distinctAngles[1] || ''));
   }
-  const p3 = topFour[2];
+  const p3 = filteredTopFour[2];
   if (p3) {
     const lead3 = SLOT_3_LEADS[(meetingHash + raceIdx * 5 + 2) % SLOT_3_LEADS.length];
     sentences.push(formatRunnerClause(lead3, p3, distinctAngles[2] || ''));
   }
-  const p4 = topFour[3];
+  const p4 = filteredTopFour[3];
   if (p4) {
     const lead4 = SLOT_4_LEADS[(meetingHash + raceIdx * 7 + 3) % SLOT_4_LEADS.length];
     sentences.push(formatRunnerClause(lead4, p4, distinctAngles[3] || ''));

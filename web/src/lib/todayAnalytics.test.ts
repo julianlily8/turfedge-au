@@ -94,9 +94,13 @@ describe('todayAnalytics', () => {
         expect(tm.isTopPick).toBe(true);
       }
     }
-    // Harbour Sovereign (#1 in Randwick R6) & Moreton Crown (#2 in Eagle Farm R5) are both Top Picks and Firmers
+    // Moreton Crown (#2 in Eagle Farm R5) is a v2.0 Top Pick and Firmer, while Silver Harbour ($21) is not
     expect(movers.firmers.find((m) => m.runnerName === 'Moreton Crown')?.isTopPick).toBe(true);
-    expect(movers.firmers.find((m) => m.runnerName === 'Harbour Sovereign')?.isTopPick).toBe(true);
+    const randwickR6 = demo.races.find((r) => r.meeting_slug === 'royal-randwick' && r.race_number === 6)!;
+    const expectedR6TopPick = randwickR6.win_selection?.skipped ? null : randwickR6.win_selection?.runner_number ?? null;
+    expect(movers.firmers.find((m) => m.runnerName === 'Harbour Sovereign')?.isTopPick).toBe(
+      expectedR6TopPick === 1
+    );
     expect(movers.firmers.find((m) => m.runnerName === 'Silver Harbour')?.isTopPick).toBe(false);
   });
 

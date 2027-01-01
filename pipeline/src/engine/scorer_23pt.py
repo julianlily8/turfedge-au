@@ -13,8 +13,11 @@ from pipeline.src.sources.weather import has_valid_weather_wind
 
 WEIGHTS_PATH = Path(__file__).resolve().parents[2] / "config" / "factor_weights.json"
 WEIGHTS_V1_PATH = Path(__file__).resolve().parents[2] / "config" / "factor_weights_v1.json"
+WEIGHTS_V1_2_PATH = Path(__file__).resolve().parents[2] / "config" / "factor_weights_v1_2.json"
+BET_VISIBILITY_PATH = Path(__file__).resolve().parents[2] / "config" / "bet_visibility.json"
 V1_1_START_DATE = "2026-12-06"
-V1_2_START_DATE = "2026-12-22"
+V1_2_START_DATE = "2026-12-23"
+V2_0_START_DATE = "2027-01-01"
 NEUTRAL_SCORE = 5.0
 NO_DATA_LABEL = "No data available"
 
@@ -70,18 +73,41 @@ def load_factor_weights_v1() -> Dict[str, Any]:
     return load_factor_weights()
 
 
+def load_factor_weights_v1_2() -> Dict[str, Any]:
+    if WEIGHTS_V1_2_PATH.exists():
+        return json.loads(WEIGHTS_V1_2_PATH.read_text(encoding="utf-8"))
+    return load_factor_weights()
+
+
+def load_bet_visibility() -> Dict[str, Any]:
+    if BET_VISIBILITY_PATH.exists():
+        return json.loads(BET_VISIBILITY_PATH.read_text(encoding="utf-8"))
+    return {
+        "schema_version": 1,
+        "model_version": get_active_model_version(),
+        "prominent": ["win", "trifecta", "first4"],
+        "silent": ["place", "each_way", "quinella", "exacta", "quaddie", "early_quaddie", "running_double"],
+        "removed": ["srm", "duet"],
+    }
+
+
 def get_active_model_version() -> str:
     cfg = load_factor_weights()
-    return str(cfg.get("model_version") or "v1.2")
+    return str(cfg.get("model_version") or "v2.0")
 
 
 def resolve_model_version_for_date(date_str: Optional[str]) -> str:
-    """Return 'v1.2' for >=2026-12-22, retired 'v1.1' for 2026-12-06..2026-12-21, and 'v1.0' for <2026-12-06."""
+    """
+    Canonical AU meeting-date -> model-version router:
+      - `< 2026-12-23` -> 'v1.0' (legacy / pre-v1.2 Live baseline)
+      - `2026-12-23..2026-12-31` -> 'v1.2' (archived v1.2 Live era — never mis-tagged as v2.0!)
+      - `>= 2027-01-01` -> active version ('v2.0')
+    """
     d = (date_str or "").strip()[:10]
-    if d and d < V1_1_START_DATE:
-        return "v1.0"
     if d and d < V1_2_START_DATE:
-        return "v1.1"
+        return "v1.0"
+    if d and d < V2_0_START_DATE:
+        return "v1.2"
     return get_active_model_version()
 
 
@@ -1735,12 +1761,12 @@ def score_race_23pt(
             reason = f"{r.get('sire')} x {r.get('dam') or 'Dam'}" + (f" ({', '.join(ped_notes)})." if ped_notes else " — neutral distance/ground fit.")
             audit["pedigree_suitability"] = {"score": clamp(ped_score), "has_data": True, "reason": reason}
 
-        # 13. Jockey Recent Form (Bayesian shrinkage: 12% prior, k=25 pseudo-starts)
+        # 13. Jockey Recent Form (Bayesian shrinkage: 12% prior, k=25 pseudo-starts; centered at 5.0 prior intercept)
         j_stats = r.get("jockey_stats") or {}
         last50 = j_stats.get("last_50_starts") if isinstance(j_stats, dict) else None
-        j_score = 5.2
+        j_score = NEUTRAL_SCORE
         raw_j_disp = normalize_person_name(str(r.get("jockey") or "").strip())
-        is_unknown_jockey = (not raw_j_disp) or raw_j_disp.lower() in ("unknown", "tba", "not notified", "none")
+        is_unknown_jockey = (not raw_j_disp) or raw_j_disp.lower() in ("unknown", "tba", "tbc", "not notified", "none", "n/a")
         j_reason = f"Jockey: {raw_j_disp}" if not is_unknown_jockey else "Rider not yet declared (neutral 5.0)."
         if is_unknown_jockey:
             j_score = NEUTRAL_SCORE
@@ -1751,10 +1777,15 @@ def score_race_23pt(
             raw_sr = w / st
             bayes_sr = bayesian_strike_rate(w, st)
             bayes_pr = bayesian_strike_rate(p, st, prior_sr=BAYESIAN_PR_PRIOR)
-            j_score = clamp(4.2 + bayes_sr * 18.0 + bayes_pr * 3.5 + (0.6 if any(ej in jockey_l for ej in ELITE_JOCKEYS) else 0.0))
+            j_score = clamp(
+                NEUTRAL_SCORE
+                + (bayes_sr - BAYESIAN_SR_PRIOR) * 18.0
+                + (bayes_pr - BAYESIAN_PR_PRIOR) * 3.5
+                + (0.6 if any(ej in jockey_l for ej in ELITE_JOCKEYS) else 0.0)
+            )
             j_reason += f" ({w}W/{p}P from {st} rides, {raw_sr*100:.0f}% raw → {bayes_sr*100:.1f}% Bayes SR)."
         elif any(ej in jockey_l for ej in ELITE_JOCKEYS):
-            j_score += 2.4
+            j_score = clamp(NEUTRAL_SCORE + 1.4)
             j_reason += " (top metro strike-rate rider)."
         elif jockey_perfs:
             st = len(jockey_perfs)
@@ -1762,23 +1793,38 @@ def score_race_23pt(
             places = sum(1 for jp in jockey_perfs if isinstance(jp, dict) and int(jp.get("position") or 99) <= 3)
             bayes_sr = bayesian_strike_rate(wins, st)
             bayes_pr = bayesian_strike_rate(places, st, prior_sr=BAYESIAN_PR_PRIOR)
-            j_score = clamp(4.5 + bayes_sr * 12.0 + bayes_pr * 2.0)
+            j_score = clamp(
+                NEUTRAL_SCORE
+                + (bayes_sr - BAYESIAN_SR_PRIOR) * 12.0
+                + (bayes_pr - BAYESIAN_PR_PRIOR) * 2.0
+            )
             j_reason += f" ({wins}W/{places}P in {st} tracked rides, {bayes_sr*100:.1f}% Bayes SR)."
         else:
             j_reason += " (standard riding profile)."
         audit["jockey_form"] = {"score": clamp(j_score), "has_data": not is_unknown_jockey, "reason": j_reason}
 
-        # 16. Trainer / Jockey-Trainer Partnership Form (Bayesian shrinkage: 12% prior, k=25 pseudo-starts)
+        # 16. Trainer / Jockey-Trainer Partnership Form (Bayesian shrinkage: 12% prior, k=25; centered at 5.0 prior intercept)
         # Note: Ladbrokes `jockey_stats.trainer` measures booked jockey–trainer combo starts (not trainer overall L50).
         tr_combo = j_stats.get("trainer") if isinstance(j_stats, dict) else None
-        t_score = 5.2
-        if isinstance(tr_combo, dict) and int(tr_combo.get("number_of_starts") or 0) >= 5:
+        t_score = NEUTRAL_SCORE
+        if is_unknown_jockey:
+            t_score = NEUTRAL_SCORE
+            t_reason = (
+                f"Stable: {r.get('trainer')} (rider not yet declared; neutral 5.0)."
+                if r.get("trainer")
+                else "Rider and trainer partnership pending (neutral 5.0)."
+            )
+        elif isinstance(tr_combo, dict) and int(tr_combo.get("number_of_starts") or 0) >= 5:
             tst = int(tr_combo["number_of_starts"])
             tw = int(tr_combo.get("number_of_wins") or 0)
             tp_minor = int(tr_combo.get("number_of_seconds") or 0) + int(tr_combo.get("number_of_thirds") or 0)
             raw_tsr = tw / tst
             bayes_tsr = bayesian_strike_rate(tw, tst)
-            t_score = clamp(4.5 + bayes_tsr * 16.0 + (1.0 if any(et in trainer_l for et in ELITE_TRAINERS) else 0.0))
+            t_score = clamp(
+                NEUTRAL_SCORE
+                + (bayes_tsr - BAYESIAN_SR_PRIOR) * 16.0
+                + (0.8 if any(et in trainer_l for et in ELITE_TRAINERS) else 0.0)
+            )
             w_lbl = "win" if tw == 1 else "wins"
             p_lbl = "placing" if tp_minor == 1 else "placings"
             t_reason = (
@@ -1786,11 +1832,15 @@ def score_race_23pt(
                 f"({raw_tsr*100:.0f}% raw → {bayes_tsr*100:.1f}% Bayes SR)."
             )
         elif any(et in trainer_l for et in ELITE_TRAINERS):
-            t_score = 7.6
+            t_score = clamp(NEUTRAL_SCORE + 0.8)
             t_reason = f"Leading stable ({r.get('trainer')}; jockey-trainer sample < 5 rides)."
         else:
             t_reason = f"Stable: {r.get('trainer')} (jockey-trainer sample < 5 rides; baseline)."
-        audit["trainer_form"] = {"score": clamp(t_score), "has_data": bool(r.get("trainer")), "reason": t_reason}
+        audit["trainer_form"] = {
+            "score": clamp(t_score),
+            "has_data": bool(r.get("trainer")) and (not is_unknown_jockey),
+            "reason": t_reason,
+        }
 
         # 12. Weight & Apprentice Claims
         carried = float(r.get("weight_carried") or 57.0)
@@ -1983,11 +2033,22 @@ def score_race_23pt(
         vet_notes = list(r.get("vet_notes") or [])
         vet_clean_notes = list(r.get("vet_clean_notes") or [])
         stewards_notes = list(r.get("stewards_notes") or [])
+        winning_run_stewards_notes: set = set()
+        last_run_was_win = False
         # Scan ALL filtered pre-race starts (start_date < race_date) across both structured_runs and past_perfs
         all_pre_race_for_stewards = list(structured_runs) + [pp for pp in past_perfs if pp not in structured_runs]
-        for run in all_pre_race_for_stewards:
+        for run_idx, run in enumerate(all_pre_race_for_stewards):
             if not isinstance(run, dict):
                 continue
+            raw_pos = run.get("finish_pos")
+            if raw_pos is None:
+                raw_pos = run.get("position")
+            try:
+                run_pos = int(raw_pos) if raw_pos is not None else 0
+            except (TypeError, ValueError):
+                run_pos = 0
+            if run_idx == 0 and run_pos == 1:
+                last_run_was_win = True
             rc_txt = " ".join(
                 str(run.get(k) or "")
                 for k in (
@@ -2002,8 +2063,11 @@ def score_race_23pt(
                     "summary",
                 )
             ).strip()
-            if rc_txt and rc_txt not in stewards_notes:
-                stewards_notes.append(rc_txt)
+            if rc_txt:
+                if run_pos == 1:
+                    winning_run_stewards_notes.add(rc_txt)
+                if rc_txt not in stewards_notes:
+                    stewards_notes.append(rc_txt)
         # Separate genuine vet/soundness warnings from clean post-race vet checks ("no abnormalities")
         _clean_vet_re = re.compile(
             r"no\s+(?:obvious\s+|significant\s+)?abnormalit|revealed\s+no\b|passed\s+fit|cleared\s+to\s+race|satisfactorily\s+trialled",
@@ -2157,15 +2221,32 @@ def score_race_23pt(
                 st_score = 2.6 if ("bleed" in st_text or "epistaxis" in st_text) else (3.0 if "lame" in st_text else 3.5)
                 st_prefix = "Stewards vet/bleeding warning: "
             elif (severe_hits + mod_hits) > 0 and not has_adverse:
-                if severe_hits >= 2 or (severe_hits >= 1 and mod_hits >= 1):
+                # v2.0 fix: never award a "forgive/excuse" bump when the cited run was a win (position == 1)
+                non_win_notes = [sn for sn in stewards_notes if sn not in winning_run_stewards_notes]
+                non_win_blob = " ".join(non_win_notes).lower()
+                non_win_severe = sum(1 for kw in severe_excuse_kws if kw in non_win_blob)
+                non_win_mod = sum(1 for kw in moderate_excuse_kws if kw in non_win_blob)
+                all_from_wins = (not non_win_notes) or (
+                    last_run_was_win and not any(
+                        isinstance(run, dict) and int(run.get("finish_pos") or run.get("position") or 0) > 1
+                        for run in all_pre_race_for_stewards[:1]
+                    ) and len(stewards_notes) == len(winning_run_stewards_notes)
+                )
+                if all_from_wins or (non_win_severe + non_win_mod) == 0:
+                    st_score = NEUTRAL_SCORE
+                    st_prefix = "Stewards note on winning run (no excuse bump): "
+                elif non_win_severe >= 2 or (non_win_severe >= 1 and non_win_mod >= 1):
                     st_score = 7.6
-                elif severe_hits >= 1:
+                    st_prefix = "Stewards forgive/excuse: "
+                elif non_win_severe >= 1:
                     st_score = 7.2
-                elif mod_hits >= 2:
+                    st_prefix = "Stewards forgive/excuse: "
+                elif non_win_mod >= 2:
                     st_score = 6.9
+                    st_prefix = "Stewards forgive/excuse: "
                 else:
                     st_score = 6.4
-                st_prefix = "Stewards forgive/excuse: "
+                    st_prefix = "Stewards forgive/excuse: "
             elif has_adverse and (severe_hits + mod_hits) == 0:
                 st_score = 4.2
                 st_prefix = "Stewards caution: "

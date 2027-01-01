@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { computeClvAndCalibration, computeRaceNoVigEdges } from './modelMetrics';
 import { getRunnerSingleTag } from './plainLabels';
-import { scoreManualRace } from './localScorer23pt';
+import { priceScoredRunnersV12, priceScoredRunnersV20, scoreManualRace } from './localScorer23pt';
 import type { RaceDoc, ScoredRunner, SettlementDoc, SettledWinBet } from './types';
 
 function makeRunner(overrides: Partial<ScoredRunner>): ScoredRunner {
@@ -153,7 +153,33 @@ describe('computeRaceNoVigEdges & $151 cap immunity', () => {
     expect(getRunnerSingleTag(r5, null, e5)?.tone).not.toBe('lean');
   });
 
-  it('prevents $151 rated_price cap from creating fake overlays in localScorer23pt', () => {
+  it('prevents $151 rated_price cap from creating fake overlays in v1.2 and v2.0 localScorer23pt', () => {
+    // v1.2 Benter log-pool cap immunity
+    const v12 = priceScoredRunnersV12([
+      { runner_number: 1, name: 'Short Fav', composite_score: 68, live_win: 1.8, opening_win: 1.8 },
+      { runner_number: 2, name: 'Second', composite_score: 56, live_win: 3.5, opening_win: 3.5 },
+      { runner_number: 3, name: 'Third', composite_score: 50, live_win: 6.0, opening_win: 6.0 },
+      { runner_number: 4, name: 'Extreme Roughie', composite_score: 36, live_win: 301.0, opening_win: 301.0 },
+    ]);
+    const roughieV12 = v12.find((r) => r.runner_number === 4)!;
+    expect(roughieV12.rated_price).toBe(151);
+    expect(roughieV12.is_value_overlay).toBe(false);
+    expect(roughieV12.edge_pct).toBeLessThan(0);
+
+    // v2.0 convex log-pool cap immunity in a larger field (unclippedFair > live_win, capped at $151)
+    const v20Field = Array.from({ length: 14 }, (_, i) => ({
+      runner_number: i + 1,
+      name: i === 13 ? 'Extreme Roughie' : `Runner ${i + 1}`,
+      composite_score: i === 13 ? 28 : 62 - i * 1.5,
+      live_win: i === 13 ? 301.0 : 4.0 + i * 1.8,
+      opening_win: i === 13 ? 301.0 : 4.0 + i * 1.8,
+    }));
+    const v20 = priceScoredRunnersV20(v20Field);
+    const roughieV20 = v20.runners.find((r) => r.runner_number === 14)!;
+    expect(roughieV20.rated_price).toBe(151);
+    expect(roughieV20.is_value_overlay).toBe(false);
+    expect(roughieV20.edge_pct).toBeLessThan(0);
+    // And manual race scorer never selects $301 roughie (> $15 MAX_WIN_ODDS)
     const manualRace = scoreManualRace({
       meeting_name: 'Randwick',
       race_number: 1,
@@ -166,10 +192,7 @@ describe('computeRaceNoVigEdges & $151 cap immunity', () => {
         { runner_number: 4, name: 'Extreme Roughie', barrier: 4, live_win: 301.0, opening_win: 301.0, last_five: '999' },
       ],
     });
-    const roughie = manualRace.scored_runners.find((r) => r.runner_number === 4)!;
-    expect(roughie.rated_price).toBe(151);
-    expect(roughie.is_value_overlay).toBe(false);
-    expect(roughie.edge_pct).toBeLessThan(0);
+    expect(manualRace.win_selection?.runner_number).not.toBe(4);
   });
 });
 

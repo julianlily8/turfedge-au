@@ -236,7 +236,7 @@ _QUALIFIER_PATTERNS: Tuple[Tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"(?<![A-Za-z])HEAT(?![A-Za-z])", re.I), "HEAT"),
     (re.compile(r"(?<![A-Za-z])(?:FINAL|FNL)(?![A-Za-z])", re.I), "FINAL"),
     (re.compile(r"(?<![A-Za-z])PREL(?:UDE)?(?![A-Za-z])", re.I), "PREL"),
-    (re.compile(r"(?<![A-Za-z])CHAMP(?:IONSHIP)?(?![A-Za-z])", re.I), "CHAMP"),
+    (re.compile(r"(?<![A-Za-z])CHAMP(?:IONSHIPS?)?(?![A-Za-z])", re.I), "CHAMP"),
     (re.compile(r"(?<![A-Za-z0-9])(?:RS)?1MW(?![A-Za-z0-9])", re.I), "1MW"),
     (re.compile(r"(?<![A-Za-z0-9])(?:RS)?2MW(?![A-Za-z0-9])", re.I), "2MW"),
 )
@@ -250,6 +250,7 @@ _CLASS_CODE_PATTERNS: Tuple[Tuple[re.Pattern[str], Any], ...] = (
     # Preserve SUPER MDN even when age/sex sits between SUPER and MDN (e.g. "SUPER 3Y MDN", "SUPER 3Y MDN-SW")
     (re.compile(r"\bSUPER\b.*\b(?:MDN|Maiden)(?:\s*-?\s*SW)?\b", re.I), lambda _m: "SUPER MDN"),
     (re.compile(r"\b(?:MDN|Maiden)\s*-?\s*SW\b", re.I), lambda _m: "MDN-SW"),
+    (re.compile(r"(?<![A-Za-z0-9])[2-5]MDN\s*-?\s*SW(?![A-Za-z0-9])", re.I), lambda _m: "MDN-SW"),
     (re.compile(r"\b(?:MDN|Maiden)\b", re.I), lambda _m: "MDN"),
     (re.compile(r"(?<![A-Za-z0-9])[2-5]MDN(?![A-Za-z0-9])", re.I), lambda _m: "MDN"),
     # NT Benchmark (e.g. "BMNT 74"), glued benchmarks (e.g. "BM66Apprentices", "COUNTRYMILEBM80")
@@ -281,6 +282,7 @@ _CLASS_CODE_PATTERNS: Tuple[Tuple[re.Pattern[str], Any], ...] = (
     (re.compile(r"(?<![A-Za-z0-9])(?:CLB|Class\s*B)(?![A-Za-z0-9])", re.I), lambda _m: "CLB"),
     (re.compile(r"(?<![A-Za-z0-9])(?:HWY-)?C([1-6])(?![A-Za-z0-9])", re.I), lambda m: f"CL{m.group(1)}"),
     (re.compile(r"(?<![A-Za-z0-9])(?:HDLE|HURDLE)(?![A-Za-z0-9])", re.I), lambda _m: "HDLE"),
+    (re.compile(r"(?<![A-Za-z0-9])(?:STPL|STEEPLE(?:CHASE)?)(?![A-Za-z0-9])", re.I), lambda _m: "STPL"),
     # WA 0MWLY (Zero Metro Wins Last Year — MUST precede 0MW)
     (re.compile(r"(?<![A-Za-z0-9])(?:RS)?0MWLY(?![A-Za-z0-9])", re.I), lambda _m: "0MWLY"),
     (re.compile(r"(?<![A-Za-z0-9])WFA(?![A-Za-z0-9])", re.I), lambda _m: "WFA"),
@@ -488,6 +490,7 @@ _FORM_STAT_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("second_up", re.compile(r"\b(?:2nd|Second)\s*Up\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
     ("third_up", re.compile(r"\b(?:3rd|Third)\s*Up\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
     ("fourth_up", re.compile(r"\b(?:4th|Fourth)\s*Up\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
+    ("jumps_record", re.compile(r"\b(?:Jumps?|Hurdle\s*/\s*Steeple)\s*:?\s*(\d+)\s*:\s*(\d+)\s*-\s*(\d+)\s*-\s*(\d+)", re.I)),
 )
 
 

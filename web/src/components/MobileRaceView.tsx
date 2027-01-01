@@ -18,9 +18,11 @@ import {
 import {
   buildUnifiedRacePreview,
   formatTopFourSelections,
+  getActiveWinSelectionRunnerNumber,
   getDisplayCompositeScore,
   splitPreviewBoldSegments,
 } from '../lib/topFour';
+import { BET_TYPE_LABELS, getVisibleExotics } from '../lib/betVisibility';
 import {
   buildScratchedRunnersSummary,
   extractRaceResultsPodium,
@@ -31,7 +33,7 @@ import {
   type RunnerSortMode,
 } from '../lib/raceViewHelpers';
 import {
-  V1_2_LIVE_START_DATE,
+  V2_0_LIVE_START_DATE,
   isReassessedBackdatedDoc,
   type HistoryScope,
 } from '../lib/historyScope';
@@ -40,7 +42,6 @@ import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
 import { SpeedMapAccordion } from './SpeedMapAccordion';
-import { TrackedExoticsAccordion } from './TrackedExoticsAccordion';
 
 interface MobileRaceViewProps {
   dates: string[];
@@ -87,7 +88,7 @@ export function MobileRaceView({
   dates,
   selectedDate,
   onDateChange,
-  historyScope = 'v1.2_live',
+  historyScope = 'v2.0_live',
   onHistoryScopeChange,
   hiddenEarlierDatesCount = 0,
   meetings,
@@ -140,9 +141,37 @@ export function MobileRaceView({
   const scratchedRunners = scratchedSummary.runners;
 
   const podiumData = useMemo(
-    () => (activeRace ? extractRaceResultsPodium(activeRace) : { podium: [], fullField: [], topPickOutcome: null }),
+    () =>
+      activeRace
+        ? extractRaceResultsPodium(activeRace)
+        : { podium: [], fullField: [], topPickOutcome: null, deadHeatPositions: [], deadHeatSummary: null },
     [activeRace]
   );
+
+  const activeWinRunnerNum = useMemo(
+    () => getActiveWinSelectionRunnerNumber(activeRace),
+    [activeRace]
+  );
+  const isNoOverlaySkipped = Boolean(
+    activeRace?.win_selection?.skipped && activeRace.win_selection.skip_reason === 'no_qualifying_overlay'
+  );
+  const prominentExotics = useMemo(() => {
+    if (!activeRace) return [];
+    const keys = getVisibleExotics();
+    return keys
+      .map((key) => {
+        const ticket = activeRace.exotics?.[key];
+        const settled = activeRace.settlement?.[key];
+        if (!ticket) return null;
+        return {
+          key,
+          label: BET_TYPE_LABELS[key] || ticket.type,
+          ticket,
+          settled: settled ?? null,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [activeRace]);
 
   const finishPosByRunner = useMemo(() => {
     const map = new Map<number, number>();
@@ -170,22 +199,87 @@ export function MobileRaceView({
     const isOverviewShown = expandOverviewByDefault ? true : overviewOpen;
     return (
       <div className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
-        <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-band)] px-3 py-2">
-          <div className="flex items-center gap-1.5">
-            <span className="h-3.5 w-1 rounded-full bg-[#E05A2B]" aria-hidden="true" />
-            <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rated-text)]">
-              Formline Top 4
+        <div className="border-b border-[var(--hairline)] bg-[var(--surface-band)] px-3 py-2">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <span className="h-3.5 w-1 rounded-full bg-[#E05A2B]" aria-hidden="true" />
+              <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--rated-text)]">
+                Formline Top 4
+              </span>
+              {isNoOverlaySkipped && (
+                <span
+                  data-testid="top4-no-overlay-chip"
+                  className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-1.5 py-0.5 text-[9.5px] font-semibold text-[var(--ink-muted)]"
+                >
+                  No overlay
+                </span>
+              )}
+            </div>
+            <span className="font-display text-sm font-bold tracking-wide text-[var(--ink)] tabular-nums">
+              Selections: {selectionsStr}
             </span>
           </div>
-          <span className="font-display text-sm font-bold tracking-wide text-[var(--ink)] tabular-nums">
-            Selections: {selectionsStr}
-          </span>
+
+          {prominentExotics.length > 0 && (
+            <div
+              data-testid="prominent-exotics-block"
+              className="mt-2 space-y-1 border-t border-[var(--hairline)]/80 pt-1.5 text-[10.5px] tabular-nums"
+            >
+              {prominentExotics.map(({ key, label, ticket, settled }) => {
+                const matchedCombos = settled?.matched_combos || [];
+                return (
+                  <div
+                    key={key}
+                    data-testid={`prominent-exotic-${key}`}
+                    className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-2 py-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-bold text-[var(--ink)]">{label}</span>
+                      {ticket.skipped ? (
+                        <span className="text-[10px] font-semibold text-[var(--ink-muted)]">Skipped</span>
+                      ) : settled && !settled.void && !settled.skipped ? (
+                        <span
+                          className={`rounded px-1.5 py-0.5 text-[9.5px] font-bold ${
+                            settled.won
+                              ? 'bg-[var(--pos-bg)] text-[var(--pos)]'
+                              : 'bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                          }`}
+                        >
+                          {settled.won ? `WON +$${settled.profit.toFixed(2)}` : 'Unplaced'}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] text-[var(--ink-muted)]">
+                          {ticket.combinations}c · {ticket.flexi_pct.toFixed(0)}%
+                        </span>
+                      )}
+                    </div>
+                    {!ticket.skipped && (
+                      <div className="mt-0.5 break-all font-mono font-semibold text-[var(--rated-text)]">
+                        {ticket.display}
+                      </div>
+                    )}
+                    {matchedCombos.length > 0 && (
+                      <div className="mt-0.5 flex flex-wrap gap-1 text-[9.5px] font-semibold text-[var(--pos)]">
+                        {matchedCombos.map((mc, idx) => (
+                          <span key={`${mc.combo}-${idx}`} className="rounded bg-[var(--pos-bg)] px-1 py-0.5">
+                            {mc.combo}: ${mc.dividend.toFixed(2)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* 4-Up Horizontal Grid (zero sideways scroll on 360px & 390px) */}
         <div className="grid grid-cols-4 gap-1.5 p-2">
-          {topFourRunners.map((runner, idx) => {
-            const isFirst = idx === 0;
+          {topFourRunners.map((runner) => {
+            const isFirst = Boolean(
+              activeWinRunnerNum !== null && activeWinRunnerNum === runner.runner_number
+            );
             const finishPos = finishPosByRunner.get(runner.runner_number);
             return (
               <button
@@ -340,7 +434,9 @@ export function MobileRaceView({
 
         {/* Card-Per-Runner List */}
         {activeRunners.map((runner) => {
-          const isTopPick = Boolean(winSel && winSel.runner_number === runner.runner_number);
+          const isTopPick = Boolean(
+            activeWinRunnerNum !== null && activeWinRunnerNum === runner.runner_number
+          );
           const isFav = favRunnerNumbers.has(runner.runner_number);
           const noVigEdge = noVigEdges.get(runner.runner_number) ?? null;
           const formStr = formatFormString(runner.last_twenty_starts);
@@ -443,7 +539,7 @@ export function MobileRaceView({
                     <div className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
                       <strong className="font-semibold">F:</strong>{' '}
                       <span className="font-mono text-[10.5px]">{formStr || '—'}</span>
-                      {runner.trainer && (
+                      {normalizePersonName(runner.trainer) && (
                         <>
                           {' '}
                           · <strong className="font-semibold">T:</strong> {normalizePersonName(runner.trainer)}
@@ -627,9 +723,11 @@ export function MobileRaceView({
             </div>
             <div className="divide-y divide-[var(--hairline)]/60">
               {scratchedRunners.map((runner) => {
+                const jScr = normalizePersonName(runner.jockey);
+                const tScr = normalizePersonName(runner.trainer);
                 const jtLine = [
-                  runner.jockey ? `J: ${normalizePersonName(runner.jockey)}` : '',
-                  runner.trainer ? `T: ${normalizePersonName(runner.trainer)}` : '',
+                  jScr ? `J: ${jScr}` : '',
+                  tScr ? `T: ${tScr}` : '',
                 ]
                   .filter(Boolean)
                   .join(' · ');
@@ -747,7 +845,7 @@ export function MobileRaceView({
               row.position
             )}`}
           >
-            {formatPositionMedal(row.position)}
+            {row.positionLabel}
           </span>
         </div>
 
@@ -758,13 +856,18 @@ export function MobileRaceView({
               <span className="font-normal text-[var(--ink-muted)] tabular-nums">({row.barrier})</span>
             )}
           </div>
-          {(row.jockey || row.trainer) && (
-            <div className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
-              {row.jockey && `J: ${normalizePersonName(row.jockey)}`}
-              {row.jockey && row.trainer && ' · '}
-              {row.trainer && `T: ${normalizePersonName(row.trainer)}`}
-            </div>
-          )}
+          {(() => {
+            const jClean = normalizePersonName(row.jockey);
+            const tClean = normalizePersonName(row.trainer);
+            if (!jClean && !tClean) return null;
+            return (
+              <div className="mt-0.5 truncate text-[11px] text-[var(--ink-muted)]">
+                {jClean && `J: ${jClean}`}
+                {jClean && tClean && ' · '}
+                {tClean && `T: ${tClean}`}
+              </div>
+            );
+          })()}
           {row.marginText && (
             <div className="mt-0.5 text-[11px] font-medium text-[var(--ink-muted)] tabular-nums">
               Margin: {row.marginText}
@@ -838,17 +941,17 @@ export function MobileRaceView({
         {onHistoryScopeChange && (
           <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)] bg-[var(--surface-band)]/60 px-2.5 py-1.5">
             <div className="flex min-w-0 items-center gap-1.5">
-              {(selectedDate < V1_2_LIVE_START_DATE || isReassessedBackdatedDoc(activeRace)) ? (
+              {(selectedDate < V2_0_LIVE_START_DATE || isReassessedBackdatedDoc(activeRace)) ? (
                 <span
                   data-testid="reassessed-racecard-pill"
                   className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
                 >
-                  Reassessed
+                  Archived
                 </span>
-              ) : historyScope === 'v1.2_live' && hiddenEarlierDatesCount > 0 ? (
+              ) : historyScope === 'v2.0_live' && hiddenEarlierDatesCount > 0 ? (
                 <button
                   type="button"
-                  onClick={() => onHistoryScopeChange('v1.2_reassessed_all')}
+                  onClick={() => onHistoryScopeChange('v1.2_archived')}
                   className="truncate text-[10.5px] font-medium text-[var(--ink-muted)] underline decoration-dotted underline-offset-2"
                 >
                   +{hiddenEarlierDatesCount} earlier dates
@@ -998,6 +1101,39 @@ export function MobileRaceView({
 
               {resultedTab === 'results' && (
                 <div className="space-y-2">
+                  {(podiumData.deadHeatSummary || activeRace.protest_lodged || activeRace.protest_upheld) && (
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-2 text-xs">
+                      {podiumData.deadHeatSummary && (
+                        <span
+                          data-testid="dead-heat-header-badge"
+                          className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-bold text-amber-800 dark:text-amber-300"
+                        >
+                          {podiumData.deadHeatSummary}
+                        </span>
+                      )}
+                      {activeRace.protest_upheld ? (
+                        <span
+                          data-testid="protest-upheld-badge"
+                          className="rounded border border-[var(--neg-border)] bg-[var(--neg-bg)] px-1.5 py-0.5 text-[10.5px] font-bold text-[var(--neg)]"
+                        >
+                          Protest Upheld
+                        </span>
+                      ) : activeRace.protest_lodged ? (
+                        <span
+                          data-testid="protest-lodged-badge"
+                          className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-bold text-amber-800 dark:text-amber-300"
+                        >
+                          Protest Lodged
+                        </span>
+                      ) : null}
+                      {activeRace.protest_upheld && activeRace.protest_summary && (
+                        <p className="w-full text-[11px] font-medium text-[var(--neg)]">
+                          {activeRace.protest_summary}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
                   {podiumData.topPickOutcome && (
                     <div className="flex items-center justify-between rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-2 text-xs">
                       <span className="font-semibold text-[var(--ink-muted)]">Formline Outcome</span>
@@ -1147,9 +1283,6 @@ export function MobileRaceView({
               {renderRunnerCards()}
             </div>
           )}
-
-          {/* Tracked Exotics Accordion (Collapsed by Default, Mobile Full-Width) */}
-          <TrackedExoticsAccordion race={activeRace} meeting={activeMeeting} compact />
 
           {/* Speed Map Accordion (Collapsed by Default, Mobile Full-Width) */}
           <SpeedMapAccordion

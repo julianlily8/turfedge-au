@@ -1,5 +1,5 @@
-import { useMemo, useState } from 'react';
-import { Calendar, ChevronDown, ChevronUp, RotateCcw, Search, X } from 'lucide-react';
+import { useEffect, useMemo, useState } from 'react';
+import { Calendar, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, RotateCcw, Search, X } from 'lucide-react';
 import type { OddsOverrideMap } from '../lib/profitability';
 import type { HistoryScope } from '../lib/historyScope';
 import { normalizeApostropheCasing } from '../lib/plainLabels';
@@ -81,6 +81,28 @@ const OUTCOME_PILLS: { key: ResultOutcomeFilter; label: string }[] = [
   { key: 'skipped', label: 'Skipped' },
 ];
 
+const SETTLED_PAGE_SIZES = [25, 50, 100] as const;
+type SettledPageSize = (typeof SETTLED_PAGE_SIZES)[number];
+
+function buildMobilePriceMeta(row: SettledTicketRow): string {
+  const parts: string[] = [];
+  if (row.livePrice) parts.push(`Live $${row.livePrice.toFixed(2)}`);
+  if (row.spPrice) parts.push(`SP $${row.spPrice.toFixed(2)}`);
+  const toteDiv =
+    row.onePoolWinDiv && (!row.spPrice || Math.abs(row.onePoolWinDiv - row.spPrice) >= 0.01)
+      ? row.onePoolWinDiv
+      : row.toteSpSource === 'one_pool' &&
+        row.settledOdds &&
+        row.spPrice &&
+        Math.abs(row.settledOdds - row.spPrice) >= 0.01
+      ? row.settledOdds
+      : null;
+  if (toteDiv) parts.push(`Tote $${toteDiv.toFixed(2)}`);
+  if (row.hasDeduction) parts.push('(ded.)');
+  if (row.ratedPrice) parts.push(`Rated $${row.ratedPrice.toFixed(2)}`);
+  return parts.join(' · ');
+}
+
 function fmtSigned(val: number): string {
   const abs = Math.abs(val).toLocaleString('en-AU', {
     minimumFractionDigits: 2,
@@ -140,12 +162,21 @@ export function MobileResultsView({
   const [subTab, setSubTab] = useState<MobileSubTab>('overview');
   const [activeDimension, setActiveDimension] = useState<BreakdownDimension>('state');
   const [expandedId, setExpandedId] = useState<string | null>(null);
+  const [pageSize, setPageSize] = useState<SettledPageSize>(25);
+  const [currentPage, setCurrentPage] = useState<number>(1);
   const [chartMode, setChartMode] = useState<'top_picks' | 'exotics'>(initialChartMode);
   const [exoticsViewMode, setExoticsViewMode] = useState<'individual' | 'bundled'>('individual');
   const [selectedExoticTypes, setSelectedExoticTypes] = useState<ExoticSeriesKey[] | null>(null);
 
+  const isV20Scope = historyScope === 'v2.0_live';
+  const showSingleModelOnlyTag = historyScope !== 'v1.0_legacy';
+  const singleModelOnlyLabel = isV20Scope ? 'v2.0 only' : 'v1.2 only';
+  const effectiveExoticsVisible = isV20Scope || showTrackedExotics;
+
   const effectiveChartMode: 'top_picks' | 'exotics' =
-    showTrackedExotics && exoticsEquitySeries ? chartMode : 'top_picks';
+    effectiveExoticsVisible && exoticsEquitySeries && exoticsEquitySeries.availableTypes.length > 0
+      ? chartMode
+      : 'top_picks';
 
   const availableExoticKeys = useMemo<ExoticSeriesKey[]>(
     () => exoticsEquitySeries?.availableTypes ?? [],
@@ -236,6 +267,19 @@ export function MobileResultsView({
     [ticketRows]
   );
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [historyScope, coreOnly, timeframe, outcomeFilter, searchQuery, sliceFilter, pageSize, sortedTickets.length]);
+
+  const totalPages = Math.max(1, Math.ceil(sortedTickets.length / pageSize));
+  const safePage = Math.min(currentPage, totalPages);
+  const pageStartIdx = (safePage - 1) * pageSize;
+  const pageEndIdx = Math.min(sortedTickets.length, pageStartIdx + pageSize);
+  const paginatedTickets = useMemo(
+    () => sortedTickets.slice(pageStartIdx, pageEndIdx),
+    [sortedTickets, pageStartIdx, pageEndIdx]
+  );
+
   return (
     <div className="space-y-3" data-testid="mobile-results-view">
       {/* Compact Scope + History Bar */}
@@ -313,9 +357,12 @@ export function MobileResultsView({
                     {activeExoticsSummary.title} · {activeExoticsSummary.stakeVerb}{' '}
                     {fmtWholeOrDec(activeExoticsSummary.staked)}
                   </span>
-                  {!activeExoticsSummary.hasLegacy && (
-                    <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] normal-case">
-                      v1.2 only
+                  {showSingleModelOnlyTag && !activeExoticsSummary.hasLegacy && (
+                    <span
+                      data-testid="exotics-single-model-tag"
+                      className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] normal-case"
+                    >
+                      {singleModelOnlyLabel}
                     </span>
                   )}
                 </div>
@@ -369,7 +416,7 @@ export function MobileResultsView({
             )}
           </div>
 
-          {showTrackedExotics && exoticsEquitySeries && (
+          {effectiveExoticsVisible && exoticsEquitySeries && availableExoticKeys.length > 0 && (
             <div
               className="inline-flex shrink-0 rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-0.5"
               role="group"
@@ -754,20 +801,24 @@ export function MobileResultsView({
             )}
           </section>
 
-          {/* Quiet Exotics Toggle + Help */}
+          {/* Quiet Exotics Toggle (archived/legacy scopes only; v2.0 Live shows prominent exotics directly) + Help */}
           <div className="flex items-center justify-between gap-2 px-1">
-            <button
-              type="button"
-              onClick={onToggleTrackedExotics}
-              aria-pressed={showTrackedExotics}
-              className={`min-h-[40px] rounded-md border px-3 text-xs font-semibold ${
-                showTrackedExotics
-                  ? 'border-[var(--brand-coral)] bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
-                  : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
-              }`}
-            >
-              Tracked Exotics {showTrackedExotics ? 'On' : 'Off'}
-            </button>
+            {!isV20Scope ? (
+              <button
+                type="button"
+                onClick={onToggleTrackedExotics}
+                aria-pressed={showTrackedExotics}
+                className={`min-h-[40px] rounded-md border px-3 text-xs font-semibold ${
+                  showTrackedExotics
+                    ? 'border-[var(--brand-coral)] bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
+                    : 'border-[var(--hairline)] bg-[var(--surface)] text-[var(--ink-muted)]'
+                }`}
+              >
+                Tracked Exotics {showTrackedExotics ? 'On' : 'Off'}
+              </button>
+            ) : (
+              <span />
+            )}
             {onOpenRatingsHelp && (
               <button
                 type="button"
@@ -779,11 +830,14 @@ export function MobileResultsView({
             )}
           </div>
 
-          {showTrackedExotics && passiveExotics.length > 0 && (
-            <section className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3">
+          {effectiveExoticsVisible && passiveExotics.length > 0 && (
+            <section
+              data-testid="results-exotics-strip"
+              className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3"
+            >
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-bold uppercase tracking-wide text-[var(--ink)]">
-                  Tracked Exotics
+                  {isV20Scope ? 'Prominent Exotics' : 'Tracked Exotics'}
                 </span>
                 <span data-testid="exotics-strip-hint" className="text-[10.5px] text-[var(--ink-muted)]">
                   {effectiveChartMode === 'exotics' ? 'Tap card to toggle curve' : 'Tap card to chart'}
@@ -1066,8 +1120,10 @@ export function MobileResultsView({
             </div>
           ) : (
             <div className="space-y-2" data-testid="mobile-ticket-list">
-              {sortedTickets.map((row) => {
+              {paginatedTickets.map((row) => {
                 const isExpanded = expandedId === row.settlementId;
+                const priceMeta = buildMobilePriceMeta(row);
+                const visibleChips = (row.prominentExoticChips ?? []).filter((c) => !c.isVoid);
                 return (
                   <div
                     key={row.settlementId}
@@ -1094,6 +1150,7 @@ export function MobileResultsView({
                               {normalizeApostropheCasing(row.runnerName)}
                             </span>
                             <span
+                              data-testid={row.outcome === 'W' && row.isDeadHeat ? 'settled-dh-win-pill' : undefined}
                               className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
                                 row.outcome === 'W'
                                   ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
@@ -1103,22 +1160,35 @@ export function MobileResultsView({
                               }`}
                             >
                               {row.outcome === 'W'
-                                ? 'WON'
+                                ? row.isDeadHeat
+                                  ? 'DH WIN'
+                                  : 'WON'
                                 : row.outcome === 'L'
                                 ? `LOST · ${row.finishLabel}`
                                 : row.outcome === 'VOID'
                                 ? 'VOID'
                                 : 'SKIPPED'}
                             </span>
+                            {visibleChips.map((chip) => (
+                              <span
+                                key={chip.key}
+                                data-testid={`settled-exotic-chip-${chip.key}`}
+                                className={`rounded border px-1 py-0.5 text-[9.5px] font-bold ${
+                                  chip.won
+                                    ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
+                                    : 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                                }`}
+                              >
+                                {chip.shortTag}
+                              </span>
+                            ))}
                           </div>
                           <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                             {row.meetingName} R{row.raceNumber} · {row.date} · {row.state}
                           </div>
                           <div className="mt-1 text-[11px] tabular-nums text-[var(--ink-muted)]">
-                            {row.livePrice ? `Live $${row.livePrice.toFixed(2)}` : ''}
-                            {row.spPrice ? ` · SP $${row.spPrice.toFixed(2)}` : ''}
-                            {row.ratedPrice ? ` · Rated $${row.ratedPrice.toFixed(2)}` : ''}
-                            {row.skipLabel ? ` · ${row.skipLabel}` : ''}
+                            {priceMeta}
+                            {row.skipLabel ? `${priceMeta ? ' · ' : ''}${row.skipLabel}` : ''}
                           </div>
                         </div>
                       </div>
@@ -1180,6 +1250,56 @@ export function MobileResultsView({
                   </div>
                 );
               })}
+
+              {/* Mobile Settled Pagination Footer */}
+              <div
+                data-testid="settled-pagination"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] px-3 py-2 text-xs"
+              >
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] tabular-nums text-[var(--ink-muted)]">
+                    {pageStartIdx + 1}–{pageEndIdx} of {sortedTickets.length}
+                  </span>
+                  <select
+                    data-testid="settled-page-size-select"
+                    aria-label="Settled rows per page"
+                    value={pageSize}
+                    onChange={(e) => setPageSize(Number(e.target.value) as SettledPageSize)}
+                    className="min-h-[34px] rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 text-xs font-semibold tabular-nums text-[var(--ink)]"
+                  >
+                    {SETTLED_PAGE_SIZES.map((sz) => (
+                      <option key={sz} value={sz}>
+                        {sz} / page
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                {totalPages > 1 && (
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={safePage <= 1}
+                      onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
+                      className="inline-flex min-h-[36px] items-center gap-0.5 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 text-xs font-semibold text-[var(--ink)] disabled:opacity-40"
+                    >
+                      <ChevronLeft className="h-3.5 w-3.5" />
+                      Prev
+                    </button>
+                    <span className="text-[11px] font-semibold tabular-nums text-[var(--ink-muted)]">
+                      {safePage}/{totalPages}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={safePage >= totalPages}
+                      onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
+                      className="inline-flex min-h-[36px] items-center gap-0.5 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 text-xs font-semibold text-[var(--ink)] disabled:opacity-40"
+                    >
+                      Next
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </div>

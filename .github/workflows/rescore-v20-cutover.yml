@@ -1,0 +1,46 @@
+name: Rescore 2027-01-01 v2.0 Cutover (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: "Write re-scored v2.0 docs to Firestore (false = dry-run)"
+        required: true
+        default: false
+        type: boolean
+      backfill_divs:
+        description: "Fetch post-race Quinella/EQ/RD/Place SP divs from Ladbrokes"
+        required: false
+        default: false
+        type: boolean
+
+concurrency:
+  group: turfedge-rescore-v20
+  cancel-in-progress: false
+
+jobs:
+  rescore:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: pipeline/requirements.txt
+
+      - name: Install dependencies
+        run: pip install -r pipeline/requirements.txt
+
+      - name: Run guarded 2027-01-01 v2.0 rescore
+        env:
+          FIREBASE_SERVICE_ACCOUNT: ${{ secrets.FIREBASE_SERVICE_ACCOUNT }}
+        run: |
+          ARGS="--date 2027-01-01"
+          if [ "${{ inputs.apply }}" = "true" ]; then ARGS="$ARGS --apply"; fi
+          if [ "${{ inputs.backfill_divs }}" = "true" ]; then ARGS="$ARGS --backfill-divs"; fi
+          echo "Running: rescore_20270101_v20.py $ARGS"
+          PYTHONPATH=. python pipeline/scripts/rescore_20270101_v20.py $ARGS

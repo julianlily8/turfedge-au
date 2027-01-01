@@ -17,9 +17,11 @@ import {
 import {
   buildUnifiedRacePreview,
   formatTopFourSelections,
+  getActiveWinSelectionRunnerNumber,
   getDisplayCompositeScore,
   splitPreviewBoldSegments,
 } from '../lib/topFour';
+import { BET_TYPE_LABELS, getVisibleExotics } from '../lib/betVisibility';
 import {
   buildScratchedRunnersSummary,
   extractRaceResultsPodium,
@@ -33,7 +35,6 @@ import { FullFormCard } from './FullFormCard';
 import { InfoPopover } from './InfoPopover';
 import { JockeySilk } from './JockeySilk';
 import { SpeedMapAccordion } from './SpeedMapAccordion';
-import { TrackedExoticsAccordion } from './TrackedExoticsAccordion';
 
 interface DesktopRaceViewProps {
   race: RaceDoc;
@@ -76,8 +77,29 @@ export function DesktopRaceView({
 
   const isResulted = Boolean(race.settled || (race.results && race.results.length > 0));
   const winSel = race.win_selection || null;
+  const activeWinRunnerNum = useMemo(() => getActiveWinSelectionRunnerNumber(race), [race]);
+  const isNoOverlaySkipped = Boolean(
+    winSel?.skipped && winSel?.skip_reason === 'no_qualifying_overlay'
+  );
   const trackCond = race.track_condition || meeting.track_condition;
   const jumpTime = formatJumpTimeSydney(race.advertised_start);
+
+  const prominentExotics = useMemo(() => {
+    const keys = getVisibleExotics();
+    return keys
+      .map((key) => {
+        const ticket = race.exotics?.[key];
+        const settled = race.settlement?.[key];
+        if (!ticket) return null;
+        return {
+          key,
+          label: BET_TYPE_LABELS[key] || ticket.type,
+          ticket,
+          settled: settled ?? null,
+        };
+      })
+      .filter((x): x is NonNullable<typeof x> => x !== null);
+  }, [race.exotics, race.settlement]);
 
   const {
     active: activeRunners,
@@ -138,11 +160,11 @@ export function DesktopRaceView({
     >
       <div className="flex min-w-0 items-center gap-3">
         <span
-          className={`inline-flex w-9 shrink-0 items-center justify-center rounded border px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${medalBadgeClass(
+          className={`inline-flex min-w-[38px] shrink-0 items-center justify-center rounded border px-1.5 py-0.5 text-[11px] font-bold tabular-nums ${medalBadgeClass(
             row.position
           )}`}
         >
-          {formatPositionMedal(row.position)}
+          {row.positionLabel}
         </span>
 
         <JockeySilk
@@ -159,21 +181,26 @@ export function DesktopRaceView({
               <span className="font-normal text-[var(--ink-muted)] tabular-nums">({row.barrier})</span>
             )}
           </div>
-          {(row.jockey || row.trainer) && (
-            <div className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
-              {row.jockey && (
-                <span>
-                  <strong className="font-medium text-[var(--ink-muted)]">J:</strong> {normalizePersonName(row.jockey)}
-                </span>
-              )}
-              {row.jockey && row.trainer && ' · '}
-              {row.trainer && (
-                <span>
-                  <strong className="font-medium text-[var(--ink-muted)]">T:</strong> {normalizePersonName(row.trainer)}
-                </span>
-              )}
-            </div>
-          )}
+          {(() => {
+            const jClean = normalizePersonName(row.jockey);
+            const tClean = normalizePersonName(row.trainer);
+            if (!jClean && !tClean) return null;
+            return (
+              <div className="mt-0.5 truncate text-xs text-[var(--ink-muted)]">
+                {jClean && (
+                  <span>
+                    <strong className="font-medium text-[var(--ink-muted)]">J:</strong> {jClean}
+                  </span>
+                )}
+                {jClean && tClean && ' · '}
+                {tClean && (
+                  <span>
+                    <strong className="font-medium text-[var(--ink-muted)]">T:</strong> {tClean}
+                  </span>
+                )}
+              </div>
+            );
+          })()}
         </div>
       </div>
 
@@ -218,6 +245,29 @@ export function DesktopRaceView({
                 <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--ink)]">
                   Final Race Results
                 </h3>
+                {podiumData.deadHeatSummary && (
+                  <span
+                    data-testid="dead-heat-header-badge"
+                    className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-bold text-amber-800 dark:text-amber-300"
+                  >
+                    {podiumData.deadHeatSummary}
+                  </span>
+                )}
+                {race.protest_upheld ? (
+                  <span
+                    data-testid="protest-upheld-badge"
+                    className="rounded border border-[var(--neg-border)] bg-[var(--neg-bg)] px-1.5 py-0.5 text-[10.5px] font-bold text-[var(--neg)]"
+                  >
+                    Protest Upheld
+                  </span>
+                ) : race.protest_lodged ? (
+                  <span
+                    data-testid="protest-lodged-badge"
+                    className="rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-bold text-amber-800 dark:text-amber-300"
+                  >
+                    Protest Lodged
+                  </span>
+                ) : null}
                 {(jumpTime || race.date) && (
                   <span className="text-[11px] text-[var(--ink-muted)] tabular-nums">
                     {[jumpTime, race.date].filter(Boolean).join(' · ')}
@@ -227,6 +277,7 @@ export function DesktopRaceView({
 
               {podiumData.topPickOutcome && (
                 <span
+                  data-testid="top-pick-outcome-badge"
                   className={`rounded border px-2 py-0.5 text-[11px] font-semibold tabular-nums ${
                     podiumData.topPickOutcome.position === 1
                       ? 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]'
@@ -237,6 +288,15 @@ export function DesktopRaceView({
                 </span>
               )}
             </div>
+
+            {race.protest_upheld && race.protest_summary && (
+              <div
+                data-testid="protest-summary-callout"
+                className="border-b border-[var(--neg-border)] bg-[var(--neg-bg)]/60 px-4 py-2 text-xs font-medium text-[var(--neg)]"
+              >
+                {race.protest_summary}
+              </div>
+            )}
 
             <div className="divide-y divide-[var(--hairline)]">
               {podiumData.podium.map(renderPodiumRow)}
@@ -364,7 +424,9 @@ export function DesktopRaceView({
           {/* Active Runners */}
           <div className="divide-y divide-[var(--hairline)]">
             {activeRunners.map((runner) => {
-              const isTopPick = Boolean(winSel && winSel.runner_number === runner.runner_number);
+              const isTopPick = Boolean(
+                activeWinRunnerNum !== null && activeWinRunnerNum === runner.runner_number
+              );
               const isFav = favRunnerNumbers.has(runner.runner_number);
               const noVigEdge = noVigEdges.get(runner.runner_number) ?? null;
               const marketMove = classifyRunnerMarketMove(runner, race.scored_runners, race.scratched_runners);
@@ -518,7 +580,7 @@ export function DesktopRaceView({
                             <strong className="font-semibold text-[var(--ink-muted)]">F:</strong>{' '}
                             <span className="font-mono text-[11px]">{formStr || '—'}</span>
                           </span>
-                          {runner.trainer && (
+                          {normalizePersonName(runner.trainer) && (
                             <span className="truncate">
                               <strong className="font-semibold text-[var(--ink-muted)]">T:</strong>{' '}
                               {normalizePersonName(runner.trainer)}
@@ -704,9 +766,11 @@ export function DesktopRaceView({
                 </div>
                 <div className="divide-y divide-[var(--hairline)]/60">
                   {scratchedRunners.map((runner) => {
+                    const jScr = normalizePersonName(runner.jockey);
+                    const tScr = normalizePersonName(runner.trainer);
                     const jtLine = [
-                      runner.jockey ? `J: ${normalizePersonName(runner.jockey)}` : '',
-                      runner.trainer ? `T: ${normalizePersonName(runner.trainer)}` : '',
+                      jScr ? `J: ${jScr}` : '',
+                      tScr ? `T: ${tScr}` : '',
                     ]
                       .filter(Boolean)
                       .join(' · ');
@@ -813,31 +877,103 @@ export function DesktopRaceView({
           </div>
         </section>
 
-        {/* Quiet Secondary Tracked Exotics Toggle (Left-Column Width, Collapsed by Default) */}
-        <TrackedExoticsAccordion race={race} meeting={meeting} />
-
         {/* Expandable Speed Map Accordion (Left-Column Width, Collapsed by Default) */}
         <SpeedMapAccordion race={race} meeting={meeting} onSelectRunner={onSelectRunner} />
       </div>
 
-      {/* RIGHT STICKY SIDEBAR: Formline Top 4 (Unified Preview + Compact 4-Row List) */}
+      {/* RIGHT STICKY SIDEBAR: Formline Top 4 (Unified Preview + Prominent Exotics + Compact 4-Row List) */}
       <aside
         className={`min-w-0 lg:order-last lg:sticky lg:top-[72px] lg:self-start ${
           !isResulted ? 'order-first' : ''
         }`}
       >
         <div className="card-lift overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface)]">
-          {/* Header: Formline Top 4 + Selections: X-Y-Z-W beneath */}
+          {/* Header: Formline Top 4 + Selections: X-Y-Z-W + Prominent Exotics directly beneath */}
           <div className="border-b border-[var(--hairline)] bg-[var(--surface-band)] px-4 py-3">
-            <div className="flex items-center gap-2">
-              <span className="h-4 w-1 rounded-full bg-[#E05A2B]" aria-hidden="true" />
-              <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--rated-text)]">
-                Formline Top 4
-              </h3>
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="h-4 w-1 rounded-full bg-[#E05A2B]" aria-hidden="true" />
+                <h3 className="text-xs font-bold uppercase tracking-wider text-[var(--rated-text)]">
+                  Formline Top 4
+                </h3>
+              </div>
+              {isNoOverlaySkipped && (
+                <span
+                  data-testid="top4-no-overlay-chip"
+                  title="No runner has positive no-vig edge within $1.50–$15.00"
+                  className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
+                >
+                  No overlay
+                </span>
+              )}
             </div>
             {selectionsStr && (
               <div className="font-display mt-1 text-base font-bold tracking-wide text-[var(--ink)] tabular-nums">
                 Selections: {selectionsStr}
+              </div>
+            )}
+
+            {/* Prominent Race-Level Exotics (Trifecta & First 4) directly below Selections */}
+            {prominentExotics.length > 0 && (
+              <div
+                data-testid="prominent-exotics-block"
+                className="mt-2.5 space-y-1.5 border-t border-[var(--hairline)]/80 pt-2 text-[11px] tabular-nums"
+              >
+                {prominentExotics.map(({ key, label, ticket, settled }) => {
+                  const matchedCombos = settled?.matched_combos || [];
+                  return (
+                    <div
+                      key={key}
+                      data-testid={`prominent-exotic-${key}`}
+                      className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-1.5"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-bold text-[var(--ink)]">{label}</span>
+                        {ticket.skipped ? (
+                          <span className="rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]">
+                            Skipped
+                          </span>
+                        ) : settled && !settled.void && !settled.skipped ? (
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
+                              settled.won
+                                ? 'bg-[var(--pos-bg)] text-[var(--pos)]'
+                                : 'bg-[var(--surface-band)] text-[var(--ink-muted)]'
+                            }`}
+                          >
+                            {settled.won
+                              ? `WON +$${settled.profit.toFixed(2)}`
+                              : 'Unplaced'}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-[var(--ink-muted)]">
+                            {ticket.combinations} combos · {ticket.flexi_pct.toFixed(0)}% flexi
+                          </span>
+                        )}
+                      </div>
+                      {!ticket.skipped && (
+                        <div className="mt-0.5 break-all font-mono text-[11px] font-semibold text-[var(--rated-text)]">
+                          {ticket.display}
+                        </div>
+                      )}
+                      {matchedCombos.length > 0 && (
+                        <div
+                          data-testid={`prominent-exotic-dh-combos-${key}`}
+                          className="mt-1 flex flex-wrap gap-1 text-[10px] font-semibold text-[var(--pos)]"
+                        >
+                          {matchedCombos.map((mc, idx) => (
+                            <span
+                              key={`${mc.combo}-${idx}`}
+                              className="rounded bg-[var(--pos-bg)] px-1.5 py-0.5"
+                            >
+                              {mc.combo}: ${mc.dividend.toFixed(2)}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
             )}
           </div>
@@ -868,8 +1004,10 @@ export function DesktopRaceView({
 
           {/* Compact 4-Row List */}
           <div className="divide-y divide-[var(--hairline)]">
-            {topFourRunners.map((runner, idx) => {
-              const isFirst = idx === 0;
+            {topFourRunners.map((runner) => {
+              const isActiveTopPick = Boolean(
+                activeWinRunnerNum !== null && activeWinRunnerNum === runner.runner_number
+              );
               const noVigEdge = noVigEdges.get(runner.runner_number) ?? null;
               const finishPos = finishPosByRunner.get(runner.runner_number);
               const compositeInt = getDisplayCompositeScore(runner);
@@ -878,7 +1016,10 @@ export function DesktopRaceView({
                 race.final_sp_by_runner?.[runner.runner_number as unknown as string];
               const spVal = isResulted && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
               const isSkippedTop = Boolean(
-                isFirst && winSel && winSel.runner_number === runner.runner_number && winSel.skipped
+                !isNoOverlaySkipped &&
+                  winSel &&
+                  winSel.runner_number === runner.runner_number &&
+                  winSel.skipped
               );
 
               return (
@@ -894,7 +1035,7 @@ export function DesktopRaceView({
                     }
                   }}
                   className={`group flex cursor-pointer items-center justify-between gap-2.5 py-2.5 pr-4 transition hover:bg-[var(--surface-subtle)] focus:bg-[var(--surface-subtle)] focus:outline-none ${
-                    isFirst ? 'border-l-[3px] border-l-[#E05A2B] pl-[13px]' : 'pl-4'
+                    isActiveTopPick ? 'border-l-[3px] border-l-[#E05A2B] pl-[13px]' : 'pl-4'
                   }`}
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
@@ -912,7 +1053,7 @@ export function DesktopRaceView({
                         </span>
                       </div>
                       <div className="mt-1 flex flex-wrap items-center gap-1">
-                        {isFirst && (
+                        {isActiveTopPick && (
                           <span className="rounded bg-[var(--brand-petrol-btn)] px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-white">
                             Top Pick
                           </span>

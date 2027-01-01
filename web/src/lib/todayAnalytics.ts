@@ -1,6 +1,10 @@
 import type { MeetingDoc, RaceDoc, ScoredRunner } from './types';
 import { computeRaceNoVigEdges } from './modelMetrics';
-import { getTopFourRunners } from './topFour';
+import {
+  getActiveWinSelectionRunnerNumber,
+  getRaceScratchedNumberSet,
+  getTopFourRunners,
+} from './topFour';
 import { CORE_PROFITABLE_STATES } from './profitability';
 import {
   classifyRunnerMarketMove,
@@ -133,16 +137,32 @@ export interface NextToJumpItem {
     edgePct: number | null;
     isModelLean: boolean;
     isOddsOnSkipped: boolean;
+    isNoOverlaySkipped?: boolean;
   } | null;
 }
 
 function toNextToJumpItem(r: RaceDoc, nowMs: number): NextToJumpItem {
   const jumpMs = parseJumpMs(r.advertised_start);
-  const top1 = getTopFourRunners(r.scored_runners || [])[0] || null;
-  const edges = computeRaceNoVigEdges(r.scored_runners || []);
+  const scratchSet = getRaceScratchedNumberSet(r);
+  const activeRunners = (r.scored_runners || []).filter(
+    (sr) => !sr.is_scratched && !scratchSet.has(sr.runner_number)
+  );
+  const edges = computeRaceNoVigEdges(activeRunners);
+  const isNoOverlaySkipped = Boolean(
+    r.win_selection?.skipped && r.win_selection?.skip_reason === 'no_qualifying_overlay'
+  );
+  const activeWinNum = getActiveWinSelectionRunnerNumber(r);
+  const top1 =
+    (activeWinNum !== null ? activeRunners.find((sr) => sr.runner_number === activeWinNum) : null) ||
+    getTopFourRunners(activeRunners)[0] ||
+    null;
   const e1 = top1 ? edges.get(top1.runner_number) : undefined;
   const isOddsOnSkipped = Boolean(
-    top1 && typeof top1.live_win === 'number' && top1.live_win > 0 && top1.live_win < MIN_ACTIONABLE_WIN_ODDS
+    !isNoOverlaySkipped &&
+      top1 &&
+      typeof top1.live_win === 'number' &&
+      top1.live_win > 0 &&
+      top1.live_win < MIN_ACTIONABLE_WIN_ODDS
   );
   return {
     raceId: r.race_id,
@@ -164,9 +184,10 @@ function toNextToJumpItem(r: RaceDoc, nowMs: number): NextToJumpItem {
           silkUrl: top1.silk_url,
           liveWin: top1.live_win,
           ratedPrice: top1.rated_price,
-          edgePct: isOddsOnSkipped ? null : e1 ? e1.edgePct : null,
-          isModelLean: isOddsOnSkipped ? false : Boolean(e1?.isModelLean),
+          edgePct: isOddsOnSkipped || isNoOverlaySkipped ? null : e1 ? e1.edgePct : null,
+          isModelLean: isOddsOnSkipped || isNoOverlaySkipped ? false : Boolean(e1?.isModelLean),
           isOddsOnSkipped,
+          isNoOverlaySkipped,
         }
       : null,
   };
@@ -258,12 +279,15 @@ export function buildBestLeansList(
 
   const allLeans: BestLeanItem[] = [];
   for (const race of upcoming) {
-    const edges = computeRaceNoVigEdges(race.scored_runners || []);
-    const top1 = getTopFourRunners(race.scored_runners || [])[0];
+    const scratchSet = getRaceScratchedNumberSet(race);
+    const activeRunners = (race.scored_runners || []).filter(
+      (sr) => !sr.is_scratched && !scratchSet.has(sr.runner_number)
+    );
+    const edges = computeRaceNoVigEdges(activeRunners);
+    const activeWinNum = getActiveWinSelectionRunnerNumber(race);
     const jumpLabel = formatJumpTimeSydney(race.advertised_start) || 'TBC';
 
-    for (const runner of race.scored_runners || []) {
-      if (runner.is_scratched) continue;
+    for (const runner of activeRunners) {
       if (typeof runner.live_win !== 'number' || runner.live_win < 1.5) continue;
 
       const edge = edges.get(runner.runner_number);
@@ -285,7 +309,7 @@ export function buildBestLeansList(
         ratedPrice: runner.rated_price,
         fairOdds: edge.fairOdds,
         edgePct: edge.edgePct,
-        isTopPick: Boolean(top1 && top1.runner_number === runner.runner_number),
+        isTopPick: Boolean(activeWinNum !== null && activeWinNum === runner.runner_number),
         isLongshot: runner.live_win >= 21.0,
       });
     }
@@ -353,10 +377,11 @@ export function buildMarketMovers(
   const drifters: MarketMoverItem[] = [];
 
   for (const race of upcoming) {
-    const top1 = getTopFourRunners(race.scored_runners || [])[0];
+    const scratchSet = getRaceScratchedNumberSet(race);
+    const activeWinNum = getActiveWinSelectionRunnerNumber(race);
     const jumpLabel = formatJumpTimeSydney(race.advertised_start) || 'TBC';
     for (const r of race.scored_runners || []) {
-      if (r.is_scratched) continue;
+      if (r.is_scratched || scratchSet.has(r.runner_number)) continue;
       if (
         typeof r.opening_win !== 'number' ||
         typeof r.live_win !== 'number' ||
@@ -398,7 +423,7 @@ export function buildMarketMovers(
         movePct,
         direction: isFirmer ? 'firmer' : 'drifter',
         ratedContext,
-        isTopPick: Boolean(top1 && top1.runner_number === r.runner_number),
+        isTopPick: Boolean(activeWinNum !== null && activeWinNum === r.runner_number),
       };
       if (isFirmer) firmers.push(item);
       else drifters.push(item);
@@ -659,6 +684,15 @@ export function buildDayRecap(races: RaceDoc[]): DayRecapSummary {
   };
 }
 
+export interface DailyBriefingMeetingStatus {
+  meetingSlug: string;
+  displayName: string;
+  state: string;
+  statusLabel: string;
+  hasBias: boolean;
+  firstRaceId: string | null;
+}
+
 export interface DailyBriefingSummary {
   meetingsText: string;
   progressText: string;
@@ -674,6 +708,29 @@ export interface DailyBriefingSummary {
     meetingName: string;
     summary: string;
   } | null;
+  meetingStatuses: DailyBriefingMeetingStatus[];
+}
+
+function summarizeMeetingBiasChip(m: MeetingSnapshot): { label: string; hasBias: boolean } {
+  if (m.biasSummary && m.biasSummary.trim()) {
+    const low = m.biasSummary.toLowerCase();
+    const bits: string[] = [];
+    if (low.includes('on-pace')) bits.push('On-pace favoured');
+    else if (low.includes('backmarkers')) bits.push('Backmarkers favoured');
+    else if (low.includes('even pace')) bits.push('Even pace');
+    if (low.includes('inside barriers')) bits.push('Inside draw');
+    else if (low.includes('wide barriers')) bits.push('Wide draw');
+    if (bits.length > 0) return { label: bits.join(' · '), hasBias: true };
+    const compact = m.biasSummary.replace(/^After\s+\d+\s+races?:\s*/i, '').trim();
+    return { label: compact.length > 34 ? `${compact.slice(0, 33).trimEnd()}…` : compact, hasBias: true };
+  }
+  if (m.resultedCount === 0 && m.upcomingCount > 0) {
+    return { label: 'Awaiting R1', hasBias: false };
+  }
+  if (m.upcomingCount === 0 && m.resultedCount > 0) {
+    return { label: 'Complete', hasBias: false };
+  }
+  return { label: `${m.resultedCount}/${m.totalCount} done`, hasBias: false };
 }
 
 /**
@@ -726,11 +783,24 @@ export function buildDailyBriefing(params: {
       }
     : null;
 
+  const meetingStatuses: DailyBriefingMeetingStatus[] = meetingSnapshots.map((m) => {
+    const chip = summarizeMeetingBiasChip(m);
+    return {
+      meetingSlug: m.meetingSlug,
+      displayName: m.displayName,
+      state: m.state,
+      statusLabel: chip.label,
+      hasBias: chip.hasBias,
+      firstRaceId: m.firstUpcomingRaceId || m.firstRaceId,
+    };
+  });
+
   return {
     meetingsText,
     progressText,
     standoutText,
     topFirmer,
     activeBias,
+    meetingStatuses,
   };
 }

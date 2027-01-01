@@ -372,6 +372,12 @@ export function buildScratchedRunnersSummary(race?: RaceDoc | null): RaceScratch
 
 export interface PodiumRow {
   position: number;
+  /** True when 2+ runners share this finishing position in `race.results` */
+  isDeadHeat: boolean;
+  /** Total runners tied at this finishing position (1 when no tie) */
+  deadHeatCount: number;
+  /** Display badge such as `'1st'`, `'2nd ='`, `'4th ='` */
+  positionLabel: string;
   runnerNumber: number;
   name: string;
   barrier: number;
@@ -392,6 +398,7 @@ export interface TopPickOutcomeSummary {
   runnerNumber: number;
   name: string;
   position: number | null;
+  isDeadHeat: boolean;
   label: string;
 }
 
@@ -399,6 +406,10 @@ export interface RaceResultsPodiumData {
   podium: PodiumRow[];
   fullField: PodiumRow[];
   topPickOutcome: TopPickOutcomeSummary | null;
+  /** Sorted distinct positions where 2+ runners tied (e.g. `[2]` or `[1, 4]`) */
+  deadHeatPositions: number[];
+  /** Human-readable header label such as `'Dead Heat for 2nd'` or `'Dead Heat for 1st & 4th'` */
+  deadHeatSummary: string | null;
 }
 
 export function formatPositionMedal(pos: number): string {
@@ -423,6 +434,20 @@ export function extractRaceResultsPodium(race: RaceDoc): RaceResultsPodiumData {
     .filter((r) => typeof r.position === 'number' && r.position > 0 && r.runner_number > 0)
     .sort((a, b) => a.position - b.position || a.runner_number - b.runner_number);
 
+  // Client-side Dead Heat detection directly from tied `position` values in `race.results`
+  const positionCounts = new Map<number, number>();
+  for (const r of sorted) {
+    positionCounts.set(r.position, (positionCounts.get(r.position) || 0) + 1);
+  }
+  const deadHeatPositions = Array.from(positionCounts.entries())
+    .filter(([, count]) => count >= 2)
+    .map(([pos]) => pos)
+    .sort((a, b) => a - b);
+  const deadHeatSummary =
+    deadHeatPositions.length > 0
+      ? `Dead Heat for ${deadHeatPositions.map((p) => formatPositionMedal(p)).join(' & ')}`
+      : null;
+
   const rows: PodiumRow[] = sorted.map((res) => {
     const matched = runnerByNum.get(res.runner_number) || null;
     const spRaw =
@@ -431,7 +456,9 @@ export function extractRaceResultsPodium(race: RaceDoc): RaceResultsPodiumData {
     const placeRaw =
       res.place_dividend ??
       race.final_place_by_runner?.[String(res.runner_number)] ??
-      race.final_place_by_runner?.[res.runner_number as unknown as string];
+      race.final_place_by_runner?.[res.runner_number as unknown as string] ??
+      race.final_place_sp_by_runner?.[String(res.runner_number)] ??
+      race.final_place_sp_by_runner?.[res.runner_number as unknown as string];
 
     let winOdds: number | null = null;
     let winOddsLabel: 'SP' | 'Win' = 'Win';
@@ -447,9 +474,15 @@ export function extractRaceResultsPodium(race: RaceDoc): RaceResultsPodiumData {
     }
 
     const placeOdds = typeof placeRaw === 'number' && placeRaw > 1 ? placeRaw : null;
+    const dhCount = positionCounts.get(res.position) || 1;
+    const isDeadHeat = dhCount >= 2;
+    const positionLabel = isDeadHeat ? `${formatPositionMedal(res.position)} =` : formatPositionMedal(res.position);
 
     return {
       position: res.position,
+      isDeadHeat,
+      deadHeatCount: dhCount,
+      positionLabel,
       runnerNumber: res.runner_number,
       name: res.name || matched?.name || `Runner #${res.runner_number}`,
       barrier: res.barrier || matched?.barrier || 0,
@@ -469,19 +502,29 @@ export function extractRaceResultsPodium(race: RaceDoc): RaceResultsPodiumData {
   const fullField = rows.filter((r) => r.position >= 5);
 
   let topPickOutcome: TopPickOutcomeSummary | null = null;
-  const topNum = race.win_selection?.runner_number ?? null;
+  const isNoOverlaySkipped = Boolean(
+    race.win_selection?.skipped && race.win_selection?.skip_reason === 'no_qualifying_overlay'
+  );
+  const topNum = !isNoOverlaySkipped ? (race.win_selection?.runner_number ?? null) : null;
   const topName = race.win_selection?.name ?? '';
   if (topNum !== null && rows.length > 0) {
     const hit = rows.find((r) => r.runnerNumber === topNum);
     const pos = hit ? hit.position : null;
-    const posLabel = pos !== null ? formatPositionMedal(pos) : 'Unplaced';
+    const isDh = Boolean(hit?.isDeadHeat);
+    const posLabel =
+      pos !== null
+        ? isDh
+          ? `${formatPositionMedal(pos)} = (DH)`
+          : formatPositionMedal(pos)
+        : 'Unplaced';
     topPickOutcome = {
       runnerNumber: topNum,
       name: topName || hit?.name || '',
       position: pos,
+      isDeadHeat: isDh,
       label: `Top Pick #${topNum} · ${posLabel}`,
     };
   }
 
-  return { podium, fullField, topPickOutcome };
+  return { podium, fullField, topPickOutcome, deadHeatPositions, deadHeatSummary };
 }

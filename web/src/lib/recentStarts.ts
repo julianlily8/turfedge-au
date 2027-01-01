@@ -146,14 +146,29 @@ export function formatStartMargin(marginL?: number | null, finishPos?: number | 
 export function formatStartMarginDisplay(
   marginL?: number | null,
   finishPos?: number | null,
-  opts: { verbose?: boolean } = {}
+  opts: { verbose?: boolean; isDeadHeat?: boolean } = {}
 ): string | null {
-  const base = formatStartMargin(marginL, finishPos);
-  if (!base) return null;
+  if (marginL === undefined || marginL === null || !Number.isFinite(marginL) || marginL < 0) {
+    return null;
+  }
   if (finishPos === 1) {
-    if (marginL === 0) return opts.verbose ? 'Won (dead heat / nose)' : 'Won';
+    if (marginL === 0) {
+      if (opts.isDeadHeat) return opts.verbose ? 'Won (dead heat)' : 'Won (DH)';
+      return opts.verbose ? 'Won (dead heat / nose)' : 'Won';
+    }
+    if (marginL < 0.05) {
+      return opts.verbose ? 'Won by a nose' : 'Won (Nse)';
+    }
+    const base = `${marginL.toFixed(1)}L`;
     return opts.verbose ? `Won by ${base}` : `Won ${base}`;
   }
+  if (marginL === 0 && finishPos !== undefined && finishPos !== null && finishPos > 1) {
+    return null;
+  }
+  if (marginL > 0 && marginL < 0.05) {
+    return opts.verbose ? 'Beaten a nose' : 'Nse';
+  }
+  const base = `${marginL.toFixed(1)}L`;
   return opts.verbose ? `Beaten ${base}` : base;
 }
 

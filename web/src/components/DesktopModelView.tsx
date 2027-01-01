@@ -85,6 +85,15 @@ export function DesktopModelView({
   const [factorSort, setFactorSort] = useState<FactorSortKey>('coverage');
   const [factorAsc, setFactorAsc] = useState<boolean>(false);
 
+  const activeVerLabel =
+    historyScope === 'v2.0_live'
+      ? 'v2.0'
+      : historyScope === 'v1.2_archived'
+      ? 'v1.2'
+      : hygiene.versionCounts.v20 > 0
+      ? 'v2.0'
+      : 'v1.2';
+
   const verdictSentence = useMemo(() => buildModelVerdictSentence(shadow), [shadow]);
   const brokenFeedCount = useMemo(
     () => factorHealth.factors.filter((f) => f.coveragePct === 0 || f.isConstant).length,
@@ -107,9 +116,10 @@ export function DesktopModelView({
         shadow.flipped.v12.wins,
         flippedAvgOdds.v12AvgWinOdds,
         shadow.flipped.legacy.wins,
-        flippedAvgOdds.legacyAvgWinOdds
+        flippedAvgOdds.legacyAvgWinOdds,
+        activeVerLabel
       ),
-    [shadow.flipped.v12.wins, shadow.flipped.legacy.wins, flippedAvgOdds]
+    [shadow.flipped.v12.wins, shadow.flipped.legacy.wins, flippedAvgOdds, activeVerLabel]
   );
 
   const toggleFactorSort = (k: FactorSortKey) => {
@@ -188,12 +198,12 @@ export function DesktopModelView({
             showLabel
           />
 
-          {historyScope === 'v1.2_reassessed_all' && (
+          {historyScope === 'v1.2_archived' && (
             <span
-              data-testid="reassessed-scope-pill"
+              data-testid="archived-scope-pill"
               className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-muted)]"
             >
-              Reassessed
+              v1.2 Archive
             </span>
           )}
 
@@ -390,11 +400,11 @@ export function DesktopModelView({
                 </h2>
                 <InfoPopover
                   label="About New vs. Old Version A/B test"
-                  content="Side-by-side live test comparing the current v1.2 ratings against the frozen original v1.0 baseline on the exact same settled races."
+                  content={`Side-by-side live test comparing ${activeVerLabel} ratings against the frozen original v1.0 baseline on the exact same settled races.`}
                 />
               </div>
               <p className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
-                Solid line = current version (v1.2) · Dashed line = frozen old version ({shadow.pairedCount} same-race pairs)
+                Solid line = {activeVerLabel} · Dashed line = frozen v1.0 ({shadow.pairedCount} same-race pairs)
               </p>
             </div>
           </div>
@@ -406,7 +416,7 @@ export function DesktopModelView({
                 All Paired ({shadow.pairedCount})
               </div>
               <div className="mt-1 text-xs">
-                <span className="font-semibold text-[var(--ink)]">v1.2: </span>
+                <span className="font-semibold text-[var(--ink)]">{activeVerLabel}: </span>
                 <span
                   className={`font-bold ${
                     shadow.allPaired.v12.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
@@ -466,7 +476,7 @@ export function DesktopModelView({
                 Flipped Picks ({shadow.flipped.count})
               </div>
               <div className="mt-1 text-xs">
-                <span className="font-semibold text-[var(--ink)]">v1.2: </span>
+                <span className="font-semibold text-[var(--ink)]">{activeVerLabel}: </span>
                 <span
                   className={`font-bold ${
                     shadow.flipped.v12.netProfit >= 0 ? 'text-[var(--pos)]' : 'text-[var(--neg)]'
@@ -564,6 +574,97 @@ export function DesktopModelView({
         </section>
       </div>
 
+      {/* CLV & Pre-Jump Timing Strip (Prominent from Day 1) */}
+      <section
+        data-testid="model-clv-strip"
+        className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5">
+            <h2 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
+              Closing Line Value (CLV) &amp; Pre-Jump Timing
+            </h2>
+            <InfoPopover
+              label="About Closing Line Value (CLV)"
+              iconClassName="h-3.5 w-3.5"
+              content="CLV measures whether our locked pre-jump odds beat the official closing Starting Price (SP) or Betfair BSP: ((live / closing) - 1) × 100. Positive CLV is the strongest early leading indicator of genuine edge before 400+ races accumulate."
+            />
+          </div>
+          <span className="text-[11px] tabular-nums text-[var(--ink-muted)]">
+            {hygiene.stakedRacesCount} staked races
+            {hygiene.skippedVoidCount > 0 ? ` · ${hygiene.skippedVoidCount} skipped/void` : ''}
+          </span>
+        </div>
+
+        <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3 tabular-nums">
+          <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-3 py-2.5">
+            <div className="text-[10px] font-bold uppercase text-[var(--ink-muted)]">
+              CLV vs. Closing SP ({hygiene.clvSummary.spSampleCount})
+            </div>
+            <div
+              data-testid="clv-sp-value"
+              className={`mt-0.5 text-base font-bold ${
+                hygiene.clvSummary.avgClvSpPct === null
+                  ? 'text-[var(--ink-muted)]'
+                  : hygiene.clvSummary.avgClvSpPct >= 0
+                  ? 'text-[var(--pos)]'
+                  : 'text-[var(--neg)]'
+              }`}
+            >
+              {hygiene.clvSummary.avgClvSpPct !== null
+                ? `${hygiene.clvSummary.avgClvSpPct > 0 ? '+' : ''}${hygiene.clvSummary.avgClvSpPct.toFixed(2)}%`
+                : '—'}
+            </div>
+            <div className="text-[10.5px] text-[var(--ink-muted)]">
+              {hygiene.clvSummary.positiveClvSpPct !== null
+                ? `${hygiene.clvSummary.positiveClvSpPct.toFixed(0)}% beat closing SP`
+                : 'Awaiting settled SP races'}
+            </div>
+          </div>
+
+          <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-3 py-2.5">
+            <div className="text-[10px] font-bold uppercase text-[var(--ink-muted)]">
+              CLV vs. Betfair BSP ({hygiene.clvSummary.bspSampleCount})
+            </div>
+            <div
+              data-testid="clv-bsp-value"
+              className={`mt-0.5 text-base font-bold ${
+                hygiene.clvSummary.avgClvBspPct === null
+                  ? 'text-[var(--ink-muted)]'
+                  : hygiene.clvSummary.avgClvBspPct >= 0
+                  ? 'text-[var(--pos)]'
+                  : 'text-[var(--neg)]'
+              }`}
+            >
+              {hygiene.clvSummary.avgClvBspPct !== null
+                ? `${hygiene.clvSummary.avgClvBspPct > 0 ? '+' : ''}${hygiene.clvSummary.avgClvBspPct.toFixed(2)}%`
+                : '— (BSP blocked)'}
+            </div>
+            <div className="text-[10.5px] text-[var(--ink-muted)]">
+              {hygiene.clvSummary.positiveClvBspPct !== null
+                ? `${hygiene.clvSummary.positiveClvBspPct.toFixed(0)}% beat exchange BSP`
+                : 'Sync via local AU relay to populate BSP'}
+            </div>
+          </div>
+
+          <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-3 py-2.5">
+            <div className="text-[10px] font-bold uppercase text-[var(--ink-muted)]">
+              Avg Pre-Jump Lock Timing
+            </div>
+            <div data-testid="avg-minutes-to-jump" className="mt-0.5 text-base font-bold text-[var(--ink)]">
+              {hygiene.clvSummary.avgMinutesToJump !== null
+                ? `T-${hygiene.clvSummary.avgMinutesToJump.toFixed(1)}m`
+                : '—'}
+            </div>
+            <div className="text-[10.5px] text-[var(--ink-muted)]">
+              {hygiene.clvSummary.minutesToJumpSampleCount > 0
+                ? `Across ${hygiene.clvSummary.minutesToJumpSampleCount} locked races`
+                : 'Recorded automatically on v2.0 locks'}
+            </div>
+          </div>
+        </div>
+      </section>
+
       {/* Expandable Flipped Races Table */}
       {showFlippedList && shadow.flipped.races.length > 0 && (
         <section
@@ -571,16 +672,16 @@ export function DesktopModelView({
           className="card-lift rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-4"
         >
           <h3 className="font-display text-sm font-bold uppercase tracking-wide text-[var(--ink)]">
-            Flipped Races — Where v1.2 Disagreed With Legacy ({shadow.flipped.races.length})
+            Flipped Races — Where {activeVerLabel} Disagreed With Legacy ({shadow.flipped.races.length})
           </h3>
           <div className="mt-2.5 overflow-x-auto">
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-[var(--hairline)] bg-[var(--surface-band)]/75 text-[11px] uppercase text-[var(--ink-muted)]">
                   <th className="px-3 py-2">Race</th>
-                  <th className="px-3 py-2">v1.2 Selection</th>
+                  <th className="px-3 py-2">{activeVerLabel} Selection</th>
                   <th className="px-3 py-2">Legacy Selection</th>
-                  <th className="px-3 py-2 text-right">v1.2 P/L</th>
+                  <th className="px-3 py-2 text-right">{activeVerLabel} P/L</th>
                   <th className="px-3 py-2 text-right">Legacy P/L</th>
                 </tr>
               </thead>
@@ -659,13 +760,29 @@ export function DesktopModelView({
             </h2>
             <p className="text-[11px] text-[var(--ink-muted)]">
               Honest real-data telemetry across {hygiene.totalSettledRaces} settled races in scope
+              {hygiene.skippedVoidCount > 0 && (
+                <span
+                  data-testid="hygiene-skipped-void-note"
+                  title="Closing-price and BSP denominators count staked races only; skipped (odds-on / over-$15 / no-overlay) and void races are excluded from stake denominators."
+                  className="ml-1 font-medium text-[var(--ink)]"
+                >
+                  ({hygiene.stakedRacesCount} staked · {hygiene.skippedVoidCount} skipped/void)
+                </span>
+              )}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 text-[11px] tabular-nums">
-            <span className="rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2 py-0.5 font-semibold text-[var(--rated-text)]">
-              v1.2: {hygiene.versionCounts.v12}
-            </span>
+            {hygiene.versionCounts.v20 > 0 && (
+              <span className="rounded border border-[var(--rated-border)] bg-[var(--rated-bg)] px-2 py-0.5 font-semibold text-[var(--rated-text)]">
+                v2.0: {hygiene.versionCounts.v20}
+              </span>
+            )}
+            {(hygiene.versionCounts.v12 > 0 || hygiene.versionCounts.v20 === 0) && (
+              <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 font-semibold text-[var(--ink-muted)]">
+                v1.2: {hygiene.versionCounts.v12}
+              </span>
+            )}
             {hygiene.versionCounts.v11 > 0 && (
               <span className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[var(--ink-muted)]">
                 v1.1: {hygiene.versionCounts.v11}

@@ -50,7 +50,7 @@ def normalize_runner_gender_pronouns(text: str, sex: Optional[str]) -> str:
     s = re.sub(r"\bwill\s+be\s+hoping\s+the\s+run\s+along\b", "will be hoping they roll along", s, flags=re.IGNORECASE)
 
     sx = str(sex or "").strip().upper()[:1]
-    if sx not in ("G", "C", "H", "R", "F", "M"):
+    if sx not in ("G", "C", "H", "E", "R", "F", "M"):
         return s
 
     def _match_case(orig: str, repl: str) -> str:
@@ -60,8 +60,8 @@ def normalize_runner_gender_pronouns(text: str, sex: Optional[str]) -> str:
             return repl[0].upper() + repl[1:]
         return repl
 
-    if sx in ("G", "C", "H", "R"):
-        male_noun = "colt" if sx == "C" else ("entire" if sx == "H" else "gelding")
+    if sx in ("G", "C", "H", "E", "R"):
+        male_noun = "colt" if sx == "C" else ("entire" if sx in ("H", "E") else "gelding")
         s = re.sub(r"\bdebutante\b", lambda m: _match_case(m.group(0), "debutant"), s, flags=re.IGNORECASE)
         s = re.sub(r"\bherself\b", lambda m: _match_case(m.group(0), "himself"), s, flags=re.IGNORECASE)
         s = re.sub(r"\bshe\b", lambda m: _match_case(m.group(0), "he"), s, flags=re.IGNORECASE)
@@ -375,9 +375,22 @@ def _build_runner_preview_fact_card(runner: Dict[str, Any], pick_rank: int) -> D
                 "starting_price",
                 "weight_kg",
                 "claim_kg",
+                "is_dead_heat",
+                "protest_outcome",
             )
             if last_race.get(k) not in (None, "")
         }
+        # Never pass raw `margin_l: 0.0` (causes Gemini to write "within 0.0L last time out")
+        raw_mg = last_start_summary.get("margin_l")
+        if isinstance(raw_mg, (int, float)) and raw_mg < 0.05:
+            last_start_summary.pop("margin_l", None)
+            fp_val = last_start_summary.get("finish_pos")
+            if last_start_summary.get("is_dead_heat"):
+                last_start_summary["margin_text"] = "dead heat"
+            elif fp_val == 1:
+                last_start_summary["margin_text"] = "won by a nose"
+            else:
+                last_start_summary["margin_text"] = "nose"
 
     fluc = runner.get("market_fluc") if isinstance(runner.get("market_fluc"), dict) else None
     fluc_fact = None
@@ -523,12 +536,14 @@ class GeminiBatchAnalyzer:
             runners_payload = []
             for r in race.get("scored_runners", []):
                 audit_map = {a["key"]: a for a in r.get("audit_23pt", [])}
+                raw_j = str(r.get("jockey") or "").strip()
+                clean_j = "TBC" if (not raw_j or raw_j.lower() in ("unknown", "tba", "tbc", "not notified", "none", "n/a")) else raw_j
                 runners_payload.append(
                     {
                         "runner_number": r["runner_number"],
                         "name": r["name"],
                         "barrier": r["barrier"],
-                        "jockey": r["jockey"],
+                        "jockey": clean_j,
                         "trainer": r["trainer"],
                         "weight_carried": r["weight_carried"],
                         "gear": r.get("gear") or "",
@@ -697,6 +712,8 @@ class GeminiBatchAnalyzer:
             reasons.append("markdown_bold")
         if _JARGON_BLOCK_RE.search(txt):
             reasons.append("modelling_jargon")
+        if re.search(r"\b0\.0\s*L\b", txt, re.IGNORECASE):
+            reasons.append("zero_margin_l_literal")
 
         top4_nums = [int(r["runner_number"]) for r in top4_runners[:4] if int(r.get("runner_number") or 0) > 0]
         if len(top4_nums) < 2:

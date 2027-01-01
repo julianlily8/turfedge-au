@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
-import { normalizeApostropheCasing } from '../lib/plainLabels';
+import { BET_TYPE_LABELS, getVisibleExotics, getVisibleMeetingMultis } from '../lib/betVisibility';
 import type { MeetingDoc, RaceDoc } from '../lib/types';
 
 interface TrackedExoticsAccordionProps {
@@ -22,20 +22,14 @@ export function TrackedExoticsAccordion({
     setOpen(defaultOpen);
   }, [race.race_id, defaultOpen]);
 
-  const isV12Race = Boolean(
-    race.model_version === 'v1.2' || (race.date && race.date >= '2026-12-22')
-  );
+  const visibleExotics = getVisibleExotics();
+  const visibleMultis = getVisibleMeetingMultis();
+  const hasVisibleRaceExotic = visibleExotics.some((k) => Boolean(race.exotics?.[k]));
+  const hasVisibleQuaddie = visibleMultis.includes('quaddie') && Boolean(meeting.quaddie_ticket);
+  const hasVisibleEarlyQuaddie =
+    visibleMultis.includes('early_quaddie') && Boolean(meeting.early_quaddie_ticket);
 
-  const hasLegacySrms = !isV12Race && (race.srm_combos || []).length > 0;
-  const hasAny = Boolean(
-    race.exotics?.exacta ||
-      race.exotics?.trifecta ||
-      race.exotics?.first4 ||
-      meeting.quaddie_ticket ||
-      hasLegacySrms
-  );
-
-  if (!hasAny) return null;
+  if (!hasVisibleRaceExotic && !hasVisibleQuaddie && !hasVisibleEarlyQuaddie) return null;
 
   const padX = compact ? 'px-3' : 'px-4';
 
@@ -61,7 +55,7 @@ export function TrackedExoticsAccordion({
         <div
           className={`divide-y divide-[var(--hairline)] border-t border-[var(--hairline)] bg-[var(--surface)] ${padX}`}
         >
-          {(['exacta', 'trifecta', 'first4'] as const).map((k) => {
+          {visibleExotics.map((k) => {
             const ex = race.exotics?.[k];
             if (!ex) return null;
             return (
@@ -70,7 +64,9 @@ export function TrackedExoticsAccordion({
                 className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 py-2.5 text-xs"
               >
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <span className="w-16 shrink-0 font-semibold text-[var(--ink)]">{ex.type}</span>
+                  <span className="w-16 shrink-0 font-semibold text-[var(--ink)]">
+                    {BET_TYPE_LABELS[k] || ex.type}
+                  </span>
                   {ex.skipped ? (
                     <span className="rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]">
                       Skipped
@@ -90,7 +86,7 @@ export function TrackedExoticsAccordion({
             );
           })}
 
-          {meeting.quaddie_ticket && (
+          {hasVisibleQuaddie && meeting.quaddie_ticket && (
             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 py-2.5 text-xs">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <span className="w-16 shrink-0 font-semibold text-[var(--ink)]">Quaddie</span>
@@ -99,34 +95,30 @@ export function TrackedExoticsAccordion({
                 </span>
               </div>
               <span className="min-w-0 break-words text-[11px] text-[var(--ink-muted)] tabular-nums">
-                R{meeting.quaddie_ticket.quaddie_races.join('–R')} ·{' '}
+                {(meeting.quaddie_ticket.quaddie_races?.length ?? 0) > 0
+                  ? `R${meeting.quaddie_ticket.quaddie_races!.join('–R')} · `
+                  : ''}
                 {meeting.quaddie_ticket.combinations} combos ·{' '}
                 {meeting.quaddie_ticket.flexi_pct.toFixed(0)}% flexi
               </span>
             </div>
           )}
 
-          {hasLegacySrms && (
-            <div className="py-2.5 text-xs text-[var(--ink-muted)]">
-              <div className="mb-1.5 font-semibold text-[var(--ink)]">Legacy Same Race Multis</div>
-              <div className="space-y-1.5">
-                {(race.srm_combos || []).map((srm) => (
-                  <div
-                    key={srm.leg_count}
-                    className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5"
-                  >
-                    <span className="min-w-0 break-words">
-                      {srm.label}:{' '}
-                      {srm.legs
-                        .map((l) => `#${l.runner_number} ${normalizeApostropheCasing(l.name)}`)
-                        .join(', ')}
-                    </span>
-                    <span className="shrink-0 tabular-nums font-semibold text-[var(--ink)]">
-                      {srm.skipped ? 'Skipped' : `$${srm.estimated_odds.toFixed(2)}`}
-                    </span>
-                  </div>
-                ))}
+          {hasVisibleEarlyQuaddie && meeting.early_quaddie_ticket && (
+            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 py-2.5 text-xs">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <span className="w-20 shrink-0 font-semibold text-[var(--ink)]">Early Quaddie</span>
+                <span className="break-all font-mono font-semibold text-[var(--rated-text)]">
+                  {meeting.early_quaddie_ticket.display}
+                </span>
               </div>
+              <span className="min-w-0 break-words text-[11px] text-[var(--ink-muted)] tabular-nums">
+                {(meeting.early_quaddie_ticket.quaddie_races?.length ?? 0) > 0
+                  ? `R${meeting.early_quaddie_ticket.quaddie_races!.join('–R')} · `
+                  : ''}
+                {meeting.early_quaddie_ticket.combinations} combos ·{' '}
+                {meeting.early_quaddie_ticket.flexi_pct.toFixed(0)}% flexi
+              </span>
             </div>
           )}
         </div>

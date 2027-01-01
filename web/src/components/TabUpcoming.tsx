@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
 import {
-  V1_2_LIVE_START_DATE,
+  V2_0_LIVE_START_DATE,
   isReassessedBackdatedDoc,
   type HistoryScope,
 } from '../lib/historyScope';
+import { getVisibleMeetingMultis } from '../lib/betVisibility';
 import { HistoryScopeSelect } from './HistoryScopeSelect';
 
 function useIsMdUp(): boolean {
@@ -29,7 +30,7 @@ import {
   formatTrackCondition,
 } from '../lib/plainLabels';
 import { computeRaceNoVigEdges } from '../lib/modelMetrics';
-import { getTopFourRunners } from '../lib/topFour';
+import { getRaceScratchedNumberSet, getTopFourRunners } from '../lib/topFour';
 import { DesktopRaceView } from './DesktopRaceView';
 import { MobileRaceView } from './MobileRaceView';
 import { RunnerAuditDrawer } from './RunnerAuditDrawer';
@@ -65,7 +66,7 @@ export function TabUpcoming({
   dates,
   selectedDate,
   onDateChange,
-  historyScope = 'v1.2_live',
+  historyScope = 'v2.0_live',
   onHistoryScopeChange,
   hiddenEarlierDatesCount = 0,
   tierFilter: controlledTierFilter,
@@ -241,10 +242,46 @@ export function TabUpcoming({
     [activeRace]
   );
 
-  const topFourRunners = useMemo(
-    () => getTopFourRunners(activeRace?.scored_runners || []),
-    [activeRace]
-  );
+  const topFourRunners = useMemo(() => {
+    const scratched = getRaceScratchedNumberSet(activeRace);
+    return getTopFourRunners(activeRace?.scored_runners || [], scratched);
+  }, [activeRace]);
+
+  const prominentMeetingMultis = useMemo(() => {
+    const visible = getVisibleMeetingMultis();
+    if (!activeMeeting || visible.length === 0) return [];
+    const items: { key: string; label: string; display: string; meta: string }[] = [];
+    for (const key of visible) {
+      if (key === 'quaddie' && activeMeeting.quaddie_ticket) {
+        const qRaces = activeMeeting.quaddie_ticket.quaddie_races ?? [];
+        items.push({
+          key,
+          label: 'Quaddie',
+          display: activeMeeting.quaddie_ticket.display,
+          meta: `${qRaces.length > 0 ? `R${qRaces.join('–R')} · ` : ''}${activeMeeting.quaddie_ticket.flexi_pct.toFixed(0)}% flexi`,
+        });
+      } else if (key === 'early_quaddie' && activeMeeting.early_quaddie_ticket) {
+        const eqRaces = activeMeeting.early_quaddie_ticket.quaddie_races ?? [];
+        items.push({
+          key,
+          label: 'Early Quaddie',
+          display: activeMeeting.early_quaddie_ticket.display,
+          meta: `${eqRaces.length > 0 ? `R${eqRaces.join('–R')} · ` : ''}${activeMeeting.early_quaddie_ticket.flexi_pct.toFixed(0)}% flexi`,
+        });
+      } else if (key === 'running_double' && Array.isArray(activeMeeting.running_double_tickets)) {
+        activeMeeting.running_double_tickets.forEach((rd, idx) => {
+          const rdRaces = rd.quaddie_races ?? [];
+          items.push({
+            key: `rd_${idx}`,
+            label: rdRaces.length > 0 ? `Running Double R${rdRaces.join('–R')}` : `Running Double #${idx + 1}`,
+            display: rd.display,
+            meta: `${rd.flexi_pct.toFixed(0)}% flexi`,
+          });
+        });
+      }
+    }
+    return items;
+  }, [activeMeeting]);
 
   const jumpTime = formatJumpTimeSydney(activeRace?.advertised_start);
 
@@ -314,22 +351,22 @@ export function TabUpcoming({
                     </option>
                   ))}
                 </select>
-                {historyScope === 'v1.2_live' && hiddenEarlierDatesCount > 0 && onHistoryScopeChange && (
+                {historyScope === 'v2.0_live' && hiddenEarlierDatesCount > 0 && onHistoryScopeChange && (
                   <button
                     type="button"
-                    onClick={() => onHistoryScopeChange('v1.2_reassessed_all')}
+                    onClick={() => onHistoryScopeChange('v1.2_archived')}
                     className="text-[11px] font-medium text-[var(--ink-muted)] underline decoration-dotted underline-offset-2 hover:text-[var(--ink)]"
-                    title="Show pre-23 Dec backdated dates"
+                    title="Show archived pre-1 Jan dates"
                   >
                     +{hiddenEarlierDatesCount} earlier
                   </button>
                 )}
-                {(selectedDate < V1_2_LIVE_START_DATE || isReassessedBackdatedDoc(activeRace)) && (
+                {(selectedDate < V2_0_LIVE_START_DATE || isReassessedBackdatedDoc(activeRace)) && (
                   <span
                     data-testid="reassessed-racecard-pill"
                     className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-2 py-0.5 text-[10.5px] font-semibold text-[var(--ink-muted)]"
                   >
-                    Reassessed
+                    Archived
                   </span>
                 )}
               </div>
@@ -449,6 +486,24 @@ export function TabUpcoming({
 
                 <WindCompass weather={activeRace.weather || activeMeeting.weather} />
               </div>
+
+              {/* Config-driven Meeting Prominent Multis Strip (renders whenever getVisibleMeetingMultis() is non-empty) */}
+              {prominentMeetingMultis.length > 0 && (
+                <div
+                  data-testid="meeting-prominent-multis-strip"
+                  className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-[var(--hairline)] bg-[var(--surface-band)]/75 px-4 py-1.5 text-xs tabular-nums"
+                >
+                  {prominentMeetingMultis.map((m) => (
+                    <span key={m.key} className="inline-flex items-center gap-1.5">
+                      <span className="font-bold uppercase tracking-wider text-[10px] text-[var(--rated-text)]">
+                        {m.label}
+                      </span>
+                      <span className="font-mono font-semibold text-[var(--ink)]">{m.display}</span>
+                      <span className="text-[11px] text-[var(--ink-muted)]">({m.meta})</span>
+                    </span>
+                  ))}
+                </div>
+              )}
 
               {/* Horizontal R1..R10 Race Tabs */}
               <div className="overflow-x-auto border-b border-[var(--hairline)] bg-[var(--surface-band)]">

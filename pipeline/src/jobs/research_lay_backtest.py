@@ -11,8 +11,8 @@ from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple
 from pipeline.src.engine.pricing import price_and_generate_bets
 from pipeline.src.engine.scorer_23pt import (
     NEUTRAL_SCORE,
-    load_factor_weights,
     load_factor_weights_v1,
+    load_factor_weights_v1_2,
     rescore_runners_with_weights,
 )
 from pipeline.src.firestore_client import FirestoreStore
@@ -248,7 +248,7 @@ def build_lay_dataset(
       - Frozen v1.0 (72/28 stored rated_price; recomputed cleanly for >=2026-12-06 via factor_weights_v1.json)
       - Exact no-vig entry odds (nv_lv), no-vig closing SP (nv_sp), and +3% spread proxies
     """
-    v12_cfg = load_factor_weights()
+    v12_cfg = load_factor_weights_v1_2()
     v10_cfg = load_factor_weights_v1()
     factor_defs_v12 = list(v12_cfg.get("factors") or [])
     factor_keys = [str(f["key"]) for f in factor_defs_v12]

@@ -34,6 +34,59 @@ export interface RecentStartClassDisplay {
   isRawFallback: boolean;
 }
 
+const NAMED_RACE_ACRONYM_RE =
+  /^(?:G[123]|LR|RL|BM\d+|CL\d+|R\d+|NSW|VIC|QLD|WA|SA|TAS|ACT|NT|NZ|AUS|QTIS|VOBIS|BOBS|[2345]YO\+?|F&M|C&G|E&G|TAB|WFA|SWP|HCP|MDN|STPL|HDLE|0MWLY|NMW|PROV|MID|CTRY|HWY|RS\d+|PIC)$/;
+const NAMED_RACE_MINOR_WORDS = new Set(['OF', 'THE', 'IN', 'ON', 'AT', 'TO', 'FOR', 'AND', 'BY']);
+
+/**
+ * Formats unclassified ALL-CAPS named feature races (e.g. `MUDGEE SPRINT`) into clean
+ * Title Case (`Mudgee Sprint`) while strictly preserving racing/state acronyms.
+ */
+export function formatNamedRaceTitleCase(raw: string): string {
+  const trimmed = (raw || '').replace(/\s+/g, ' ').trim();
+  if (!trimmed) return '';
+  return trimmed
+    .split(/\s+/)
+    .map((word, idx) => {
+      const upper = word.toUpperCase();
+      if (NAMED_RACE_ACRONYM_RE.test(upper)) return upper;
+      if (idx > 0 && NAMED_RACE_MINOR_WORDS.has(upper)) return upper.toLowerCase();
+      if (/^[A-Z0-9'’\-]+$/.test(word) && /[A-Z]/.test(word)) {
+        return word
+          .split(/([-’'])/)
+          .map((seg, sIdx, arr) => {
+            if (!/^[A-Z]+$/.test(seg)) return seg;
+            if (sIdx >= 2 && (arr[sIdx - 1] === "'" || arr[sIdx - 1] === '’')) {
+              const prev = arr[sIdx - 2] || '';
+              if (/^[ODLM]$/.test(prev)) {
+                return seg.charAt(0) + seg.slice(1).toLowerCase();
+              }
+              return seg.toLowerCase();
+            }
+            return seg.charAt(0) + seg.slice(1).toLowerCase();
+          })
+          .join('');
+      }
+      return word;
+    })
+    .join(' ');
+}
+
+export type JumpsBadgeType = 'HURDLE' | 'STEEPLE' | 'JUMPS';
+
+/**
+ * Detects genuine jumps starts (`HDLE`/`HURDLE` -> `HURDLE`, `STPL`/`STEEPLE` -> `STEEPLE`)
+ * using strict word boundaries so flat races are never misclassified.
+ */
+export function detectJumpsBadge(st: Pick<RecentStart, 'class_code' | 'class_label' | 'class_raw'>): JumpsBadgeType | null {
+  const hay = [st.class_code, st.class_label, st.class_raw].filter(Boolean).join(' ');
+  if (!hay) return null;
+  if (/\b(?:STPL|STEEPLE|STEEPLECHASE)\b/i.test(hay)) return 'STEEPLE';
+  if (/\b(?:HDLE|HURDLE)\b/i.test(hay)) return 'HURDLE';
+  if (/\bJUMPS?\b/i.test(hay)) return 'JUMPS';
+  return null;
+}
+
 const AGE_TOKEN_RE = /(?<![A-Za-z0-9])(2YO\s*&\s*3YO|2\s*&\s*3YO|[2345]YO\+?|2Y|3Y|4Y|5Y)(?![A-Za-z0-9])/i;
 const SEX_TOKEN_RE = /\b(F\s*&\s*M|C\s*&\s*G|E\s*&\s*G|FILLIES|MARES|COLTS|GELDINGS)\b/i;
 
@@ -185,7 +238,8 @@ export function buildRaceRestrictionPills(st: RecentStart): RaceRestrictionPills
       const strippedSex = stripTokenOnce(displayRaw, SEX_TOKEN_RE).stripped;
       if (strippedSex) displayRaw = strippedSex;
     }
-    classPill = displayRaw.length > 18 ? `${displayRaw.slice(0, 17).trimEnd()}…` : displayRaw;
+    const titled = formatNamedRaceTitleCase(displayRaw);
+    classPill = titled.length > 20 ? `${titled.slice(0, 19).trimEnd()}…` : titled;
     detailText = rawName;
   } else if (agePill || sexPill) {
     detailText = [agePill, sexPill].filter(Boolean).join(' ');

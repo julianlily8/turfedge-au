@@ -507,17 +507,18 @@ export function formatFlippedOddsSummary(
   v12Wins: number,
   v12AvgWinOdds: number | null,
   legacyWins: number,
-  legacyAvgWinOdds: number | null
+  legacyAvgWinOdds: number | null,
+  activeLabel: string = 'v2.0'
 ): string {
-  const v12Part =
+  const activePart =
     v12Wins > 0 && v12AvgWinOdds !== null
-      ? `v1.2: ${v12Wins}W (avg $${v12AvgWinOdds.toFixed(2)})`
-      : `v1.2: ${v12Wins}W`;
+      ? `${activeLabel}: ${v12Wins}W (avg $${v12AvgWinOdds.toFixed(2)})`
+      : `${activeLabel}: ${v12Wins}W`;
   const legPart =
     legacyWins > 0 && legacyAvgWinOdds !== null
       ? `Leg: ${legacyWins}W (avg $${legacyAvgWinOdds.toFixed(2)})`
       : `Leg: ${legacyWins}W`;
-  return `${v12Part} · ${legPart}`;
+  return `${activePart} · ${legPart}`;
 }
 
 /**
@@ -534,10 +535,19 @@ export function hasSavedShadowBackup(shadow?: ShadowV1Settlement | null): boolea
   if (typeof shadow.top_runner_number === 'number' && shadow.top_runner_number > 0) {
     return true;
   }
-  if (shadow.exacta || shadow.trifecta || shadow.first4 || shadow.quaddie) {
+  if (
+    shadow.quinella ||
+    shadow.exacta ||
+    shadow.trifecta ||
+    shadow.first4 ||
+    shadow.quaddie ||
+    shadow.early_quaddie ||
+    shadow.place_all ||
+    shadow.each_way
+  ) {
     return true;
   }
-  if (Array.isArray(shadow.srm) && shadow.srm.length > 0) {
+  if (Array.isArray(shadow.running_doubles) && shadow.running_doubles.length > 0) {
     return true;
   }
   return false;
@@ -890,10 +900,24 @@ export interface HygieneMetric {
   note: string;
 }
 
+export interface ClvDiagnosticsSummary {
+  spSampleCount: number;
+  avgClvSpPct: number | null;
+  positiveClvSpPct: number | null;
+  bspSampleCount: number;
+  avgClvBspPct: number | null;
+  positiveClvBspPct: number | null;
+  minutesToJumpSampleCount: number;
+  avgMinutesToJump: number | null;
+}
+
 export interface DataHygieneReport {
   metrics: HygieneMetric[];
-  versionCounts: { v12: number; v11: number; v10: number };
+  versionCounts: { v20: number; v12: number; v11: number; v10: number };
   totalSettledRaces: number;
+  stakedRacesCount: number;
+  skippedVoidCount: number;
+  clvSummary: ClvDiagnosticsSummary;
   auditRacesLoaded: boolean;
 }
 
@@ -905,6 +929,7 @@ export function computeDataHygiene(
   const stakedRaces = races.filter(
     (s) => s.win_all && !s.win_all.void && !s.win_all.scratched && !s.win_all.skipped && s.win_all.stake > 0
   );
+  const skippedVoidCount = Math.max(0, races.length - stakedRaces.length);
 
   let spCount = 0;
   let bspCount = 0;
@@ -912,11 +937,21 @@ export function computeDataHygiene(
   let shadowPop = 0;
   let podcastPop = 0;
   let podcastTotal = 0;
-  const versionCounts = { v12: 0, v11: 0, v10: 0 };
+  const versionCounts = { v20: 0, v12: 0, v11: 0, v10: 0 };
+
+  let clvSpSum = 0;
+  let clvSpN = 0;
+  let clvSpPos = 0;
+  let clvBspSum = 0;
+  let clvBspN = 0;
+  let clvBspPos = 0;
+  let mtjSum = 0;
+  let mtjN = 0;
 
   for (const s of races) {
     const v = getSettlementModelVersion(s);
-    if (v === 'v1.2') versionCounts.v12 += 1;
+    if (v === 'v2.0') versionCounts.v20 += 1;
+    else if (v === 'v1.2') versionCounts.v12 += 1;
     else if (v === 'v1.1') versionCounts.v11 += 1;
     else versionCounts.v10 += 1;
 
@@ -935,7 +970,51 @@ export function computeDataHygiene(
     const w = s.win_all!;
     if (typeof w.tote_sp === 'number' && w.tote_sp > 1.0) spCount += 1;
     if (typeof w.betfair_bsp === 'number' && w.betfair_bsp > 1.0) bspCount += 1;
+
+    let clvSp: number | null =
+      typeof w.clv_sp_pct === 'number' && Number.isFinite(w.clv_sp_pct) ? w.clv_sp_pct : null;
+    if (clvSp === null && typeof w.live_price === 'number' && w.live_price > 1 && typeof w.tote_sp === 'number' && w.tote_sp > 1) {
+      clvSp = round2(((w.live_price / w.tote_sp) - 1) * 100);
+    }
+    if (clvSp !== null) {
+      clvSpSum += clvSp;
+      clvSpN += 1;
+      if (clvSp > 0) clvSpPos += 1;
+    }
+
+    let clvBsp: number | null =
+      typeof w.clv_bsp_pct === 'number' && Number.isFinite(w.clv_bsp_pct) ? w.clv_bsp_pct : null;
+    if (clvBsp === null && typeof w.live_price === 'number' && w.live_price > 1 && typeof w.betfair_bsp === 'number' && w.betfair_bsp > 1) {
+      clvBsp = round2(((w.live_price / w.betfair_bsp) - 1) * 100);
+    }
+    if (clvBsp !== null) {
+      clvBspSum += clvBsp;
+      clvBspN += 1;
+      if (clvBsp > 0) clvBspPos += 1;
+    }
+
+    const mtj =
+      typeof w.minutes_to_jump === 'number' && Number.isFinite(w.minutes_to_jump)
+        ? w.minutes_to_jump
+        : typeof s.minutes_to_jump === 'number' && Number.isFinite(s.minutes_to_jump)
+        ? s.minutes_to_jump
+        : null;
+    if (mtj !== null && mtj >= 0) {
+      mtjSum += mtj;
+      mtjN += 1;
+    }
   }
+
+  const clvSummary: ClvDiagnosticsSummary = {
+    spSampleCount: clvSpN,
+    avgClvSpPct: clvSpN > 0 ? round2(clvSpSum / clvSpN) : null,
+    positiveClvSpPct: clvSpN > 0 ? round1((clvSpPos / clvSpN) * 100) : null,
+    bspSampleCount: clvBspN,
+    avgClvBspPct: clvBspN > 0 ? round2(clvBspSum / clvBspN) : null,
+    positiveClvBspPct: clvBspN > 0 ? round1((clvBspPos / clvBspN) * 100) : null,
+    minutesToJumpSampleCount: mtjN,
+    avgMinutesToJump: mtjN > 0 ? round1(mtjSum / mtjN) : null,
+  };
 
   // Runner-level checks (#10 integrity & recent_history rollout) strictly scoped to the active cohort's races
   const inScopeRaceIds = new Set(races.map((s) => s.race_id || s.settlement_id).filter(Boolean));
@@ -1006,6 +1085,8 @@ export function computeDataHygiene(
   const rhPct = auditRacesLoaded && activeRunners > 0 ? pct(recentHistoryPop, activeRunners) : null;
   const dsrPct = auditRacesLoaded && nonDebutantTotal > 0 ? pct(daysSinceRunValid, nonDebutantTotal) : null;
 
+  const skippedNote = skippedVoidCount > 0 ? ` (${skippedVoidCount} skipped/void)` : '';
+
   const metrics: HygieneMetric[] = [
     {
       key: 'tote_sp',
@@ -1016,8 +1097,8 @@ export function computeDataHygiene(
       status: spPct >= 90 ? 'good' : spPct >= 50 ? 'warn' : 'pending',
       note:
         spCount < stakedRaces.length
-          ? `${stakedRaces.length - spCount} races awaiting final starting price`
-          : 'Full official closing price coverage',
+          ? `${stakedRaces.length - spCount} races awaiting final starting price${skippedNote}`
+          : `Full official closing price coverage${skippedNote}`,
     },
     {
       key: 'shadow_v1_0',
@@ -1100,6 +1181,9 @@ export function computeDataHygiene(
     metrics,
     versionCounts,
     totalSettledRaces: races.length,
+    stakedRacesCount: stakedRaces.length,
+    skippedVoidCount,
+    clvSummary,
     auditRacesLoaded,
   };
 }

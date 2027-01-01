@@ -267,5 +267,12 @@ describe('groupStartsByPrep', () => {
     expect(formatStartMarginDisplay(0.6, 1, { verbose: true })).toBe('Won by 0.6L');
     expect(formatStartMarginDisplay(3.8, 2)).toBe('3.8L');
     expect(formatStartMarginDisplay(3.8, 2, { verbose: true })).toBe('Beaten 3.8L');
+
+    // Cycle 21: sub-0.05L margins render as nose (never "Won 0.0L" or "0.0L")
+    expect(formatStartMarginDisplay(0.02, 1)).toBe('Won (Nse)');
+    expect(formatStartMarginDisplay(0.02, 1, { verbose: true })).toBe('Won by a nose');
+    expect(formatStartMarginDisplay(0.02, 2)).toBe('Nse');
+    expect(formatStartMarginDisplay(0.02, 2, { verbose: true })).toBe('Beaten a nose');
+    expect(formatStartMarginDisplay(0, 1, { isDeadHeat: true })).toBe('Won (DH)');
   });
 });

@@ -1124,4 +1124,17 @@ describe('buildRaceContextNote', () => {
       expect(p1600).not.toContain("They'Reallsisters");
     }
   });
+
+  it('excludes runners listed only in race.scratched_numbers from getTopFourRunners (Gosford R7 #12 regression)', () => {
+    const runners = [
+      makeRunner({ runner_number: 12, name: 'Bonfire Star', rank: 1, composite_score: 70, is_scratched: false }),
+      makeRunner({ runner_number: 2, name: 'Active One', rank: 2, composite_score: 65, is_scratched: false }),
+      makeRunner({ runner_number: 5, name: 'Active Two', rank: 3, composite_score: 61, is_scratched: false }),
+      makeRunner({ runner_number: 7, name: 'Active Three', rank: 4, composite_score: 58, is_scratched: false }),
+      makeRunner({ runner_number: 9, name: 'Active Four', rank: 5, composite_score: 55, is_scratched: false }),
+    ];
+    const top4 = getTopFourRunners(runners, new Set([12]));
+    expect(top4.map((r) => r.runner_number)).toEqual([2, 5, 7, 9]);
+    expect(top4.some((r) => r.runner_number === 12)).toBe(false);
+  });
 });

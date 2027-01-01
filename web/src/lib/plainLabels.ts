@@ -6,25 +6,29 @@ import type { RunnerNoVigEdge } from './modelMetrics';
 export const PLAIN_CATEGORY_LABELS: Record<string, string> = {
   win_all: 'Top Picks',
   win_overlay: 'Legacy Overlays',
-  srm_2leg: '2-Leg Multi',
-  srm_3leg: '3-Leg Multi',
-  srm_4leg: '4-Leg Multi',
+  place_all: 'Place',
+  each_way: 'Each-Way',
+  quinella: 'Quinella',
   exacta: 'Exacta',
   trifecta: 'Trifecta',
   first4: 'First 4',
   quaddie: 'Quaddie',
+  early_quaddie: 'Early Quaddie',
+  running_double: 'Running Double',
 };
 
 export const PLAIN_SHORT_TAGS: Record<string, string> = {
   win_all: 'Top Pick',
   win_overlay: 'Legacy Ov.',
-  srm_2leg: '2L Multi',
-  srm_3leg: '3L Multi',
-  srm_4leg: '4L Multi',
+  place_all: 'Place',
+  each_way: 'EW',
+  quinella: 'Quin',
   exacta: 'Exacta',
   trifecta: 'Trifecta',
   first4: 'First 4',
   quaddie: 'Quaddie',
+  early_quaddie: 'Early Q',
+  running_double: 'R. Double',
 };
 
 export const VERSION_HISTORY_OPTIONS: {
@@ -32,14 +36,16 @@ export const VERSION_HISTORY_OPTIONS: {
   label: string;
   description: string;
 }[] = [
-  { key: 'v1.2', label: 'Live Picks', description: 'Current ratings (from 22 Dec)' },
-  { key: 'v1.0', label: 'Legacy', description: 'Original ratings baseline' },
-  { key: 'v1.1', label: 'Archive', description: '6 Dec – 21 Dec ratings' },
+  { key: 'v2.0', label: 'v2.0 Live', description: 'Live v2.0 model (from 1 Jan)' },
+  { key: 'v1.2', label: 'v1.2 Archive', description: 'Archived v1.2 (23 Dec – 31 Dec)' },
+  { key: 'v1.0', label: 'Legacy', description: 'Original v1.0 baseline' },
+  { key: 'v1.1', label: 'v1.1 Archive', description: '6 Dec – 21 Dec ratings' },
   { key: 'all', label: 'All', description: 'Combined full history' },
 ];
 
-export function formatVersionBadge(version: 'v1.0' | 'v1.1' | 'v1.2'): string {
-  if (version === 'v1.2') return 'Live';
+export function formatVersionBadge(version: 'v1.0' | 'v1.1' | 'v1.2' | 'v2.0'): string {
+  if (version === 'v2.0') return 'v2.0 Live';
+  if (version === 'v1.2') return 'v1.2 Archive';
   if (version === 'v1.1') return 'Archive';
   return 'Legacy';
 }
@@ -97,6 +103,9 @@ export function formatJumpTimeSydney(iso?: string): string {
 
 export function formatSkipLabel(skipReason?: string | null, skipBadge?: string | null): string {
   const combined = `${skipBadge || ''} ${skipReason || ''}`.toLowerCase();
+  if (combined.includes('no_qualifying_overlay') || combined.includes('no edge') || combined.includes('no overlay')) {
+    return 'No overlay · Watch';
+  }
   if (combined.includes('15') || combined.includes('max odds') || combined.includes('longshot')) {
     return 'Over $15 · Watch';
   }
@@ -425,6 +434,9 @@ export function normalizeApostropheCasing(raw?: string | null): string {
 export function normalizePersonName(raw?: string | null): string {
   const s = normalizeApostropheCasing(raw);
   if (!s) return '';
+  if (/^(unknown|tba|tbc|n\/a|none|not\s+notified|nil|-|—)$/i.test(s.trim())) {
+    return '';
+  }
   return s
     .replace(/\b(O['’])([a-z])/g, (_, prefix: string, ch: string) => `${prefix}${ch.toUpperCase()}`)
     .replace(/\b(Mc)([a-z])([a-z]{2,})/g, (_, prefix: string, ch: string, rest: string) => `${prefix}${ch.toUpperCase()}${rest}`)

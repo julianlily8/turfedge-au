@@ -351,7 +351,8 @@ describe('modelDiagnostics', () => {
       v12AvgWinOdds: null,
       legacyAvgWinOdds: null,
     });
-    expect(formatFlippedOddsSummary(0, null, 0, null)).toBe('v1.2: 0W · Leg: 0W');
+    expect(formatFlippedOddsSummary(0, null, 0, null)).toBe('v2.0: 0W · Leg: 0W');
+    expect(formatFlippedOddsSummary(0, null, 0, null, 'v1.2')).toBe('v1.2: 0W · Leg: 0W');
 
     const rows: FlippedRaceRow[] = [
       {
@@ -408,10 +409,13 @@ describe('modelDiagnostics', () => {
     expect(avg.v12AvgWinOdds).toBe(3.0);
     expect(avg.legacyAvgWinOdds).toBe(11.5);
     expect(formatFlippedOddsSummary(2, avg.v12AvgWinOdds, 1, avg.legacyAvgWinOdds)).toBe(
+      'v2.0: 2W (avg $3.00) · Leg: 1W (avg $11.50)'
+    );
+    expect(formatFlippedOddsSummary(2, avg.v12AvgWinOdds, 1, avg.legacyAvgWinOdds, 'v1.2')).toBe(
       'v1.2: 2W (avg $3.00) · Leg: 1W (avg $11.50)'
     );
 
     // 0-win side omits avg price cleanly
-    expect(formatFlippedOddsSummary(0, null, 2, 6.25)).toBe('v1.2: 0W · Leg: 2W (avg $6.25)');
+    expect(formatFlippedOddsSummary(0, null, 2, 6.25)).toBe('v2.0: 0W · Leg: 2W (avg $6.25)');
   });
 });

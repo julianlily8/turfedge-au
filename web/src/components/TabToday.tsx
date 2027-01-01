@@ -55,7 +55,7 @@ export function TabToday({
   dates,
   selectedDate,
   onDateChange,
-  historyScope = 'v1.2_live',
+  historyScope = 'v2.0_live',
   onHistoryScopeChange,
   hiddenEarlierDatesCount = 0,
   tierFilter,

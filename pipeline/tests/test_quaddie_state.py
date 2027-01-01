@@ -52,7 +52,7 @@ def _make_meeting(state=None):
 def test_quaddie_doc_persists_meeting_state_without_altering_payout():
     q_doc = settle_meeting_quaddie(_make_meeting(state="vic"), _make_leg_races(state="VIC"))
     assert q_doc is not None
-    assert q_doc["kind"] == "quaddie"
+    assert q_doc["kind"] == "meeting_multis"
     assert q_doc["state"] == "VIC"
     assert q_doc["quaddie"]["won"] is True
     assert q_doc["quaddie"]["return"] == 425.0

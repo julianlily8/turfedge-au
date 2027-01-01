@@ -13,7 +13,7 @@ from pipeline.src.engine.scorer_23pt import (
     compute_meeting_bias,
     extract_pre_jump_top_fluc,
 )
-from pipeline.src.engine.settlement import settle_meeting_quaddie, settle_race
+from pipeline.src.engine.settlement import settle_meeting_multis, settle_meeting_quaddie, settle_race
 from pipeline.src.firestore_client import FirestoreStore
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.jobs.pre_jump_analyze import parse_utc_timestamp
@@ -25,6 +25,13 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 logger = logging.getLogger("post_race_settle")
 
 SYDNEY_TZ = ZoneInfo("Australia/Sydney")
+
+
+def _safe_int(val: Any, default: int = 0) -> int:
+    try:
+        return int(val)
+    except (TypeError, ValueError):
+        return default
 
 
 def compute_final_sp_coverage(races: List[Dict[str, Any]]) -> Dict[str, Any]:
@@ -74,12 +81,12 @@ def compute_final_sp_coverage(races: List[Dict[str, Any]]) -> Dict[str, Any]:
         # Check winner SP coverage (handles dead heats by requiring all position==1 winners)
         results = [res for res in (r.get("results") or []) if isinstance(res, dict)]
         winner_nums = [
-            str(int(res["runner_number"]))
+            str(_safe_int(res.get("runner_number"), 0))
             for res in results
-            if int(res.get("position") or 0) == 1 and int(res.get("runner_number") or 0) > 0
+            if _safe_int(res.get("position"), 0) == 1 and _safe_int(res.get("runner_number"), 0) > 0
         ]
-        if not winner_nums and results and int(results[0].get("runner_number") or 0) > 0:
-            winner_nums = [str(int(results[0]["runner_number"]))]
+        if not winner_nums and results and _safe_int(results[0].get("runner_number"), 0) > 0:
+            winner_nums = [str(_safe_int(results[0].get("runner_number"), 0))]
         if winner_nums:
             if all(wn in valid_fsp for wn in winner_nums):
                 winner_sp_present += 1
@@ -186,10 +193,10 @@ def renormalize_late_scratched_probabilities(
 
 
 def _has_missing_exotic_dividend(settlement: Optional[Dict[str, Any]]) -> bool:
-    """Return True if any winning exotic bet (Exacta/Trifecta/First4) has a missing or $0 dividend/return."""
+    """Return True if any winning exotic bet (Quinella/Exacta/Trifecta/First4) has a missing or $0 dividend/return."""
     if not isinstance(settlement, dict):
         return False
-    for key in ("exacta", "trifecta", "first4"):
+    for key in ("quinella", "exacta", "trifecta", "first4"):
         bet = settlement.get(key)
         if isinstance(bet, dict) and bet.get("won"):
             div = bet.get("dividend")
@@ -199,10 +206,47 @@ def _has_missing_exotic_dividend(settlement: Optional[Dict[str, Any]]) -> bool:
     return False
 
 
+def _count_active_runners(race: Dict[str, Any]) -> int:
+    scr = {int(x) for x in (race.get("scratched_numbers") or []) if str(x).isdigit() and int(x) > 0}
+    cnt = 0
+    for sr in race.get("scored_runners") or []:
+        if not isinstance(sr, dict):
+            continue
+        rn = int(sr.get("runner_number") or 0)
+        if not sr.get("is_scratched") and rn not in scr:
+            cnt += 1
+    return cnt
+
+
+def _needs_full_field_tail_refresh(race: Dict[str, Any], now_utc: datetime) -> bool:
+    """
+    Bounded 2-hour full-field tail refresh (max 2 attempts):
+    Triggers when a settled race stored fewer finishers than active runners (e.g. initial Top-4
+    only like Pinjarra R3 or 5-row DH like Gosford R7) so 5th..Nth placings populate once published.
+    """
+    if not _settled_within_hours(race, now_utc, hours=2.0):
+        return False
+    attempts = int(race.get("full_field_refresh_attempts") or 0)
+    if attempts >= 2:
+        return False
+    results = race.get("results") or []
+    active_cnt = _count_active_runners(race)
+    return active_cnt > 4 and 0 < len(results) < active_cnt
+
+
+def _needs_protest_recheck(race: Dict[str, Any], now_utc: datetime) -> bool:
+    """Bounded 2-hour re-check when a race has an active/unresolved protest lodged."""
+    if not race.get("protest_lodged"):
+        return False
+    if race.get("protest_upheld"):
+        return False
+    return _settled_within_hours(race, now_utc, hours=2.0)
+
+
 def _needs_position_or_false_void_repair(race: Dict[str, Any], settlement: Optional[Dict[str, Any]]) -> bool:
     """
     Return True if a settled race should be refreshed from Ladbrokes within 48h because:
-      1) A non-scratched win_all or SRM bet was previously falsely marked void, OR
+      1) A non-scratched win_all bet was previously falsely marked void, OR
       2) Only Top-4 results were stored initially (len(results) <= 4) and win_all still has finish_position=None
          so full 5th+ official placings can be populated once published.
     """
@@ -218,18 +262,18 @@ def _needs_position_or_false_void_repair(race: Dict[str, Any], settlement: Optio
 
 
 def _needs_tote_sp_backfill(settlement: Optional[Dict[str, Any]]) -> bool:
-    """Return True if a non-void settled race is still missing official closing tote_sp (primary or shadow)."""
+    """Return True if a non-void settled race is missing official Fixed SP (or fell back to one_pool_win_div)."""
     if not isinstance(settlement, dict):
         return False
     wa = settlement.get("win_all")
     if isinstance(wa, dict) and not wa.get("void") and not wa.get("scratched") and not wa.get("skipped"):
         sp = wa.get("tote_sp")
-        if sp is None or float(sp or 0.0) <= 1.0:
+        if sp is None or float(sp or 0.0) <= 1.0 or wa.get("tote_sp_source") == "one_pool_win_div":
             return True
     sh_wa = (settlement.get("shadow_v1_0") or {}).get("win_all")
     if isinstance(sh_wa, dict) and not sh_wa.get("void") and not sh_wa.get("scratched") and not sh_wa.get("skipped"):
         sh_sp = sh_wa.get("tote_sp")
-        if sh_sp is None or float(sh_sp or 0.0) <= 1.0:
+        if sh_sp is None or float(sh_sp or 0.0) <= 1.0 or sh_wa.get("tote_sp_source") == "one_pool_win_div":
             return True
     return False
 
@@ -320,6 +364,8 @@ def run_settlement_for_date(
             "bsp_cdn_blocked": bool(getattr(betfair, "cdn_blocked", False)),
             "bsp_skipped_after_403": int(getattr(betfair, "skipped_after_403", 0)),
             "sp_coverage": compute_final_sp_coverage([]),
+            "updated_races": [],
+            "updated_settlements": [],
         }
 
     now_utc = datetime.now(timezone.utc)
@@ -335,6 +381,7 @@ def run_settlement_for_date(
         bsp_lookup = {}
 
     by_meeting: Dict[str, List[Dict[str, Any]]] = defaultdict(list)
+    written_settlements: List[Dict[str, Any]] = []
     settled_updates = 0
     cleaned_baseline = 0
     backfilled_results = 0
@@ -389,6 +436,8 @@ def run_settlement_for_date(
         bsp_reconciled = bool(existing_settlement.get("bsp_reconciled"))
         missing_exotic_div = _has_missing_exotic_dividend(existing_settlement)
         needs_pos_repair = _needs_position_or_false_void_repair(race, existing_settlement)
+        needs_full_field_tail = already_settled and _needs_full_field_tail_refresh(race, now_utc)
+        needs_protest_check = already_settled and _needs_protest_recheck(race, now_utc)
         needs_sp_backfill = already_settled and within_48h and _needs_tote_sp_backfill(existing_settlement)
         existing_fsp = race.get("final_sp_by_runner") or {}
         wa_rn = str((existing_settlement.get("win_all") or {}).get("runner_number") or "")
@@ -401,7 +450,8 @@ def run_settlement_for_date(
         # Re-process if:
         # 1) Not settled yet (and not already marked Abandoned) and either recovered post-jump or past jump time, OR
         # 2) Settled within the past 48h and missing an exotic dividend / needs false-void or full-position refresh / missing late tote_sp, OR
-        # 3) Settled within the past 48h and Betfair BSP CSV is now available.
+        # 3) Settled within 2h and needs bounded full-field tail refresh (len(results) < active_runners) or protest resolution re-check, OR
+        # 4) Settled within the past 48h and Betfair BSP CSV is now available.
         needs_fetch = (
             (
                 not already_settled
@@ -412,6 +462,8 @@ def run_settlement_for_date(
                 )
             )
             or (within_48h and (missing_exotic_div or needs_pos_repair))
+            or needs_full_field_tail
+            or needs_protest_check
             or (needs_sp_backfill and not has_stored_sp_for_catchup)
         )
         needs_bsp_enrich = (already_settled and within_48h and not bsp_reconciled and bool(bsp_lookup))
@@ -435,14 +487,28 @@ def run_settlement_for_date(
 
         post_race_runners_by_num: Dict[int, Dict[str, Any]] = {}
         final_sp_by_runner: Dict[str, float] = dict(race.get("final_sp_by_runner") or {})
+        final_place_sp_by_runner: Dict[str, float] = dict(race.get("final_place_sp_by_runner") or {})
         official_substitute = race.get("official_substitute")
         final_track_condition = race.get("final_track_condition")
+        protest_lodged = bool(race.get("protest_lodged"))
+        protest_upheld = bool(race.get("protest_upheld"))
+        protest_summary = str(race.get("protest_summary") or "")
+        relegated_numbers = list(race.get("relegated_numbers") or [])
+        promoted_numbers = list(race.get("promoted_numbers") or [])
         if needs_fetch:
             try:
                 ev = ladbrokes.fetch_race_event(race["race_id"])
                 results = ev.get("results") or []
                 dividends = ev.get("dividends") or {}
                 status = ev.get("status") or status
+                protest_lodged = bool(ev.get("protest_lodged"))
+                protest_upheld = bool(ev.get("protest_upheld"))
+                if ev.get("protest_summary"):
+                    protest_summary = str(ev["protest_summary"]).strip()
+                if ev.get("relegated_numbers"):
+                    relegated_numbers = list(ev["relegated_numbers"])
+                if ev.get("promoted_numbers"):
+                    promoted_numbers = list(ev["promoted_numbers"])
                 if ev.get("track_condition"):
                     final_track_condition = str(ev["track_condition"]).strip()
                 if ev.get("official_substitute"):
@@ -460,6 +526,9 @@ def run_settlement_for_date(
                             sp_val = flucs[-1]
                         if sp_val > 1.0:
                             final_sp_by_runner[str(lr_num)] = round(sp_val, 2)
+                        psp_val = float(lr.get("live_place") or 0.0)
+                        if psp_val > 1.0:
+                            final_place_sp_by_runner[str(lr_num)] = round(psp_val, 2)
             except Exception as exc:
                 logger.error("Failed fetching post-race results for %s: %s", race["race_id"], exc)
                 by_meeting[slug].append(race)
@@ -479,7 +548,34 @@ def run_settlement_for_date(
             by_meeting[slug].append(race)
             continue
 
-        if not results or status.lower() not in ("final", "paying", "closed", "settled"):
+        # Protest safety gate: require official Final / Paying / Settled status (never settle on Interim or Closed
+        # while a protest may still be lodged/unresolved).
+        if not results or status.lower() not in ("final", "paying", "settled"):
+            if protest_lodged and not already_settled:
+                store.set_doc(
+                    "races",
+                    race["race_id"],
+                    {
+                        "protest_lodged": True,
+                        "protest_summary": protest_summary,
+                        "updated_at": now_utc.isoformat(),
+                    },
+                    merge=True,
+                )
+            by_meeting[slug].append(race)
+            continue
+
+        if protest_lodged and not protest_upheld and status.lower() not in ("paying", "settled"):
+            store.set_doc(
+                "races",
+                race["race_id"],
+                {
+                    "protest_lodged": True,
+                    "protest_summary": protest_summary,
+                    "updated_at": now_utc.isoformat(),
+                },
+                merge=True,
+            )
             by_meeting[slug].append(race)
             continue
 
@@ -495,6 +591,9 @@ def run_settlement_for_date(
 
         race_for_settle = {
             **race,
+            "protest_lodged": protest_lodged,
+            "protest_upheld": protest_upheld,
+            "protest_summary": protest_summary,
             **({"final_track_condition": final_track_condition} if final_track_condition else {}),
         }
         effective_bsp_lookup = _merge_existing_bsp_lookup(race, existing_settlement, bsp_lookup)
@@ -506,6 +605,7 @@ def run_settlement_for_date(
             scratched_numbers=scratched_numbers,
             top_fluc_by_runner=top_fluc_by_runner,
             final_sp_by_runner=final_sp_by_runner,
+            final_place_sp_by_runner=final_place_sp_by_runner,
         )
         now_iso = datetime.now(timezone.utc).isoformat()
         settlement_doc["settled_at"] = race.get("settled_at") or now_iso
@@ -520,19 +620,39 @@ def run_settlement_for_date(
             "dividends": dividends,
             "scratched_numbers": sorted(scratched_numbers),
             "final_sp_by_runner": final_sp_by_runner,
+            "final_place_sp_by_runner": final_place_sp_by_runner,
             "official_substitute": official_substitute,
+            "protest_lodged": protest_lodged,
+            "protest_upheld": protest_upheld,
+            "protest_summary": protest_summary,
+            "relegated_numbers": relegated_numbers,
+            "promoted_numbers": promoted_numbers,
             "settlement": settlement_doc,
             "settled": True,
             "settled_at": settlement_doc["settled_at"],
             "updated_at": now_iso,
         }
+        if needs_full_field_tail:
+            race_update["full_field_refresh_attempts"] = int(race.get("full_field_refresh_attempts") or 0) + 1
         if final_track_condition:
             race_update["final_track_condition"] = final_track_condition
         if did_renorm:
             race_update["scored_runners"] = renorm_scored
+            # Filter late-scratched runners out of `top_10` so Top 4 never displays a scratched horse (e.g. Gosford R7 #12)
+            existing_top10 = race.get("top_10") or []
+            if existing_top10:
+                filtered_top10 = [
+                    item
+                    for item in existing_top10
+                    if isinstance(item, dict) and int(item.get("runner_number") or 0) not in scratched_numbers
+                ]
+                for idx_t, item in enumerate(filtered_top10, start=1):
+                    item["rank"] = idx_t
+                race_update["top_10"] = filtered_top10
         store.set_doc("races", race["race_id"], race_update, merge=True)
         store.set_doc("settlements", settlement_doc["settlement_id"], settlement_doc, merge=True)
         settled_updates += 1
+        written_settlements.append(settlement_doc)
 
         by_meeting[slug].append({**race, **race_update})
 
@@ -592,16 +712,18 @@ def run_settlement_for_date(
         meeting_bias = compute_meeting_bias(settled_m_races)
         # Include any leg that completed pre-jump OR morning Gemini baseline analysis
         analyzed_m_races = [r for r in m_races_sorted if r.get("pre_jump_analyzed") or r.get("baseline_analyzed")]
-        quaddie_settlement = settle_meeting_quaddie(meeting, analyzed_m_races)
+        multis_settlement = settle_meeting_multis(meeting, analyzed_m_races)
 
         update_m: Dict[str, Any] = {
             "meeting_bias": meeting_bias,
             "updated_at": now_bias_iso,
         }
-        if quaddie_settlement:
-            quaddie_settlement["settled_at"] = update_m["updated_at"]
-            update_m["quaddie_settlement"] = quaddie_settlement
-            store.set_doc("settlements", quaddie_settlement["settlement_id"], quaddie_settlement, merge=True)
+        if multis_settlement:
+            multis_settlement["settled_at"] = update_m["updated_at"]
+            update_m["quaddie_settlement"] = multis_settlement
+            update_m["multis_settlement"] = multis_settlement
+            store.set_doc("settlements", multis_settlement["settlement_id"], multis_settlement, merge=True)
+            written_settlements.append(multis_settlement)
 
         store.set_doc("meetings", meeting_doc_id, update_m, merge=True)
 
@@ -650,16 +772,58 @@ def run_settlement_for_date(
         "bsp_cdn_blocked": bsp_cdn_blocked,
         "bsp_skipped_after_403": bsp_skipped_after_403,
         "sp_coverage": sp_coverage,
+        "updated_races": in_memory_date_races,
+        "updated_settlements": written_settlements,
     }
 
 
-def _log_coverage_audit(store: FirestoreStore) -> None:
-    """Log compact global coverage audit (Tracked Races Settled, Quaddies Settled, Missing count)."""
-    races = store.list_collection("races")
+def _log_coverage_audit(
+    store: FirestoreStore,
+    extra_races: Optional[List[Dict[str, Any]]] = None,
+    extra_settlements: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """Log compact global coverage audit (Tracked Races Settled, Quaddies Settled, Missing count).
+
+    Merges any same-tick in-memory `extra_races` / `extra_settlements` without extra Firestore reads
+    so freshly settled docs are always reflected accurately in the audit summary.
+    """
+    races = list(store.list_collection("races"))
     meetings = store.list_collection("meetings")
-    settlements = store.list_collection("settlements")
+    settlements = list(store.list_collection("settlements"))
+
+    if extra_races:
+        race_idx = {str(r.get("race_id")): i for i, r in enumerate(races) if isinstance(r, dict) and r.get("race_id")}
+        for er in extra_races:
+            if not isinstance(er, dict) or not er.get("race_id"):
+                continue
+            rid = str(er["race_id"])
+            if rid in race_idx:
+                races[race_idx[rid]] = {**races[race_idx[rid]], **er}
+            else:
+                race_idx[rid] = len(races)
+                races.append(er)
+
+    if extra_settlements:
+        settle_idx = {
+            str(s.get("settlement_id")): i
+            for i, s in enumerate(settlements)
+            if isinstance(s, dict) and s.get("settlement_id")
+        }
+        for es in extra_settlements:
+            if not isinstance(es, dict) or not es.get("settlement_id"):
+                continue
+            sid = str(es["settlement_id"])
+            if sid in settle_idx:
+                settlements[settle_idx[sid]] = {**settlements[settle_idx[sid]], **es}
+            else:
+                settle_idx[sid] = len(settlements)
+                settlements.append(es)
     settled_race_ids = {s.get("race_id") for s in settlements if s.get("kind") == "race" and s.get("race_id")}
-    settled_q_keys = {f"{s.get('date')}_{s.get('meeting_slug')}" for s in settlements if s.get("kind") == "quaddie"}
+    settled_q_keys = {
+        f"{s.get('date')}_{s.get('meeting_slug')}"
+        for s in settlements
+        if s.get("kind") in ("quaddie", "meeting_multis") and s.get("quaddie") is not None
+    }
 
     tracked_finished = 0
     tracked_settled = 0
@@ -759,8 +923,13 @@ def main() -> None:
         dates = [(today - timedelta(days=offset)).strftime("%Y-%m-%d") for offset in range(4)]
 
     betfair = BetfairBspSource(http)
+    tick_races: List[Dict[str, Any]] = []
+    tick_settlements: List[Dict[str, Any]] = []
     for d in dates:
-        run_settlement_for_date(d, store=store, http=http, betfair=betfair)
+        res = run_settlement_for_date(d, store=store, http=http, betfair=betfair)
+        if isinstance(res, dict):
+            tick_races.extend(res.get("updated_races") or [])
+            tick_settlements.extend(res.get("updated_settlements") or [])
 
     bsp_meta = betfair.telemetry_summary()
     logger.info(
@@ -772,7 +941,7 @@ def main() -> None:
     )
 
     if args.audit:
-        _log_coverage_audit(store)
+        _log_coverage_audit(store, extra_races=tick_races, extra_settlements=tick_settlements)
 
 
 if __name__ == "__main__":

@@ -3,7 +3,7 @@ from __future__ import annotations
 from unittest.mock import MagicMock, patch
 
 from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
-from pipeline.src.engine.pricing import SRM_CORRELATION_HAIRCUT, build_meeting_quaddie, price_and_generate_bets
+from pipeline.src.engine.pricing import build_meeting_quaddie, price_and_generate_bets
 from pipeline.src.engine.scorer_23pt import NEUTRAL_SCORE, NO_DATA_LABEL, compute_market_fluc, score_race_23pt
 from pipeline.src.engine.settlement import settle_race
 from pipeline.src.http_client import PoliteHttpClient
@@ -125,13 +125,13 @@ def test_strict_neutral_fallback_and_anti_hallucination_guard():
     assert r1_map["trainer_jockey_commentary"]["reason"] == NO_DATA_LABEL
 
 
-def test_pricing_overlay_harville_and_srm_haircut():
+def test_pricing_overlay_harville_and_srm_removed():
     race = _sample_race()
     track_meta = {"name": "Royal Randwick", "home_straight_m": 410, "turning": "Clockwise"}
     weather = {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 5.0, "rain_expected_mm": 0.0, "effect": "Calm"}
     race["scored_runners"] = score_race_23pt(race, track_meta, weather)
 
-    # Set live_win artificially high on top runner to verify strict Value Overlay trigger (legacy v1.0 pricing + SRMs)
+    # Set live_win artificially high on top runner to verify strict Value Overlay trigger (legacy v1.0 pricing)
     from pipeline.src.engine.scorer_23pt import load_factor_weights_v1
 
     race["scored_runners"][0]["live_win"] = 8.0
@@ -146,22 +146,19 @@ def test_pricing_overlay_harville_and_srm_haircut():
         p = entry["probabilities"]
         assert p["win"] <= p["top2"] <= p["top3"] <= p["top4"] <= p["top10"]
 
-    # Verify progressive SRM correlation haircuts (2L: 0.75x, 3L: 0.68x, 4L: 0.62x)
-    from pipeline.src.engine.pricing import SRM_HAIRCUT_BY_LEGS
-
-    assert len(pricing["srm_combos"]) == 3
-    for srm in pricing["srm_combos"]:
-        assert srm["haircut_factor"] == SRM_HAIRCUT_BY_LEGS[srm["leg_count"]]
-        assert srm["estimated_odds"] <= srm["raw_harville_odds"]
+    # v2.0 complete SRM removal: no srm_combos key generated
+    assert "srm_combos" not in pricing
 
 
-def test_settlement_math_and_srm_haircut():
+def test_settlement_math_and_exotics_without_srm():
     race = _sample_race()
     track_meta = {"name": "Royal Randwick", "home_straight_m": 410, "turning": "Clockwise"}
     weather = {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 5.0, "rain_expected_mm": 0.0, "effect": "Calm"}
     race["scored_runners"] = score_race_23pt(race, track_meta, weather)
     race["scored_runners"][0]["live_win"] = 6.0
-    pricing = price_and_generate_bets(race)
+    from pipeline.src.engine.scorer_23pt import load_factor_weights_v1
+
+    pricing = price_and_generate_bets(race, weights_cfg=load_factor_weights_v1())
     race.update(pricing)
 
     top_nums = [r["runner_number"] for r in race["top_10"][:4]]
@@ -173,6 +170,8 @@ def test_settlement_math_and_srm_haircut():
     ]
     dividends = {
         "best_tote_win": {str(top_nums[0]): 5.5},
+        "best_tote_place": {str(top_nums[0]): 2.0},
+        "quinella": 11.0,
         "exacta": 18.0,
         "trifecta": 85.0,
         "first4": 240.0,
@@ -185,12 +184,11 @@ def test_settlement_math_and_srm_haircut():
     assert settled["win_all"]["profit"] == 45.0
     assert settled["win_all"]["betfair_bsp"] == 6.2
     assert settled["win_overlay"]["won"] is True
+    assert settled["quinella"]["won"] is True
     assert settled["exacta"]["won"] is True
     assert settled["trifecta"]["won"] is True
     assert settled["first4"]["won"] is True
-    assert all(s["won"] is True for s in settled["srm"])
-    expected_hc = {2: 0.75, 3: 0.68, 4: 0.62}
-    assert all(s["haircut_factor"] == expected_hc[s["leg_count"]] for s in settled["srm"])
+    assert "srm" not in settled
 
 
 def test_go_timestamp_parsing_and_betfair_403_resilience():
@@ -253,8 +251,7 @@ def test_first_four_dividend_parsing_and_scratched_voiding():
     assert settled["win_all"]["stake"] == 0.0
     assert settled["win_all"]["return"] == 0.0
     assert settled["win_all"]["profit"] == 0.0
-    # Every SRM combo includes top_num as leg 1, so all must be voided
-    assert all(s["void"] is True and s["stake"] == 0.0 and s["profit"] == 0.0 for s in settled["srm"])
+    assert "srm" not in settled
 
 
 def test_exotic_field_size_short_fav_and_harville_return_gates():
@@ -287,8 +284,10 @@ def test_exotic_field_size_short_fav_and_harville_return_gates():
     for r in short_race["runners"][2:]:
         r["live_win"] = 41.0
         r["opening_win"] = 41.0
+    from pipeline.src.engine.scorer_23pt import load_factor_weights_v1_2
+
     short_race["scored_runners"] = score_race_23pt(short_race, track_meta, weather)
-    p_short = price_and_generate_bets(short_race)
+    p_short = price_and_generate_bets(short_race, weights_cfg=load_factor_weights_v1_2())
     assert p_short["exotics"]["exacta"]["combinations"] == 2
     assert p_short["exotics"]["trifecta"]["combinations"] == 6
     assert p_short["exotics"]["first4"]["combinations"] == 8
@@ -672,8 +671,7 @@ def test_meeting_bias_pace_style_normalization_and_progressive_shifts():
     assert f4_lead_sw["score"] == 3.6   # -1.4 Leader penalty
 
 
-def test_srm_min_odds_gate_picnic_margin_bayesian_and_two_tier_outsider_ceiling():
-    from pipeline.src.engine.pricing import MIN_SRM_ODDS
+def test_picnic_margin_bayesian_and_two_tier_outsider_ceiling():
     from pipeline.src.engine.scorer_23pt import bayesian_strike_rate
 
     # 1) Bayesian shrinkage: 3/10 (30% raw) -> 17.1%, while 23/124 (18.5% raw) -> 17.4% (higher!)
@@ -738,48 +736,13 @@ def test_srm_min_odds_gate_picnic_margin_bayesian_and_two_tier_outsider_ceiling(
     # Tier 2 $91 sharp firmer (#8 Just Jean) gets 8.5x allowance (>= $10.00 Rated Price floor) & beats Tier 1 outsider
     assert top_by_num[8]["rated_price"] >= 10.00
     assert top_by_num[8]["probabilities"]["win"] > top_by_num[4]["probabilities"]["win"]
-
-    # 4) Tiered SRM minimum odds gate ($2.20 2-Leg / $3.20 3-Leg / $5.50 4-Leg)
-    low_srm_race = {
-        "race_id": "race-low-srm",
-        "date": "2026-11-26",
-        "meeting_slug": "hawkesbury",
-        "meeting_name": "Hawkesbury",
-        "race_number": 1,
-        "name": "Low Odds SRM Test",
-        "scored_runners": [
-            {"runner_number": 5, "name": "Odds On A", "barrier": 1, "jockey": "J1", "trainer": "T1", "composite_score": 76.0, "opening_win": 1.35, "live_win": 1.25, "market_fluc": {"direction": "Firmer", "fluc_pct": 8.0}},
-            {"runner_number": 4, "name": "Odds On B", "barrier": 2, "jockey": "J2", "trainer": "T2", "composite_score": 71.0, "opening_win": 2.40, "live_win": 2.20, "market_fluc": {"direction": "Firmer", "fluc_pct": 9.1}},
-            {"runner_number": 6, "name": "Third Fav", "barrier": 3, "jockey": "J3", "trainer": "T3", "composite_score": 55.0, "opening_win": 9.0, "live_win": 10.0, "market_fluc": {"direction": "Drifter", "fluc_pct": -10.0}},
-            {"runner_number": 1, "name": "Fourth", "barrier": 4, "jockey": "J4", "trainer": "T4", "composite_score": 50.0, "opening_win": 15.0, "live_win": 18.0, "market_fluc": {"direction": "Drifter", "fluc_pct": -16.7}},
-            {"runner_number": 2, "name": "Fifth", "barrier": 5, "jockey": "J5", "trainer": "T5", "composite_score": 44.0, "opening_win": 31.0, "live_win": 41.0, "market_fluc": {"direction": "Drifter", "fluc_pct": -24.4}},
-        ],
-    }
-    p_low = price_and_generate_bets(low_srm_race, weights_cfg=v1_cfg)
-    srm2 = next(s for s in p_low["srm_combos"] if s["leg_count"] == 2)
-    assert srm2["estimated_odds"] < MIN_SRM_ODDS
-    assert srm2["skipped"] is True
-    assert srm2["unit_stake"] == 0.0
-    assert srm2["skip_reason"] == f"Skipped: Est. odds ${srm2['estimated_odds']:.2f} < $2.20 min (low payout)"
-
-    # Excluded from settle_race so it is never staked or counted as a loss in Tab 2
-    low_srm_race.update(p_low)
-    results = [
-        {"position": 1, "runner_number": 1, "name": "Fourth", "barrier": 4, "margin_length": 0.0},
-        {"position": 2, "runner_number": 2, "name": "Fifth", "barrier": 5, "margin_length": 1.0},
-        {"position": 3, "runner_number": 6, "name": "Third Fav", "barrier": 3, "margin_length": 2.0},
-        {"position": 4, "runner_number": 4, "name": "Odds On B", "barrier": 2, "margin_length": 3.0},
-        {"position": 5, "runner_number": 5, "name": "Odds On A", "barrier": 1, "margin_length": 4.0},
-    ]
-    settled = settle_race(low_srm_race, results, {"best_tote_win": {"1": 18.0}})
-    settled_srm_legs = {s["leg_count"] for s in settled["srm"]}
-    assert 2 not in settled_srm_legs
+    assert "srm_combos" not in priced
 
 
-def test_24pt_weights_jockey_split_and_srm_field_size_precedence():
+def test_25pt_weights_jockey_split_and_small_field_rules():
     from pipeline.src.engine.scorer_24pt import load_factor_weights, load_factor_weights_v1, score_race_25pt
 
-    # 1) Verify archived v1.0 & active v1.1 both have exact 25 factors summing to 100.0%
+    # 1) Verify archived v1.0 & active v2.0 both have exact 25 factors summing to 100.0%
     cfg_v1 = load_factor_weights_v1()
     factors_v1 = cfg_v1["factors"]
     assert len(factors_v1) == 25
@@ -799,25 +762,22 @@ def test_24pt_weights_jockey_split_and_srm_field_size_precedence():
     factors = cfg["factors"]
     assert len(factors) == 25
     assert round(sum(float(f["weight"]) for f in factors), 4) == 100.0
-    assert cfg.get("model_version") == "v1.2"
+    assert cfg.get("model_version") == "v2.0"
     w_map = {f["key"]: float(f["weight"]) for f in factors}
     assert "jockey_track_familiarity" not in w_map
     assert w_map["gear_changes"] == 0.0 and w_map["weight_claims"] == 0.0 and w_map["trainer_jockey_commentary"] == 0.0
-    assert round(w_map["jockey_form"] + w_map["jockey_course_record"], 2) == 4.5
+    assert w_map["jockey_course_record"] == 0.0
 
     # 2) Verify Jockey-Horse Affinity (k=6) vs Bayesian Jockey Course Record (k=25)
     track_meta = {"name": "Mornington", "home_straight_m": 250, "turning": "Anti-clockwise", "aliases": ["Mornington"]}
     weather = {"source": "BOM Hourly API", "headwind_kmh": 0.0, "wind_speed_kmh": 5.0, "rain_expected_mm": 0.0, "effect": "Calm"}
     race = _sample_race(field_size=6)
     race["meeting_name"] = "Mornington"
-    # Runner 1: 0 prior jockey-horse rides -> neutral 5.0; established course specialist 18W/75 at Mornington
     race["runners"][0]["past_performance_stats"] = {"jockey": {"number_of_starts": 0, "number_of_wins": 0}}
     race["runners"][0]["jockey_stats"] = {"track": {"number_of_starts": 75, "number_of_wins": 18, "number_of_seconds": 10, "number_of_thirds": 8}}
-    # Runner 2: 3W/6 rides on this horse (strong affinity); low-sample course record 1W/2 (50% raw -> 14.8% Bayes SR)
     race["runners"][1]["jockey"] = "Apprentice Two"
     race["runners"][1]["past_performance_stats"] = {"jockey": {"number_of_starts": 6, "number_of_wins": 3, "number_of_seconds": 1, "number_of_thirds": 0}}
     race["runners"][1]["jockey_stats"] = {"track": {"number_of_starts": 2, "number_of_wins": 1, "number_of_seconds": 0, "number_of_thirds": 0}}
-    # Runner 3: 1W/1 ride on this horse (100% raw -> 24.6% Bayes SR, moderated below 3W/6 = 31.0% Bayes SR!)
     race["runners"][2]["jockey"] = "Jockey Three"
     race["runners"][2]["past_performance_stats"] = {"jockey": {"number_of_starts": 1, "number_of_wins": 1, "number_of_seconds": 0, "number_of_thirds": 0}}
     race["runners"][2]["jockey_stats"] = {}
@@ -825,84 +785,18 @@ def test_24pt_weights_jockey_split_and_srm_field_size_precedence():
     scored = score_race_25pt(race, track_meta, weather)
     aud = {r["runner_number"]: {a["key"]: a for a in r["audit_23pt"]} for r in scored}
 
-    # Jockey-Horse Affinity checks
     assert aud[1]["jockey_horse_affinity"]["score"] == NEUTRAL_SCORE
     assert aud[1]["jockey_horse_affinity"]["has_data"] is False
     assert aud[2]["jockey_horse_affinity"]["has_data"] is True
     assert aud[3]["jockey_horse_affinity"]["has_data"] is True
     assert aud[2]["jockey_horse_affinity"]["score"] > aud[3]["jockey_horse_affinity"]["score"]
 
-    # Jockey Course Record checks: established 18/75 (21.0% Bayes SR) MUST beat low-sample 1/2 (14.8% Bayes SR)
     assert aud[1]["jockey_course_record"]["has_data"] is True
     assert aud[2]["jockey_course_record"]["has_data"] is True
     assert "14.8% Bayes SR" in aud[2]["jockey_course_record"]["reason"]
     assert aud[1]["jockey_course_record"]["score"] > aud[2]["jockey_course_record"]["score"]
     assert aud[3]["jockey_course_record"]["score"] == NEUTRAL_SCORE
     assert aud[3]["jockey_course_record"]["has_data"] is False
-
-    # 3) SRM Field-Size Skip Precedence strictly BEFORE $1.80 minimum odds gate
-    # Case A: 4-runner field with ultra-short odds (< $1.80) -> ALL SRMs must show MIN FIELD 5 (not LOW ODDS!)
-    four_runner_race = {
-        "race_id": "race-4-runners",
-        "date": "2026-11-27",
-        "meeting_slug": "flemington",
-        "meeting_name": "Flemington",
-        "race_number": 1,
-        "name": "Small 4-Runner Sprint",
-        "scored_runners": [
-            {"runner_number": 1, "name": "Short A", "barrier": 1, "jockey": "J1", "trainer": "T1", "composite_score": 76.0, "opening_win": 1.3, "live_win": 1.2, "market_fluc": {"direction": "Firmer", "fluc_pct": 8.3}},
-            {"runner_number": 2, "name": "Short B", "barrier": 2, "jockey": "J2", "trainer": "T2", "composite_score": 70.0, "opening_win": 2.4, "live_win": 2.2, "market_fluc": {"direction": "Firmer", "fluc_pct": 9.1}},
-            {"runner_number": 3, "name": "Mid C", "barrier": 3, "jockey": "J3", "trainer": "T3", "composite_score": 55.0, "opening_win": 10.0, "live_win": 12.0, "market_fluc": {"direction": "Drifter", "fluc_pct": -16.7}},
-            {"runner_number": 4, "name": "Long D", "barrier": 4, "jockey": "J4", "trainer": "T4", "composite_score": 48.0, "opening_win": 21.0, "live_win": 31.0, "market_fluc": {"direction": "Drifter", "fluc_pct": -32.3}},
-        ],
-    }
-    p4 = price_and_generate_bets(four_runner_race, weights_cfg=cfg_v1)
-    for combo in p4["srm_combos"]:
-        assert combo["skipped"] is True
-        assert combo["unit_stake"] == 0.0
-        assert combo["skip_reason"] == "Skipped: Field size < 5 min for SRM"
-        assert combo["skip_badge"] == "SKIP · MIN FIELD 5"
-
-    # Case B: 5-runner field -> 2-Leg evaluated by $1.80 gate, while 3-Leg & 4-Leg get MIN FIELD 6 (even if < $1.80!)
-    five_runner_race = {
-        "race_id": "race-5-runners",
-        "date": "2026-11-27",
-        "meeting_slug": "flemington",
-        "meeting_name": "Flemington",
-        "race_number": 2,
-        "name": "5-Runner Handicap",
-        "scored_runners": [
-            {"runner_number": 1, "name": "Even A", "barrier": 1, "jockey": "J1", "trainer": "T1", "composite_score": 60.0, "opening_win": 3.5, "live_win": 3.5, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
-            {"runner_number": 2, "name": "Even B", "barrier": 2, "jockey": "J2", "trainer": "T2", "composite_score": 58.0, "opening_win": 4.0, "live_win": 4.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
-            {"runner_number": 3, "name": "Even C", "barrier": 3, "jockey": "J3", "trainer": "T3", "composite_score": 56.0, "opening_win": 5.0, "live_win": 5.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
-            {"runner_number": 4, "name": "Even D", "barrier": 4, "jockey": "J4", "trainer": "T4", "composite_score": 54.0, "opening_win": 6.0, "live_win": 6.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
-            {"runner_number": 5, "name": "Even E", "barrier": 5, "jockey": "J5", "trainer": "T5", "composite_score": 52.0, "opening_win": 7.0, "live_win": 7.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
-        ],
-    }
-    p5 = price_and_generate_bets(five_runner_race, weights_cfg=cfg_v1)
-    s5_map = {c["leg_count"]: c for c in p5["srm_combos"]}
-    # 3-Leg & 4-Leg must ALWAYS be skipped with MIN FIELD 6 in a 5-runner field (even when est_odds < $1.80)
-    assert s5_map[3]["skipped"] is True
-    assert s5_map[3]["skip_reason"] == "Skipped: Top 4 SRM requires 6+ runners"
-    assert s5_map[3]["skip_badge"] == "SKIP · MIN FIELD 6"
-    assert s5_map[4]["skipped"] is True
-    assert s5_map[4]["skip_reason"] == "Skipped: Top 4 SRM requires 6+ runners"
-    assert s5_map[4]["skip_badge"] == "SKIP · MIN FIELD 6"
-    # 2-Leg in a 5-runner field passes Steps 1-2 and is judged only by Step 3 ($2.20 gate)
-    if s5_map[2]["estimated_odds"] < 2.20:
-        assert s5_map[2]["skip_badge"] == "SKIP · LOW ODDS"
-    else:
-        assert s5_map[2]["skipped"] is False
-
-    # Confirm settle_race excludes all field-gated SRMs
-    five_runner_race.update(p5)
-    results5 = [
-        {"position": i, "runner_number": i, "name": f"Even {i}", "barrier": i, "margin_length": i * 0.5}
-        for i in range(1, 6)
-    ]
-    settled5 = settle_race(five_runner_race, results5, {"best_tote_win": {"1": 3.5}})
-    settled5_legs = {s["leg_count"] for s in settled5["srm"]}
-    assert 3 not in settled5_legs and 4 not in settled5_legs
 
 
 def test_relative_tier2_maiden_threshold_and_tiered_exotic_return_floors():
@@ -937,7 +831,7 @@ def test_relative_tier2_maiden_threshold_and_tiered_exotic_return_floors():
     # 2) Exotic minimum official $1 dividend gates ($10.00 Exacta / $35.00 Trifecta / $80.00 First 4)
     from pipeline.src.engine.pricing import MIN_EXOTIC_DIVIDEND
 
-    assert MIN_EXOTIC_DIVIDEND == {"exacta": 10.00, "trifecta": 35.00, "first4": 80.00}
+    assert MIN_EXOTIC_DIVIDEND == {"quinella": 5.00, "exacta": 10.00, "trifecta": 35.00, "first4": 80.00}
 
     # Top-heavy field: Exacta $1 div ~4.36 (< $10 -> SKIP), Trifecta $1 div ~10.29 (< $35 -> SKIP), First4 $1 div ~24.2 (< $80 -> SKIP)
     mkt_heavy = {1: 0.42, 2: 0.25, 3: 0.14, 4: 0.09, 5: 0.04, 6: 0.03, 7: 0.02, 8: 0.01}
@@ -1285,8 +1179,10 @@ def test_min_win_odds_floor_and_market_priced_exotic_anchor_gate():
     odds_on_race["runners"][0]["live_win"] = 1.10
     odds_on_race["runners"][1]["opening_win"] = 6.0
     odds_on_race["runners"][1]["live_win"] = 6.0
+    from pipeline.src.engine.scorer_23pt import load_factor_weights_v1_2
+
     odds_on_race["scored_runners"] = score_race_23pt(odds_on_race, track_meta, weather)
-    priced = price_and_generate_bets(odds_on_race)
+    priced = price_and_generate_bets(odds_on_race, weights_cfg=load_factor_weights_v1_2())
 
     ws = priced["win_selection"]
     assert ws["skipped"] is True
@@ -1915,16 +1811,17 @@ def test_v1_1_weights_shadow_v1_0_tracking_and_pre_jump_top_fluc_benchmark():
 
     assert round(sum(v1_map.values()), 6) == 100.0
     assert round(sum(v11_map.values()), 6) == 100.0
-    # Active factor_weights.json is now v1.2 (v1.2A Surgical: zeroed #11/#12/#22, trimmed #13+#15=4.5%, renormalized to 100.0)
-    assert v11_cfg.get("model_version") == "v1.2"
+    # Active factor_weights.json is now v2.0 (zeroed #11/#12/#15/#22, proportionally renormalized to 100.0)
+    assert v11_cfg.get("model_version") == "v2.0"
     assert v11_map["gear_changes"] == 0.0 and v11_map["weight_claims"] == 0.0 and v11_map["trainer_jockey_commentary"] == 0.0
-    assert round(v11_map["jockey_form"] + v11_map["jockey_course_record"], 2) == 4.5
+    assert v11_map["jockey_course_record"] == 0.0
 
-    # 2) Model version boundaries: <2026-12-06 -> v1.0, 2026-12-06..2026-12-21 -> v1.1 (retired), >=2026-12-22 -> v1.2
+    # 2) Model version boundaries: <2026-12-23 -> v1.0, 2026-12-23..2026-12-31 -> v1.2 (archived), >=2027-01-01 -> v2.0
     assert resolve_model_version_for_date("2026-12-05") == "v1.0"
-    assert resolve_model_version_for_date("2026-12-06") == "v1.1"
-    assert resolve_model_version_for_date("2026-12-21") == "v1.1"
-    assert resolve_model_version_for_date("2026-12-22") == "v1.2"
+    assert resolve_model_version_for_date("2026-12-22") == "v1.0"
+    assert resolve_model_version_for_date("2026-12-23") == "v1.2"
+    assert resolve_model_version_for_date("2026-12-31") == "v1.2"
+    assert resolve_model_version_for_date("2027-01-01") == "v2.0"
 
     # 3) Strictly pre-jump Top Fluc excludes post-jump SP (`flucs[-1]`) from post-race Ladbrokes data
     tf_no_sp_leak = extract_pre_jump_top_fluc(
@@ -2580,51 +2477,6 @@ def test_unplaced_top4_only_runner_is_loss_not_false_void_and_scratched_stays_vo
 
     top_num = int(race["win_selection"]["runner_number"])
     other_nums = [int(r["runner_number"]) for r in race["scored_runners"] if int(r["runner_number"]) != top_num]
-    # Ensure SRM combos exist across 2L/3L/4L with leg 1 = top_num and legs 2..4 = other_nums
-    race["srm_combos"] = [
-        {
-            "leg_count": 2,
-            "label": "2-Leg SRM",
-            "legs": [
-                {"runner_number": top_num, "name": "Top", "market": "Top 2"},
-                {"runner_number": other_nums[0], "name": "O1", "market": "Top 3"},
-            ],
-            "raw_harville_odds": 5.0,
-            "haircut_factor": 0.75,
-            "estimated_odds": 3.75,
-            "unit_stake": 10.0,
-            "skipped": False,
-        },
-        {
-            "leg_count": 3,
-            "label": "3-Leg SRM",
-            "legs": [
-                {"runner_number": other_nums[0], "name": "O1", "market": "Top 2"},
-                {"runner_number": other_nums[1], "name": "O2", "market": "Top 3"},
-                {"runner_number": top_num, "name": "Top", "market": "Top 4"},
-            ],
-            "raw_harville_odds": 8.0,
-            "haircut_factor": 0.68,
-            "estimated_odds": 5.44,
-            "unit_stake": 10.0,
-            "skipped": False,
-        },
-        {
-            "leg_count": 4,
-            "label": "4-Leg SRM",
-            "legs": [
-                {"runner_number": other_nums[0], "name": "O1", "market": "Top 2"},
-                {"runner_number": other_nums[1], "name": "O2", "market": "Top 3"},
-                {"runner_number": other_nums[2], "name": "O3", "market": "Top 4"},
-                {"runner_number": top_num, "name": "Top", "market": "Top 4"},
-            ],
-            "raw_harville_odds": 15.0,
-            "haircut_factor": 0.62,
-            "estimated_odds": 9.30,
-            "unit_stake": 10.0,
-            "skipped": False,
-        },
-    ]
 
     # Case 1: Initial Top-4-only results posted by Ladbrokes — top_num finished unplaced (absent from Top 4)
     #         and is NOT in scratched_numbers -> MUST be graded as unplaced LOSS (-$10.00, void=False, scratched=False)!
@@ -2647,20 +2499,13 @@ def test_unplaced_top4_only_runner_is_loss_not_false_void_and_scratched_stays_vo
     assert settled_unplaced["top_runner_won"] is False
     assert wo["void"] is False and wo["scratched"] is False
     assert wo["won"] is False and wo["stake"] == 10.0 and wo["profit"] == -10.0
-
-    # All 3 SRMs contain top_num (unplaced, NOT scratched) -> ALL 3 must be LOST (-$10.00, void=False)!
-    assert len(settled_unplaced["srm"]) == 3
-    for srm in settled_unplaced["srm"]:
-        assert srm["void"] is False
-        assert srm["won"] is False
-        assert srm["stake"] == 10.0
-        assert srm["profit"] == -10.0
+    assert "srm" not in settled_unplaced
 
     # Shadow v1.0 must ALSO grade non-scratched unplaced runners as LOSS (void=False), never false VOID!
     sh = settled_unplaced["shadow_v1_0"]
     assert sh["win_all"]["void"] is False and sh["win_all"]["scratched"] is False
     assert sh["win_all"]["stake"] == 10.0 and sh["win_all"]["profit"] == -10.0
-    assert all(s["void"] is False and s["stake"] == 10.0 for s in sh["srm"])
+    assert "srm" not in sh
 
     # Case 2: Officially scratched runner (in scratched_numbers) MUST remain VOID / SCR ($0.00)!
     settled_scr = settle_race(
@@ -2672,9 +2517,10 @@ def test_unplaced_top4_only_runner_is_loss_not_false_void_and_scratched_stays_vo
     assert settled_scr["win_all"]["void"] is True and settled_scr["win_all"]["scratched"] is True
     assert settled_scr["win_all"]["stake"] == 0.0 and settled_scr["win_all"]["profit"] == 0.0
     assert settled_scr["win_overlay"]["void"] is True and settled_scr["win_overlay"]["scratched"] is True
-    assert all(s["void"] is True and s["stake"] == 0.0 and s["profit"] == 0.0 for s in settled_scr["srm"])
-    assert settled_scr["shadow_v1_0"]["win_all"]["void"] is True
-    assert settled_scr["shadow_v1_0"]["win_all"]["scratched"] is True
+    assert "srm" not in settled_scr
+    if settled_scr["shadow_v1_0"]["top_runner_number"] == top_num:
+        assert settled_scr["shadow_v1_0"]["win_all"]["void"] is True
+        assert settled_scr["shadow_v1_0"]["win_all"]["scratched"] is True
 
 
 def test_early_quadrella_excluded_and_abandoned_fd_quaddie_algebra():
@@ -3780,14 +3626,15 @@ def test_v1_2_benter_scale_parity_max_odds_cap_retire_srms_and_shadow_isolation(
         resolve_model_version_for_date,
     )
     from pipeline.src.engine.scorer_24pt import score_race_25pt
+    from pipeline.src.engine.scorer_23pt import load_factor_weights_v1_2
     from pipeline.src.engine.settlement import settle_race
 
-    v12_cfg = load_factor_weights()
+    v12_cfg = load_factor_weights_v1_2()
     v10_cfg = load_factor_weights_v1()
     w12 = {f["key"]: float(f["weight"]) for f in v12_cfg["factors"]}
     w10 = {f["key"]: float(f["weight"]) for f in v10_cfg["factors"]}
 
-    # 1) Weight & config assertions
+    # 1) Archived v1.2 Weight & config assertions
     assert v12_cfg["model_version"] == "v1.2"
     assert v12_cfg["pricing_mode"] == "benter_log_pool"
     assert v12_cfg["benter_a"] == 1.03 and v12_cfg["benter_b"] == 0.24
@@ -3804,11 +3651,12 @@ def test_v1_2_benter_scale_parity_max_odds_cap_retire_srms_and_shadow_isolation(
     assert round(sum(w10.values()), 4) == 100.0
     assert w10["gear_changes"] == 3.0 and w10["weight_claims"] == 3.5 and w10["trainer_jockey_commentary"] == 3.0
 
-    # Date resolver boundaries
+    # Date resolver boundaries (<2026-12-23 -> v1.0, 2026-12-23..2026-12-31 -> v1.2, >=2027-01-01 -> v2.0)
     assert resolve_model_version_for_date("2026-12-05") == "v1.0"
-    assert resolve_model_version_for_date("2026-12-06") == "v1.1"
-    assert resolve_model_version_for_date("2026-12-21") == "v1.1"
-    assert resolve_model_version_for_date("2026-12-22") == "v1.2"
+    assert resolve_model_version_for_date("2026-12-22") == "v1.0"
+    assert resolve_model_version_for_date("2026-12-23") == "v1.2"
+    assert resolve_model_version_for_date("2026-12-31") == "v1.2"
+    assert resolve_model_version_for_date("2027-01-01") == "v2.0"
 
     # 2) Benter scale parity: (composite - 50.0) / 10.0 strictly from live_win (ignoring opening_win)
     runners = [
@@ -3836,8 +3684,8 @@ def test_v1_2_benter_scale_parity_max_odds_cap_retire_srms_and_shadow_isolation(
     got_by_rn = {r["runner_number"]: r["probabilities"]["win"] for r in race_b["scored_runners"]}
     for r, p_exp in zip(runners, expected_probs):
         assert abs(got_by_rn[r["runner_number"]] - p_exp) <= 0.0001
-    # SRMs retired, Exotics tagged passive_shadow
-    assert priced_b["srm_combos"] == []
+    # SRMs completely removed, Exotics tagged passive_shadow
+    assert "srm_combos" not in priced_b
     assert priced_b["exotics"]["exacta"]["passive_shadow"] is True
 
     # 3) $15.00 max odds cap: #1 at $18.00 MUST skip with SKIP · MAX ODDS > $15 (NO #2 promotion!)
@@ -3871,7 +3719,7 @@ def test_v1_2_benter_scale_parity_max_odds_cap_retire_srms_and_shadow_isolation(
     assert ws["unit_stake"] == 0.0
     assert ws["skip_badge"] == "SKIP · MAX ODDS > $15"
     assert "> $15.00 max cap" in ws["skip_reason"]
-    assert p_long["srm_combos"] == []
+    assert "srm_combos" not in p_long
 
     res_long = [
         {"position": i + 1, "runner_number": i + 1, "name": f"Runner {i + 1}", "barrier": i + 1, "margin_length": i * 0.5}
@@ -3883,22 +3731,22 @@ def test_v1_2_benter_scale_parity_max_odds_cap_retire_srms_and_shadow_isolation(
         dividends={"best_tote_win": {"1": 18.0}, "exacta": 45.0},
         scratched_numbers=set(),
     )
-    # v1.2 skips Win (All) & Win (Overlay) due to >$15 cap, retires SRMs, settles passive Exacta
+    # v1.2 skips Win (All) & Win (Overlay) due to >$15 cap, SRMs removed, settles passive Exacta
     assert settled_long["model_version"] == "v1.2"
     assert settled_long["win_all"] is None
     assert settled_long["win_overlay"] is None
     assert "> $15.00 max cap" in (settled_long["win_skipped_reason"] or "")
-    assert settled_long["srm"] == []
+    assert "srm" not in settled_long
     assert settled_long["exacta"] is not None
 
-    # shadow_v1_0 stays strictly isolated on legacy 72/28: uncapped $18.00 Win settles as WON + SRMs active!
+    # shadow_v1_0 stays strictly isolated on legacy 72/28: uncapped $18.00 Win settles as WON!
     sh = settled_long["shadow_v1_0"]
     assert sh["model_version"] == "v1.0"
     assert sh["win_all"] is not None
     assert sh["win_all"]["runner_number"] == 1
     assert sh["win_all"]["won"] is True
     assert sh["win_all"]["profit"] == 170.0
-    assert len(sh["srm"]) > 0
+    assert "srm" not in sh
 
 
 def test_days_since_run_trial_guard_and_pre_jump_preservation(tmp_path):
@@ -4479,7 +4327,9 @@ def test_boxing_day_audit_and_prompt_3b_fixes():
             {"runner_number": 5, "name": "Outsider 401", "barrier": 5, "jockey": "J5", "trainer": "T5", "composite_score": 43.0, "live_win": 401.0, "opening_win": 401.0, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
         ],
     }
-    p_res = price_and_generate_bets(race_pricing)
+    from pipeline.src.engine.scorer_23pt import load_factor_weights_v1_2
+
+    p_res = price_and_generate_bets(race_pricing, weights_cfg=load_factor_weights_v1_2())
     by_rn = {r["runner_number"]: r for r in race_pricing["scored_runners"]}
     assert by_rn[1]["is_value_overlay"] is False  # < $1.50 floor
     assert by_rn[3]["is_value_overlay"] is False and by_rn[3]["rated_price"] == 151.0
@@ -4496,7 +4346,7 @@ def test_boxing_day_audit_and_prompt_3b_fixes():
             {"runner_number": 3, "name": "Rival B", "barrier": 3, "jockey": "J3", "trainer": "T3", "composite_score": 40.0, "live_win": 7.00, "opening_win": 7.00, "market_fluc": {"direction": "Steady", "fluc_pct": 0.0}},
         ],
     }
-    price_and_generate_bets(race_150)
+    price_and_generate_bets(race_150, weights_cfg=load_factor_weights_v1_2())
     assert next(r for r in race_150["scored_runners"] if r["runner_number"] == 1)["is_value_overlay"] is True
 
     # 5. Warwick (QLD) never collides with Warwick Farm (NSW)

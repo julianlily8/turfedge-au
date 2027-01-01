@@ -55,21 +55,22 @@ export function HowRatingsWorkModal({ open, onClose }: HowRatingsWorkModalProps)
               Rated Prices vs. Market Odds
             </h3>
             <p className="mt-1">
-              Every runner on a racecard gets a <strong className="text-[var(--ink)]">Rated</strong> price built from
-              live betting markets adjusted for sectional speed, recent barrier trials, track and barrier draw
-              suitability, jockey and trainer form, stewards reports, pre-race media, and genuine market moves.
+              Every runner on a racecard gets a <strong className="text-[var(--ink)]">v2.0 Rated</strong> price built
+              by combining live no-vig market probabilities with our 19 active racing factors via a convex log-pool
+              (λ = 0.85) — covering sectional speed, recent trials, pace &amp; barrier geometry, track bias, jockey and
+              trainer form, stewards notes, preview media, and deduction-adjusted market moves.
             </p>
           </div>
 
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="rounded-md border border-[var(--hairline)] bg-[var(--surface-band)] p-3">
-              <div className="text-xs font-semibold text-[var(--ink)]">Top Picks</div>
+              <div className="text-xs font-semibold text-[var(--ink)]">Top Picks (No-Vig Edge &gt; 0%)</div>
               <p className="mt-1 text-xs text-[var(--ink-muted)]">
-                The top-rated runner in each race between{' '}
+                In <strong className="text-[var(--ink)]">v2.0</strong>, the Win pick is the runner between{' '}
                 <span className="tabular-nums font-medium text-[var(--ink)]">$1.50</span> and{' '}
-                <span className="tabular-nums font-medium text-[var(--ink)]">$15.00</span>. Longshots above{' '}
-                <span className="tabular-nums font-medium text-[var(--ink)]">$15.00</span> are labelled{' '}
-                <strong className="text-[var(--ink)]">Over $15 · Watch</strong> and excluded from unit staking.
+                <span className="tabular-nums font-medium text-[var(--ink)]">$15.00</span> with the highest positive{' '}
+                <strong className="text-[var(--ink)]">No-Vig Edge</strong>. When no runner qualifies, the race is
+                marked <strong className="text-[var(--ink)]">No overlay</strong> and skipped cleanly.
               </p>
             </div>
             <div className="rounded-md border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] p-3">
@@ -77,25 +78,26 @@ export function HowRatingsWorkModal({ open, onClose }: HowRatingsWorkModalProps)
               <p className="mt-1 text-xs text-[var(--ink-muted)]">
                 Because corporate bookmakers build roughly{' '}
                 <span className="tabular-nums font-medium text-[var(--ink)]">20–24%</span> margin into live odds,{' '}
-                <strong className="text-[var(--ink)]">+X.X% vs. fair</strong> compares Formline’s unclipped win chance
-                against the <strong className="text-[var(--ink)]">100% no-vig fair market</strong> — showing a model
-                lean rather than a retail +EV bet claim.
+                <strong className="text-[var(--ink)]">+X% edge</strong> compares Formline’s calibrated win chance
+                against the <strong className="text-[var(--ink)]">100% no-vig fair market</strong>.
               </p>
             </div>
           </div>
 
           <div>
             <h3 className="text-xs font-semibold uppercase tracking-wider text-[var(--rated-text)]">
-              Main Tracks, CLV &amp; Calibration
+              Main Tracks, Prominent Exotics &amp; CLV
             </h3>
             <p className="mt-1">
-              Live Results default to <strong className="text-[var(--ink)]">Main Tracks</strong> (VIC, NSW, QLD, WA,
-              SA) using flat <span className="tabular-nums font-medium text-[var(--ink)]">$10</span> win units locked
-              before jump. Alongside returns, Formline tracks{' '}
-              <strong className="text-[var(--ink)]">CLV vs. Closing SP</strong> (pre-jump price vs. official starting
-              price) and probability <strong className="text-[var(--ink)]">Calibration</strong> (Log-Loss &amp; Brier
-              score, where lower is sharper) compared against the Legacy baseline. Exacta, Trifecta, First 4, and
-              Quaddie records stay tucked under <strong className="text-[var(--ink)]">Tracked Exotics</strong>.
+              Live Results default to <strong className="text-[var(--ink)]">v2.0 Live</strong> on{' '}
+              <strong className="text-[var(--ink)]">Main Tracks</strong> (VIC, NSW, QLD, WA, SA) with flat{' '}
+              <span className="tabular-nums font-medium text-[var(--ink)]">$10</span> win units locked before jump,
+              plus prominent <strong className="text-[var(--ink)]">Trifecta</strong> and{' '}
+              <strong className="text-[var(--ink)]">First 4</strong> flexi tickets shown directly on racecards and
+              results. Alongside returns, Formline tracks{' '}
+              <strong className="text-[var(--ink)]">CLV vs. Closing SP &amp; BSP</strong> and full-field{' '}
+              <strong className="text-[var(--ink)]">Calibration</strong> (Log-Loss, Brier &amp; ECE) against the frozen
+              Legacy v1.0 baseline.
             </p>
           </div>
         </div>

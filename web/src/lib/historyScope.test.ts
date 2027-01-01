@@ -1,10 +1,13 @@
 import { describe, it, expect } from 'vitest';
 import {
+  V1_2_ARCHIVE_END_DATE,
   V1_2_LIVE_START_DATE,
+  V2_0_LIVE_START_DATE,
   applyHistoryScopeToSettlements,
   filterDatesForHistoryScope,
   isReassessedBackdatedDoc,
   isTrueLiveV12Doc,
+  isTrueLiveV20Doc,
   sanitizeHistoryScope,
 } from './historyScope';
 import {
@@ -110,12 +113,24 @@ describe('historyScope unified filtering', () => {
     settlement_id: 'dec27',
     date: '2026-12-27',
     model_version: 'v1.2',
-    // No reassessed_from_version or original_model_version on fresh forward live races
+  });
+  const sJan01V20 = makeSettlement({
+    settlement_id: 'jan01',
+    date: '2027-01-01',
+    model_version: 'v2.0',
   });
 
-  const allDocs = [sNov25PassB, sDec14PassB, sDec23PassB, sDec26PassB, sDec27Fresh];
+  const allDocs = [sNov25PassB, sDec14PassB, sDec23PassB, sDec26PassB, sDec27Fresh, sJan01V20];
 
-  it('v1.2_live strictly includes 2026-12-23, 2026-12-26, and 2026-12-27+ while excluding Pass B backdated 2026-11-25..2026-12-20', () => {
+  it('defaults to v2.0_live (2027-01-01+) and cleanly separates archived v1.2 (2026-12-23..2026-12-31)', () => {
+    expect(V2_0_LIVE_START_DATE).toBe('2027-01-01');
+    expect(V1_2_LIVE_START_DATE).toBe('2026-12-23');
+    expect(V1_2_ARCHIVE_END_DATE).toBe('2026-12-31');
+
+    expect(isTrueLiveV20Doc(sJan01V20)).toBe(true);
+    expect(isTrueLiveV20Doc(sDec27Fresh)).toBe(false);
+    expect(isTrueLiveV12Doc(sJan01V20)).toBe(false);
+
     expect(isTrueLiveV12Doc(sNov25PassB)).toBe(false);
     expect(isTrueLiveV12Doc(sDec14PassB)).toBe(false);
     expect(isTrueLiveV12Doc(sDec23PassB)).toBe(true);
@@ -128,29 +143,33 @@ describe('historyScope unified filtering', () => {
     expect(isReassessedBackdatedDoc(sDec26PassB)).toBe(false);
     expect(isReassessedBackdatedDoc(sDec27Fresh)).toBe(false);
 
-    const liveOnly = applyHistoryScopeToSettlements(allDocs, 'v1.2_live');
-    expect(liveOnly.map((s) => s.settlement_id)).toEqual(['dec23', 'dec26', 'dec27']);
+    const v20Only = applyHistoryScopeToSettlements(allDocs, 'v2.0_live');
+    expect(v20Only.map((s) => s.settlement_id)).toEqual(['jan01']);
+
+    const archivedV12 = applyHistoryScopeToSettlements(allDocs, 'v1.2_archived');
+    expect(archivedV12.map((s) => s.settlement_id)).toEqual(['dec23', 'dec26', 'dec27']);
   });
 
-  it('v1.2_reassessed_all includes full 2026-11-25..2026-12-27+ Pass B uniform history', () => {
-    const allReassessed = applyHistoryScopeToSettlements(allDocs, 'v1.2_reassessed_all');
-    expect(allReassessed.map((s) => s.settlement_id)).toEqual([
+  it('all scope includes full history across Nov, Dec archive, and Jan v2.0', () => {
+    const allHistory = applyHistoryScopeToSettlements(allDocs, 'all');
+    expect(allHistory.map((s) => s.settlement_id)).toEqual([
       'nov25',
       'dec14',
       'dec23',
       'dec26',
       'dec27',
+      'jan01',
     ]);
   });
 
   it('v1.0_legacy resolves cleanly against shadow_v1_0 across all history without NaN', () => {
     const legacy = applyHistoryScopeToSettlements(allDocs, 'v1.0_legacy');
-    expect(legacy).toHaveLength(5);
+    expect(legacy).toHaveLength(6);
     expect(legacy.every((s) => s.model_version === 'v1.0')).toBe(true);
     expect(legacy.every((s) => s.win_all?.runner_name === 'Legacy Pick')).toBe(true);
 
-    // Model diagnostics never crash or return NaN under any of the 3 scopes
-    for (const scope of ['v1.2_live', 'v1.2_reassessed_all', 'v1.0_legacy'] as const) {
+    // Model diagnostics never crash or return NaN under any of the 4 scopes
+    for (const scope of ['v2.0_live', 'v1.2_archived', 'v1.0_legacy', 'all'] as const) {
       const scoped = applyHistoryScopeToSettlements(allDocs, scope);
       const cal = computeCalibrationReport(scoped, { mode: 'top_picks', auditRaces: [] });
       const sh = computeShadowHeadToHead(scoped);
@@ -162,16 +181,18 @@ describe('historyScope unified filtering', () => {
     }
   });
 
-  it('filterDatesForHistoryScope restricts v1.2_live to >= 2026-12-23 and reveals all dates for Legacy & Reassessed', () => {
-    const dates = ['2026-12-27', '2026-12-26', '2026-12-23', '2026-12-20', '2026-11-25'];
-    expect(V1_2_LIVE_START_DATE).toBe('2026-12-23');
-    expect(filterDatesForHistoryScope(dates, 'v1.2_live')).toEqual([
+  it('filterDatesForHistoryScope restricts v2.0_live to >= 2027-01-01, v1.2_archived to 23–31 Dec, and maps legacy localStorage keys', () => {
+    const dates = ['2027-01-01', '2026-12-27', '2026-12-26', '2026-12-23', '2026-12-20', '2026-11-25'];
+    expect(filterDatesForHistoryScope(dates, 'v2.0_live')).toEqual(['2027-01-01']);
+    expect(filterDatesForHistoryScope(dates, 'v1.2_archived')).toEqual([
       '2026-12-27',
       '2026-12-26',
       '2026-12-23',
     ]);
-    expect(filterDatesForHistoryScope(dates, 'v1.2_reassessed_all')).toEqual(dates);
+    expect(filterDatesForHistoryScope(dates, 'all')).toEqual(dates);
     expect(filterDatesForHistoryScope(dates, 'v1.0_legacy')).toEqual(dates);
-    expect(sanitizeHistoryScope('invalid')).toBe('v1.2_live');
+    expect(sanitizeHistoryScope('v1.2_live')).toBe('v2.0_live');
+    expect(sanitizeHistoryScope('v1.2_reassessed_all')).toBe('all');
+    expect(sanitizeHistoryScope('invalid')).toBe('v2.0_live');
   });
 });

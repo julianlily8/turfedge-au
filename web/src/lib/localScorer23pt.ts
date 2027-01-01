@@ -1,45 +1,50 @@
-import type { AuditFactor, RaceDoc, ScoredRunner, SrmCombo, Top10Entry } from './types';
+import type { AuditFactor, RaceDoc, ScoredRunner, Top10Entry } from './types';
 
-export const SRM_CORRELATION_HAIRCUT = 0.75;
-export const SRM_HAIRCUT_BY_LEGS: Record<number, number> = { 2: 0.75, 3: 0.68, 4: 0.62 };
-export const SRM_MIN_ODDS_BY_LEGS: Record<number, number> = { 2: 2.2, 3: 3.2, 4: 5.5 };
 export const MIN_WIN_ODDS = 1.5;
 export const MAX_WIN_ODDS = 15.0;
 export const BENTER_A = 1.03;
 export const BENTER_B = 0.24;
 export const BENTER_COMPOSITE_CENTER = 50.0;
 export const BENTER_COMPOSITE_SCALE = 10.0;
+export const CONVEX_LAMBDA = 0.85;
+export const SOFTMAX_TEMPERATURE = 0.95;
 export const MIN_EXOTIC_ANCHOR_ODDS = 1.4;
-export const MIN_EXOTIC_OFFICIAL_DIV: Record<string, number> = { Exacta: 10.0, Trifecta: 35.0, 'First 4': 80.0 };
+export const MIN_FLEXI_PCT = 1.0;
+export const MIN_EXOTIC_OFFICIAL_DIV: Record<string, number> = {
+  Quinella: 5.0,
+  Exacta: 10.0,
+  Trifecta: 35.0,
+  'First 4': 80.0,
+};
 export const NEUTRAL_SCORE = 5.0;
 export const NO_DATA_LABEL = 'No data available';
 
 export const FACTOR_DEFINITIONS: { key: string; label: string; weight: number; category: string }[] = [
-  { key: 'weather_ground', label: 'Weather & Ground Forecast', weight: 5.15, category: 'Track & Conditions' },
-  { key: 'rail_placement', label: 'Rail Placement', weight: 4.0, category: 'Track & Conditions' },
-  { key: 'wind_impact', label: 'Wind Speed & Direction Impact', weight: 3.43, category: 'Track & Conditions' },
-  { key: 'current_meeting_bias', label: 'Current Meeting Track Bias', weight: 5.72, category: 'Track & Conditions' },
-  { key: 'historical_track_bias', label: 'Historical Race & Track Bias', weight: 4.0, category: 'Track & Conditions' },
-  { key: 'barrier_geometry', label: 'Barrier Draw & Track Geometry', weight: 4.57, category: 'Track & Conditions' },
-  { key: 'adjusted_sectionals', label: 'Adjusted Sectionals', weight: 8.58, category: 'Performance & Speed' },
-  { key: 'recent_trials', label: 'Recent Trials & Jumpouts', weight: 4.57, category: 'Performance & Speed' },
-  { key: 'speedmap_pace', label: 'Speedmap & Pace Position', weight: 7.43, category: 'Performance & Speed' },
-  { key: 'days_since_run', label: 'Days Since Last Run / Trial', weight: 4.57, category: 'Profile & Fitness' },
+  { key: 'weather_ground', label: 'Weather & Ground Forecast', weight: 5.28, category: 'Track & Conditions' },
+  { key: 'rail_placement', label: 'Rail Placement', weight: 4.1, category: 'Track & Conditions' },
+  { key: 'wind_impact', label: 'Wind Speed & Direction Impact', weight: 3.52, category: 'Track & Conditions' },
+  { key: 'current_meeting_bias', label: 'Current Meeting Track Bias', weight: 5.87, category: 'Track & Conditions' },
+  { key: 'historical_track_bias', label: 'Historical Race & Track Bias', weight: 4.1, category: 'Track & Conditions' },
+  { key: 'barrier_geometry', label: 'Barrier Draw & Track Geometry', weight: 4.69, category: 'Track & Conditions' },
+  { key: 'adjusted_sectionals', label: 'Adjusted Sectionals', weight: 8.8, category: 'Performance & Speed' },
+  { key: 'recent_trials', label: 'Recent Trials & Jumpouts', weight: 4.69, category: 'Performance & Speed' },
+  { key: 'speedmap_pace', label: 'Speedmap & Pace Position', weight: 7.62, category: 'Performance & Speed' },
+  { key: 'days_since_run', label: 'Days Since Last Run / Trial', weight: 4.69, category: 'Profile & Fitness' },
   { key: 'gear_changes', label: 'Gear Changes', weight: 0.0, category: 'Profile & Fitness' },
   { key: 'weight_claims', label: 'Weight & Apprentice Claims', weight: 0.0, category: 'Profile & Fitness' },
-  { key: 'jockey_form', label: 'Jockey Recent Form', weight: 2.0, category: 'Connections' },
-  { key: 'jockey_horse_affinity', label: 'Jockey–Horse Affinity', weight: 2.86, category: 'Connections' },
-  { key: 'jockey_course_record', label: 'Jockey Course & Track Record', weight: 2.5, category: 'Connections' },
-  { key: 'trainer_form', label: 'Trainer Recent Form', weight: 5.15, category: 'Connections' },
-  { key: 'pedigree_suitability', label: 'Pedigree & Sire/Dam Suitability', weight: 3.43, category: 'Profile & Fitness' },
-  { key: 'target_race_prep', label: 'Target-Race Preparation Weighting', weight: 4.57, category: 'Profile & Fitness' },
-  { key: 'class_track_distance', label: 'Class, Track & Distance Record', weight: 5.72, category: 'Performance & Speed' },
-  { key: 'injury_history', label: 'Injury & Vet History', weight: 2.86, category: 'Qualitative & Intel' },
-  { key: 'stewards_comments', label: 'Stewards Comments', weight: 4.0, category: 'Qualitative & Intel' },
+  { key: 'jockey_form', label: 'Jockey Recent Form', weight: 2.05, category: 'Connections' },
+  { key: 'jockey_horse_affinity', label: 'Jockey–Horse Affinity', weight: 2.93, category: 'Connections' },
+  { key: 'jockey_course_record', label: 'Jockey Course & Track Record', weight: 0.0, category: 'Connections' },
+  { key: 'trainer_form', label: 'Trainer Recent Form', weight: 5.28, category: 'Connections' },
+  { key: 'pedigree_suitability', label: 'Pedigree & Sire/Dam Suitability', weight: 3.52, category: 'Profile & Fitness' },
+  { key: 'target_race_prep', label: 'Target-Race Preparation Weighting', weight: 4.69, category: 'Profile & Fitness' },
+  { key: 'class_track_distance', label: 'Class, Track & Distance Record', weight: 5.87, category: 'Performance & Speed' },
+  { key: 'injury_history', label: 'Injury & Vet History', weight: 2.93, category: 'Qualitative & Intel' },
+  { key: 'stewards_comments', label: 'Stewards Comments', weight: 4.1, category: 'Qualitative & Intel' },
   { key: 'trainer_jockey_commentary', label: 'Trainer & Jockey Commentary', weight: 0.0, category: 'Qualitative & Intel' },
-  { key: 'youtube_transcripts', label: 'YouTube Preview Transcripts', weight: 2.86, category: 'Qualitative & Intel' },
-  { key: 'turf_press_intel', label: 'Reputable Turf Press & Trackwork Intel', weight: 2.86, category: 'Qualitative & Intel' },
-  { key: 'market_fluc', label: 'Live Market Firming / Drifting %', weight: 9.17, category: 'Market' },
+  { key: 'youtube_transcripts', label: 'YouTube Preview Transcripts', weight: 2.93, category: 'Qualitative & Intel' },
+  { key: 'turf_press_intel', label: 'Reputable Turf Press & Trackwork Intel', weight: 2.93, category: 'Qualitative & Intel' },
+  { key: 'market_fluc', label: 'Live Market Firming / Drifting %', weight: 9.41, category: 'Market' },
 ];
 
 export interface ManualRunnerInput {
@@ -102,12 +107,247 @@ export interface PricedRunnerResult {
   rated_price: number;
   is_value_overlay: boolean;
   edge_pct: number;
+  no_vig_edge_pct?: number;
   probabilities: {
     win: number;
     top2: number;
     top3: number;
     top4: number;
     top10: number;
+  };
+}
+
+export interface PricedV20Outcome<T extends PriceableRunnerInput> {
+  runners: Array<T & PricedRunnerResult & { no_vig_edge_pct: number }>;
+  win_selection_runner_number: number | null;
+  win_selection_skipped: boolean;
+  win_selection_skip_badge: string | null;
+  win_selection_skip_reason: string | null;
+  win_selection_no_vig_edge_pct: number;
+  exotic_order: Array<T & PricedRunnerResult & { no_vig_edge_pct: number }>;
+}
+
+function softmaxProbs(scores: number[], temperature: number = SOFTMAX_TEMPERATURE): number[] {
+  const n = scores.length;
+  if (n === 0) return [];
+  const mean = scores.reduce((a, b) => a + b, 0) / n;
+  const std = Math.sqrt(scores.reduce((a, s) => a + (s - mean) ** 2, 0) / Math.max(n, 1));
+  const scale = Math.max(std, 4.0) * Math.max(temperature, 0.25);
+  const exps = scores.map((s) => Math.exp((s - mean) / scale));
+  const sum = exps.reduce((a, b) => a + b, 0) || 1;
+  return exps.map((e) => e / sum);
+}
+
+function computeHarvilleTopK(winProbs: number[]): PricedRunnerResult['probabilities'][] {
+  const n = winProbs.length;
+  return winProbs.map((pi, i) => {
+    const p2nd = winProbs.reduce(
+      (acc, pj, j) => (j === i ? acc : acc + pj * (pi / Math.max(1 - pj, 1e-9))),
+      0
+    );
+    const top2 = Math.min(0.995, pi + p2nd);
+
+    let top3: number;
+    let top4: number;
+    if (n <= 2) {
+      top3 = 1;
+      top4 = 1;
+    } else {
+      let p3rd = 0;
+      for (let j = 0; j < n; j += 1) {
+        if (j === i) continue;
+        const pj = winProbs[j];
+        const rem1 = Math.max(1 - pj, 1e-9);
+        for (let k = 0; k < n; k += 1) {
+          if (k === i || k === j) continue;
+          const pk = winProbs[k];
+          const rem2 = Math.max(1 - pj - pk, 1e-9);
+          p3rd += pj * (pk / rem1) * (pi / rem2);
+        }
+      }
+      top3 = Math.min(0.995, Math.max(top2, top2 + p3rd));
+      if (n <= 4) {
+        top4 = 1;
+      } else {
+        const ratio = Math.max(0.35, Math.min(0.96, (1 - top3) / Math.max(1 - top2, 1e-6)));
+        top4 = Math.min(0.995, Math.max(top3, 1 - (1 - top3) * ratio));
+      }
+    }
+
+    const top10 =
+      n <= 10
+        ? 1
+        : Math.min(
+            0.999,
+            Math.max(top4, 1 - Math.max(1 - top4, 1e-6) * Math.pow((n - 10) / Math.max(n - 4, 1), 1.15))
+          );
+
+    return {
+      win: round4(pi),
+      top2: round4(top2),
+      top3: round4(top3),
+      top4: round4(top4),
+      top10: round4(top10),
+    };
+  });
+}
+
+/**
+ * Pure v2.0 Convex Log-Pool (lambda = 0.85) + Harville + No-Vig Edge > 0% Win Selector
+ * matching `pipeline/src/engine/pricing.py` verbatim.
+ */
+export function priceScoredRunnersV20<T extends PriceableRunnerInput>(
+  runners: T[],
+  options: {
+    convexLambda?: number;
+    temperature?: number;
+    minWinOdds?: number;
+    maxWinOdds?: number | null;
+  } = {}
+): PricedV20Outcome<T> {
+  const {
+    convexLambda = CONVEX_LAMBDA,
+    temperature = SOFTMAX_TEMPERATURE,
+    minWinOdds = MIN_WIN_ODDS,
+    maxWinOdds = MAX_WIN_ODDS,
+  } = options;
+
+  const active = runners.filter((r) => !r.is_scratched);
+  const n = active.length;
+  if (n === 0) {
+    return {
+      runners: [],
+      win_selection_runner_number: null,
+      win_selection_skipped: true,
+      win_selection_skip_badge: 'SKIP · NO EDGE',
+      win_selection_skip_reason: 'no_qualifying_overlay',
+      win_selection_no_vig_edge_pct: 0,
+      exotic_order: [],
+    };
+  }
+
+  const composites = active.map((r) =>
+    Number.isFinite(Number(r.composite_score)) ? Number(r.composite_score) : BENTER_COMPOSITE_CENTER
+  );
+  const pFunds = softmaxProbs(composites, temperature);
+  const rawMkt = active.map((r) => {
+    const lv = Number(r.live_win ?? 0);
+    return lv > 1 ? 1 / lv : 0;
+  });
+  const mktSum = rawMkt.reduce((a, b) => a + b, 0);
+  const useConvex = mktSum > 0.5;
+
+  let winProbs: number[];
+  if (useConvex) {
+    const posMkt = rawMkt.filter((v) => v > 0).map((v) => v / mktSum);
+    const fallbackP = posMkt.length > 0 ? Math.max(1e-6, Math.min(...posMkt) * 0.5) : 1e-4;
+    const lam = Math.max(0, Math.min(1, convexLambda));
+    const etas = active.map((_, i) => {
+      const pMkt = rawMkt[i] > 0 ? rawMkt[i] / mktSum : fallbackP;
+      const pf = pFunds[i];
+      return lam * Math.log(Math.max(pMkt, 1e-12)) + (1 - lam) * Math.log(Math.max(pf, 1e-12));
+    });
+    const maxEta = Math.max(...etas);
+    const exps = etas.map((e) => Math.exp(Math.max(-500, Math.min(500, e - maxEta))));
+    const expSum = exps.reduce((a, b) => a + b, 0) || 1;
+    winProbs = exps.map((e) => e / expSum);
+  } else {
+    const fundSum = pFunds.reduce((a, b) => a + b, 0) || 1;
+    winProbs = pFunds.map((p) => p / fundSum);
+  }
+
+  const harville = computeHarvilleTopK(winProbs);
+  const nvMktProbs = rawMkt.map((rm) => (useConvex && rm > 0 ? rm / mktSum : 0));
+
+  const internal = active.map((r, i) => {
+    const piRaw = winProbs[i];
+    const h = harville[i];
+    const pNv = nvMktProbs[i];
+    const pForPrice = useConvex ? piRaw : h.win;
+    const liveWin = round2(Number(r.live_win ?? 0));
+    const openingWin = round2(Number(r.opening_win ?? 0));
+    const ratedPrice = round2(Math.min(151, Math.max(1.05, 1 / Math.max(pForPrice, 1e-4))));
+    const unclippedFair = pForPrice > 1e-9 ? 1 / pForPrice : Number.POSITIVE_INFINITY;
+    const isOverlay = Boolean(
+      liveWin >= minWinOdds && pForPrice > 0 && pForPrice > 1 / liveWin + 1e-9 && liveWin > unclippedFair
+    );
+    const edgePct = liveWin > 1 && pForPrice > 0 ? round1((pForPrice * liveWin - 1) * 100) : 0;
+    const noVigEdgeRaw = pNv > 1e-9 && pForPrice > 0 ? pForPrice / pNv - 1 : 0;
+    const noVigEdgePct = pNv > 1e-9 && pForPrice > 0 ? round1(noVigEdgeRaw * 100) : 0;
+
+    return {
+      runner: {
+        ...r,
+        rank: i + 1,
+        opening_win: openingWin,
+        live_win: liveWin,
+        rated_price: ratedPrice,
+        is_value_overlay: isOverlay,
+        edge_pct: edgePct,
+        no_vig_edge_pct: noVigEdgePct,
+        probabilities: h,
+      },
+      noVigEdgeRaw,
+    };
+  });
+
+  internal.sort((a, b) => b.runner.probabilities.win - a.runner.probabilities.win);
+  internal.forEach((item, idx) => {
+    item.runner.rank = idx + 1;
+  });
+
+  const inBand = internal.filter(
+    (item) =>
+      item.runner.live_win >= minWinOdds &&
+      (maxWinOdds === null || item.runner.live_win <= maxWinOdds)
+  );
+  const qualifying = inBand.filter((item) => item.noVigEdgeRaw > 1e-9);
+
+  const runnersOut = internal.map((x) => x.runner);
+
+  if (qualifying.length > 0) {
+    const chosen = [...qualifying].sort(
+      (a, b) =>
+        b.noVigEdgeRaw - a.noVigEdgeRaw ||
+        Number(b.runner.composite_score) - Number(a.runner.composite_score) ||
+        b.runner.probabilities.win - a.runner.probabilities.win ||
+        a.runner.runner_number - b.runner.runner_number
+    )[0];
+    const exoticOrder = [
+      chosen.runner,
+      ...runnersOut.filter((r) => r.runner_number !== chosen.runner.runner_number),
+    ];
+    return {
+      runners: runnersOut,
+      win_selection_runner_number: chosen.runner.runner_number,
+      win_selection_skipped: false,
+      win_selection_skip_badge: null,
+      win_selection_skip_reason: null,
+      win_selection_no_vig_edge_pct: chosen.runner.no_vig_edge_pct,
+      exotic_order: exoticOrder,
+    };
+  }
+
+  const ratingPool = inBand.length > 0 ? inBand : internal;
+  const ratingAnchor = [...ratingPool].sort(
+    (a, b) =>
+      Number(b.runner.composite_score) - Number(a.runner.composite_score) ||
+      b.runner.probabilities.win - a.runner.probabilities.win ||
+      a.runner.runner_number - b.runner.runner_number
+  )[0];
+  const exoticOrder = [
+    ratingAnchor.runner,
+    ...runnersOut.filter((r) => r.runner_number !== ratingAnchor.runner.runner_number),
+  ];
+
+  return {
+    runners: runnersOut,
+    win_selection_runner_number: runnersOut[0].runner_number,
+    win_selection_skipped: true,
+    win_selection_skip_badge: 'SKIP · NO EDGE',
+    win_selection_skip_reason: 'no_qualifying_overlay',
+    win_selection_no_vig_edge_pct: runnersOut[0].no_vig_edge_pct,
+    exotic_order: exoticOrder,
   };
 }
 
@@ -413,12 +653,15 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
     };
   });
 
-  // v1.2 Benter log-pool + Harville pricing (exact parity with pipeline/src/engine/pricing.py)
-  const pricedScored = priceScoredRunnersV12(scored);
+  // v2.0 Convex Log-Pool (lambda=0.85) + Harville + No-Vig Edge selector (exact parity with pricing.py)
+  const pricedV20 = priceScoredRunnersV20(scored);
   scored.length = 0;
-  scored.push(...pricedScored);
+  scored.push(...pricedV20.runners);
 
-  const top1 = scored[0];
+  const chosenWinRunner =
+    pricedV20.win_selection_runner_number !== null
+      ? scored.find((r) => r.runner_number === pricedV20.win_selection_runner_number) || scored[0]
+      : scored[0];
   const top_10: Top10Entry[] = scored.slice(0, 10).map((r) => ({
     rank: r.rank,
     runner_number: r.runner_number,
@@ -429,124 +672,26 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
     rated_price: r.rated_price,
     live_price: r.live_win,
     is_value_overlay: r.is_value_overlay,
+    no_vig_edge_pct: r.no_vig_edge_pct,
     fluc_direction: r.market_fluc.direction,
     fluc_pct: r.market_fluc.fluc_pct,
     probabilities: r.probabilities,
   }));
 
-  const makeLocalSrm = (
-    legCount: number,
-    label: string,
-    legs: { runner_number: number; name: string; market: string; prob: number }[],
-    raw: number,
-    floor: number
-  ): SrmCombo => {
-    const haircut = SRM_HAIRCUT_BY_LEGS[legCount] ?? 0.62;
-    const minOdds = SRM_MIN_ODDS_BY_LEGS[legCount] ?? 5.5;
-    const est = Math.round(Math.max(floor, raw * haircut) * 100) / 100;
-    let skipped = false;
-    let skip_reason: string | null = null;
-    let skip_badge: string | null = null;
-    if (fieldSize < 5) {
-      skipped = true;
-      skip_reason = 'Skipped: Field size < 5 min for SRM';
-      skip_badge = 'SKIP · MIN FIELD 5';
-    } else if (fieldSize < 6 && legCount >= 3) {
-      skipped = true;
-      skip_reason = 'Skipped: Top 4 SRM requires 6+ runners';
-      skip_badge = 'SKIP · MIN FIELD 6';
-    } else if (est < minOdds) {
-      skipped = true;
-      skip_reason = `Skipped: Est. odds $${est.toFixed(2)} < $${minOdds.toFixed(2)} min (low payout)`;
-      skip_badge = 'SKIP · LOW ODDS';
-    }
-    return {
-      leg_count: legCount,
-      label,
-      legs,
-      raw_harville_odds: Math.round(raw * 100) / 100,
-      haircut_factor: haircut,
-      min_odds_gate: minOdds,
-      estimated_odds: est,
-      unit_stake: skipped ? 0 : 10,
-      skipped,
-      skip_reason,
-      skip_badge,
-    };
-  };
-
-  const srm_combos: SrmCombo[] = [];
-  if (scored.length >= 2) {
-    const raw = 1 / Math.max(0.01, scored[0].probabilities.top2 * scored[1].probabilities.top3);
-    srm_combos.push(
-      makeLocalSrm(
-        2,
-        '2-Leg SRM',
-        [
-          { runner_number: scored[0].runner_number, name: scored[0].name, market: 'Top 2', prob: scored[0].probabilities.top2 },
-          { runner_number: scored[1].runner_number, name: scored[1].name, market: 'Top 3', prob: scored[1].probabilities.top3 },
-        ],
-        raw,
-        1.25
-      )
-    );
-  }
-  if (scored.length >= 3) {
-    const raw =
-      1 / Math.max(0.005, scored[0].probabilities.top2 * scored[1].probabilities.top3 * scored[2].probabilities.top4);
-    srm_combos.push(
-      makeLocalSrm(
-        3,
-        '3-Leg SRM',
-        [
-          { runner_number: scored[0].runner_number, name: scored[0].name, market: 'Top 2', prob: scored[0].probabilities.top2 },
-          { runner_number: scored[1].runner_number, name: scored[1].name, market: 'Top 3', prob: scored[1].probabilities.top3 },
-          { runner_number: scored[2].runner_number, name: scored[2].name, market: 'Top 4', prob: scored[2].probabilities.top4 },
-        ],
-        raw,
-        1.5
-      )
-    );
-  }
-  if (scored.length >= 4) {
-    const raw =
-      1 /
-      Math.max(
-        0.002,
-        scored[0].probabilities.top2 *
-          scored[1].probabilities.top3 *
-          scored[2].probabilities.top4 *
-          scored[3].probabilities.top4
-      );
-    srm_combos.push(
-      makeLocalSrm(
-        4,
-        '4-Leg SRM',
-        [
-          { runner_number: scored[0].runner_number, name: scored[0].name, market: 'Top 2', prob: scored[0].probabilities.top2 },
-          { runner_number: scored[1].runner_number, name: scored[1].name, market: 'Top 3', prob: scored[1].probabilities.top3 },
-          { runner_number: scored[2].runner_number, name: scored[2].name, market: 'Top 4', prob: scored[2].probabilities.top4 },
-          { runner_number: scored[3].runner_number, name: scored[3].name, market: 'Top 4', prob: scored[3].probabilities.top4 },
-        ],
-        raw,
-        1.5
-      )
-    );
-  }
-
-  const nums = scored.map((r) => r.runner_number);
+  const exoticRunners = pricedV20.exotic_order;
+  const nums = exoticRunners.map((r) => r.runner_number);
   const nActive = nums.length;
   const slug = input.meeting_name.toLowerCase().replace(/[^a-z0-9]+/g, '-');
   const todayStr = input.date || new Date().toISOString().slice(0, 10);
 
   // Strictly live-market-priced normalized win probs for Harville exotic dividend gating (0.79 TAB pool factor)
-  const liveEntries = scored.filter((r) => r.live_win > 1).map((r) => 1 / r.live_win);
+  const liveEntries = exoticRunners.filter((r) => r.live_win > 1).map((r) => 1 / r.live_win);
   const fallbackP = liveEntries.length > 0 ? Math.min(...liveEntries) * 0.5 : 1 / Math.max(nActive, 1);
-  const rawExMkt = scored.map((r) => (r.live_win > 1 ? 1 / r.live_win : Math.max(0.005, fallbackP)));
+  const rawExMkt = exoticRunners.map((r) => (r.live_win > 1 ? 1 / r.live_win : Math.max(0.005, fallbackP)));
   const exMktSum = rawExMkt.reduce((a, b) => a + b, 0) || 1;
   const mktProbByNum = new Map<number, number>();
   const liveWinByNum = new Map<number, number>();
-  scored.forEach((r, idx) => {
+  exoticRunners.forEach((r, idx) => {
     mktProbByNum.set(r.runner_number, rawExMkt[idx] / exMktSum);
     liveWinByNum.set(r.runner_number, r.live_win);
   });
@@ -555,14 +700,17 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
     let p = 1;
     let rem = 1;
     for (const rn of order) {
-      const pr = Math.max(1e-5, mktProbByNum.get(rn) ?? 0.01);
-      p *= pr / Math.max(rem, 1e-5);
+      const pr = Math.max(0.004, Math.min(0.95, mktProbByNum.get(rn) ?? 0.03));
+      p *= Math.min(0.98, pr / Math.max(rem, 1e-4));
       rem = Math.max(1e-4, rem - pr);
     }
     return Math.max(1e-6, Math.min(0.99, p));
   };
 
-  const isShortFav = Boolean(scored[0] && scored[0].live_win > 1 && scored[0].live_win < 2.3);
+  const harvilleQuinellaProb = (a: number, b: number) =>
+    Math.min(0.99, harvilleOrderProb([a, b]) + harvilleOrderProb([b, a]));
+
+  const isShortFav = Boolean(exoticRunners[0] && exoticRunners[0].live_win > 1 && exoticRunners[0].live_win < 2.3);
   const enumerateCombos = (legs: number[][]): number[][] => {
     const out: number[][] = [];
     const dfs = (depth: number, acc: number[]) => {
@@ -587,10 +735,14 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
     minRunners: number,
     legs: number[][],
     combosCount: number,
-    anchor: number[]
+    anchor: number[],
+    unorderedPair: boolean = false
   ) => {
-    const display = legs.map((l) => l.join(',')).join(' / ');
-    const structure = isShortFav ? 'Banker (Short Fav)' : 'Standard';
+    const display =
+      unorderedPair && legs.length === 1
+        ? `Box ${legs[0].join(',')}`
+        : legs.map((l) => l.join(',')).join(' / ');
+    const structure = isShortFav ? 'Banker (Short Fav)' : unorderedPair ? 'Boxed' : 'Standard';
     if (nActive < minRunners) {
       return {
         type,
@@ -607,14 +759,34 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
         skip_reason: `Skipped: Only ${nActive} active runners (min ${minRunners} required for ${type})`,
       };
     }
-    let estDiv = Math.round((0.79 / harvilleOrderProb(anchor)) * 100) / 100;
-    const allCombos = enumerateCombos(legs);
-    allCombos.forEach((c) => {
-      const cd = Math.round((0.79 / harvilleOrderProb(c)) * 100) / 100;
-      if (cd < estDiv) estDiv = cd;
-    });
-    const estRet = Math.round(estDiv * (10 / Math.max(combosCount, 1)) * 100) / 100;
     const flexiPct = Math.round((10 / Math.max(combosCount, 1)) * 10000) / 100;
+    if (flexiPct < MIN_FLEXI_PCT) {
+      return {
+        type,
+        legs,
+        combinations: combosCount,
+        flexi_pct: flexiPct,
+        unit_stake: 0,
+        display,
+        structure,
+        est_anchor_div: null,
+        est_anchor_return: null,
+        skipped: true,
+        skip_badge: 'SKIP · MIN FLEXI',
+        skip_reason: `Skipped: Flexi ${flexiPct.toFixed(2)}% < ${MIN_FLEXI_PCT.toFixed(1)}% AU operator minimum (${combosCount} combos)`,
+      };
+    }
+    let estDiv = Math.round(
+      (0.79 / (unorderedPair ? harvilleQuinellaProb(anchor[0], anchor[1]) : harvilleOrderProb(anchor))) * 100
+    ) / 100;
+    if (!unorderedPair) {
+      const allCombos = enumerateCombos(legs);
+      allCombos.forEach((c) => {
+        const cd = Math.round((0.79 / harvilleOrderProb(c)) * 100) / 100;
+        if (cd < estDiv) estDiv = cd;
+      });
+    }
+    const estRet = Math.round(estDiv * (10 / Math.max(combosCount, 1)) * 100) / 100;
     const minDiv = MIN_EXOTIC_OFFICIAL_DIV[type] ?? 10.0;
 
     const leg1Lives = (legs[0] || [])
@@ -673,6 +845,8 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
     };
   };
 
+  const qLegs = isShortFav && nActive >= 3 ? [nums.slice(0, 1), nums.slice(1, 3)] : [nums.slice(0, Math.min(3, nActive))];
+  const qCombosCount = isShortFav && nActive >= 3 ? 2 : nActive >= 3 ? 3 : 1;
   const exLegs = isShortFav ? [nums.slice(0, 1), nums.slice(1, 3)] : [nums.slice(0, 2), nums.slice(0, 3)];
   const triLegs = isShortFav
     ? [nums.slice(0, 1), nums.slice(1, 4), nums.slice(1, 4)]
@@ -681,27 +855,14 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
     ? [nums.slice(0, 1), nums.slice(1, 3), nums.slice(1, 4), nums.slice(1, 5)]
     : [nums.slice(0, 2), nums.slice(0, 4), nums.slice(0, 4), nums.slice(0, 5)];
 
-  const top1LowOdds = Boolean(top1 && top1.live_win > 1 && top1.live_win < MIN_WIN_ODDS);
-  const top1HighOdds = Boolean(top1 && top1.live_win > MAX_WIN_ODDS);
-  const top1WinSkipped = top1LowOdds || top1HighOdds;
-  const top1SkipBadge = top1LowOdds
-    ? 'SKIP · ODDS-ON < $1.50'
-    : top1HighOdds
-    ? 'SKIP · MAX ODDS > $15'
-    : null;
-  const top1SkipReason = top1LowOdds && top1
-    ? `Skipped: Live odds $${top1.live_win.toFixed(2)} < $${MIN_WIN_ODDS.toFixed(2)} min (heavy odds-on)`
-    : top1HighOdds && top1
-    ? `Skipped: Live odds $${top1.live_win.toFixed(2)} > $${MAX_WIN_ODDS.toFixed(2)} max cap (longshot excluded)`
-    : null;
-
+  const localQuinella = nActive >= 2 ? buildLocalExotic('Quinella', 5, qLegs, qCombosCount, nums.slice(0, 2), true) : null;
   const localExacta = nActive >= 2 ? buildLocalExotic('Exacta', 6, exLegs, isShortFav ? 2 : 4, nums.slice(0, 2)) : null;
   const localTrifecta = nActive >= 3 ? buildLocalExotic('Trifecta', 7, triLegs, isShortFav ? 6 : 18, nums.slice(0, 3)) : null;
   const localFirst4 = nActive >= 4 ? buildLocalExotic('First 4', 8, f4Legs, isShortFav ? 8 : 24, nums.slice(0, 4)) : null;
 
   return {
     race_id: `manual-${slug}-r${input.race_number}-${Date.now()}`,
-    model_version: 'v1.2',
+    model_version: 'v2.0',
     date: todayStr,
     meeting_slug: slug,
     meeting_name: input.meeting_name,
@@ -738,33 +899,35 @@ export function scoreManualRace(input: ManualRaceInput): RaceDoc {
       summary: 'Manual race upload — scored locally in-browser.',
     },
     scored_runners: scored,
-    win_selection: top1
+    win_selection: chosenWinRunner
       ? {
-          runner_number: top1.runner_number,
-          name: top1.name,
-          barrier: top1.barrier,
-          jockey: top1.jockey,
-          trainer: top1.trainer,
-          composite_score: top1.composite_score,
-          win_prob_pct: Math.round(top1.probabilities.win * 1000) / 10,
-          rated_price: top1.rated_price,
-          opening_price: top1.opening_win,
-          live_price: top1.live_win,
-          is_value_overlay: top1.is_value_overlay,
-          edge_pct: top1.edge_pct,
-          market_fluc: top1.market_fluc,
-          unit_stake: top1WinSkipped ? 0 : 10,
-          skipped: top1WinSkipped,
-          skip_badge: top1SkipBadge,
-          skip_reason: top1SkipReason,
+          runner_number: chosenWinRunner.runner_number,
+          name: chosenWinRunner.name,
+          barrier: chosenWinRunner.barrier,
+          jockey: chosenWinRunner.jockey,
+          trainer: chosenWinRunner.trainer,
+          composite_score: chosenWinRunner.composite_score,
+          win_prob_pct: Math.round(chosenWinRunner.probabilities.win * 1000) / 10,
+          rated_price: chosenWinRunner.rated_price,
+          opening_price: chosenWinRunner.opening_win,
+          live_price: chosenWinRunner.live_win,
+          is_value_overlay: chosenWinRunner.is_value_overlay,
+          edge_pct: chosenWinRunner.edge_pct,
+          no_vig_edge_pct: chosenWinRunner.no_vig_edge_pct,
+          selection_rule: 'no_vig_edge',
+          market_fluc: chosenWinRunner.market_fluc,
+          unit_stake: pricedV20.win_selection_skipped ? 0 : 10,
+          skipped: pricedV20.win_selection_skipped,
+          skip_badge: pricedV20.win_selection_skip_badge,
+          skip_reason: pricedV20.win_selection_skip_reason,
         }
       : null,
     top_10,
-    srm_combos: [],
     exotics: {
-      exacta: localExacta ? { ...localExacta, passive_shadow: true } : null,
-      trifecta: localTrifecta ? { ...localTrifecta, passive_shadow: true } : null,
-      first4: localFirst4 ? { ...localFirst4, passive_shadow: true } : null,
+      quinella: localQuinella,
+      exacta: localExacta,
+      trifecta: localTrifecta,
+      first4: localFirst4,
     },
     pre_jump_analyzed: true,
     is_manual_upload: true,

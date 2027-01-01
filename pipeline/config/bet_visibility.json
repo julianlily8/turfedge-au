@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "model_version": "v2.0",
+  "description": "3-tier bet visibility config mirrored by web/src/lib/betVisibility.ts. Prominent types render on Racecards (inside FORMLINE TOP 4 + meeting header strip) and Results/SETTLED RESULTS; silent types settle quietly to Firestore without UI clutter; removed types are neither generated nor displayed.",
+  "prominent": [
+    "win",
+    "trifecta",
+    "first4"
+  ],
+  "silent": [
+    "place",
+    "each_way",
+    "quinella",
+    "exacta",
+    "quaddie",
+    "early_quaddie",
+    "running_double"
+  ],
+  "removed": [
+    "srm",
+    "duet"
+  ]
+}

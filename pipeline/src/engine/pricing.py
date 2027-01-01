@@ -3,37 +3,27 @@ from __future__ import annotations
 import itertools
 import math
 import statistics
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 from pipeline.src.engine.scorer_23pt import extract_pre_jump_top_fluc, load_factor_weights
 
-SRM_CORRELATION_HAIRCUT = 0.75
-SRM_HAIRCUT_BY_LEGS = {
-    2: 0.75,
-    3: 0.68,
-    4: 0.62,
-}
-SRM_MIN_ODDS_BY_LEGS = {
-    2: 2.20,
-    3: 3.20,
-    4: 5.50,
-}
-MIN_SRM_FIELD_SIZE = 5
-MIN_SRM_TOP4_FIELD_SIZE = 6
-MIN_SRM_ODDS = SRM_MIN_ODDS_BY_LEGS[2]
 MIN_WIN_ODDS = 1.50
 MAX_WIN_ODDS_V1_2 = 15.00
+MAX_WIN_ODDS_V2_0 = 15.00
 DEFAULT_BENTER_A = 1.03
 DEFAULT_BENTER_B = 0.24
 DEFAULT_BENTER_COMPOSITE_CENTER = 50.0
 DEFAULT_BENTER_COMPOSITE_SCALE = 10.0
+DEFAULT_CONVEX_LAMBDA = 0.85
 MIN_EXOTIC_ANCHOR_ODDS = 1.40
+MIN_FLEXI_PCT = 1.0
 UNIT_STAKE = 10.0
 SHORT_FAV_ODDS_THRESHOLD = 2.30
 TAB_EXOTIC_POOL_FACTOR = 0.79
 
-# Minimum estimated $1 official dividend gates by exotic type (field-size mins remain 6 / 7 / 8)
+# Minimum estimated $1 official dividend gates by exotic type
 MIN_EXOTIC_DIVIDEND = {
+    "quinella": 5.00,
     "exacta": 10.00,
     "trifecta": 35.00,
     "first4": 80.00,
@@ -42,25 +32,7 @@ MIN_EXOTIC_DIVIDEND = {
 MIN_EXOTIC_RETURN = MIN_EXOTIC_DIVIDEND
 MIN_EXOTIC_PROJECTED_RETURN = MIN_EXOTIC_DIVIDEND["exacta"]
 
-
-def get_srm_haircut(leg_count: int, weights_cfg: Optional[Dict[str, Any]] = None) -> float:
-    """Return progressive correlation haircut (2-Leg: 0.75x, 3-Leg: 0.68x, 4-Leg: 0.62x)."""
-    if isinstance(weights_cfg, dict):
-        cfg_map = weights_cfg.get("srm_haircuts")
-        if isinstance(cfg_map, dict) and str(leg_count) in cfg_map:
-            return float(cfg_map[str(leg_count)])
-    return float(SRM_HAIRCUT_BY_LEGS.get(int(leg_count), 0.62 if int(leg_count) >= 4 else SRM_CORRELATION_HAIRCUT))
-
-
-def get_srm_min_odds(leg_count: int, weights_cfg: Optional[Dict[str, Any]] = None) -> float:
-    """Return tiered post-haircut minimum SRM odds (2-Leg: $2.20, 3-Leg: $3.20, 4-Leg: $5.50)."""
-    if isinstance(weights_cfg, dict):
-        cfg_map = weights_cfg.get("srm_min_odds")
-        if isinstance(cfg_map, dict) and str(leg_count) in cfg_map:
-            return float(cfg_map[str(leg_count)])
-    return float(SRM_MIN_ODDS_BY_LEGS.get(int(leg_count), 5.50 if int(leg_count) >= 4 else MIN_SRM_ODDS))
-
-# Two-tier market ceiling for $31+ outsiders (relative-to-field threshold for compressed maidens)
+# Two-tier market ceiling for $31+ outsiders (legacy_72_28 / shadow_v1_0 path)
 OUTSIDER_ODDS_THRESHOLD = 31.0
 OUTSIDER_TIER1_MAX_MULT = 2.5
 OUTSIDER_TIER2_MAX_MULT = 8.5
@@ -71,6 +43,7 @@ OUTSIDER_FIELD_MEDIAN_OFFSET = 1.0
 OUTSIDER_TIER2_MIN_RATED_PRICE = 10.00
 
 MIN_EXOTIC_RUNNERS = {
+    "quinella": 5,
     "exacta": 6,
     "trifecta": 7,
     "first4": 8,
@@ -97,11 +70,10 @@ def compute_benter_log_pool_probs(
     composite_scale: float = DEFAULT_BENTER_COMPOSITE_SCALE,
 ) -> Optional[List[float]]:
     """
-    Compute Benter conditional-logit log-pool win probabilities strictly from pre-jump
-    no-vig `live_win` implied probabilities and scaled composite score:
+    Archived v1.2 Benter conditional-logit log-pool win probabilities:
         eta_i = a * ln(max(p_mkt_i, 1e-12)) + b * ((composite_i - 50.0) / 10.0)
         p_i   = softmax(eta)_i
-    Returns None if insufficient valid `live_win` prices exist in the field.
+    Retained untouched for v1.2 archival/parity tests.
     """
     if not runners:
         return []
@@ -126,10 +98,47 @@ def compute_benter_log_pool_probs(
     return [e / total for e in exps]
 
 
+def compute_convex_log_pool_probs(
+    runners: List[Dict[str, Any]],
+    *,
+    convex_lambda: float = DEFAULT_CONVEX_LAMBDA,
+    temperature: float = 0.95,
+) -> Optional[List[float]]:
+    """
+    v2.0 convex log-pool win probabilities (eliminates favourite double-counting):
+        p_fund_i = softmax((composite_i - mean) / (max(std, 4.0) * temperature))
+        eta_i    = lambda * ln(max(p_mkt_i, 1e-12)) + (1 - lambda) * ln(max(p_fund_i, 1e-12))
+        p_i      = softmax(eta)_i
+    Returns None if insufficient valid `live_win` prices exist in the field.
+    """
+    if not runners:
+        return []
+    raw_mkt = [1.0 / float(r["live_win"]) if float(r.get("live_win") or 0) > 1.0 else 0.0 for r in runners]
+    mkt_sum = sum(raw_mkt)
+    if mkt_sum <= 0.5:
+        return None
+    pos_mkt = [p / mkt_sum for p in raw_mkt if p > 0.0]
+    fallback_p = max(1e-6, min(pos_mkt) * 0.5) if pos_mkt else 1e-4
+
+    lam = max(0.0, min(1.0, float(convex_lambda)))
+    composites = [float(r.get("composite_score") or 50.0) for r in runners]
+    p_funds = _softmax_probabilities(composites, temperature=temperature)
+
+    etas: List[float] = []
+    for rm, pf in zip(raw_mkt, p_funds):
+        p_mkt = (rm / mkt_sum) if rm > 0.0 else fallback_p
+        eta = lam * math.log(max(p_mkt, 1e-12)) + (1.0 - lam) * math.log(max(pf, 1e-12))
+        etas.append(eta)
+
+    max_eta = max(etas)
+    exps = [math.exp(max(-500.0, min(500.0, e - max_eta))) for e in etas]
+    total = sum(exps) or 1.0
+    return [e / total for e in exps]
+
+
 def _harville_top_k_probs(win_probs: List[float]) -> List[Dict[str, float]]:
     """
     Compute Plackett-Luce / Harville Top 2, Top 3, Top 4, and Top 10 probabilities for each runner.
-    Uses exact Harville for Top 2 and fast exact/approximate Harville for Top 3, Top 4, Top 10.
     """
     n = len(win_probs)
     if n == 0:
@@ -137,7 +146,6 @@ def _harville_top_k_probs(win_probs: List[float]) -> List[Dict[str, float]]:
 
     out: List[Dict[str, float]] = []
     for i, pi in enumerate(win_probs):
-        # Exact P(2nd) under Harville
         p_2nd = sum(
             pj * (pi / max(1.0 - pj, 1e-9))
             for j, pj in enumerate(win_probs)
@@ -145,7 +153,6 @@ def _harville_top_k_probs(win_probs: List[float]) -> List[Dict[str, float]]:
         )
         p_top2 = min(0.995, pi + p_2nd)
 
-        # Exact P(3rd) for fields <= 18, otherwise fast Stern/Harville approximation
         if n <= 2:
             p_top3 = 1.0
             p_top4 = 1.0
@@ -162,13 +169,11 @@ def _harville_top_k_probs(win_probs: List[float]) -> List[Dict[str, float]]:
                     p_3rd += pj * (pk / rem1) * (pi / rem2)
             p_top3 = min(0.995, max(p_top2, p_top2 + p_3rd))
 
-            # Smooth monotonic Harville extension for Top 4 and Top 10
             if n <= 3:
                 p_top4 = 1.0
             elif n == 4:
                 p_top4 = 1.0
             else:
-                # Calibrated complement power law anchored to p_top3
                 ratio_3_to_2 = (1.0 - p_top3) / max(1.0 - p_top2, 1e-6)
                 ratio_3_to_2 = max(0.35, min(0.96, ratio_3_to_2))
                 p_top4 = min(0.995, max(p_top3, 1.0 - (1.0 - p_top3) * ratio_3_to_2))
@@ -176,7 +181,6 @@ def _harville_top_k_probs(win_probs: List[float]) -> List[Dict[str, float]]:
         if n <= 10:
             p_top10 = 1.0
         else:
-            # Smooth extension from Top 4 to Top 10
             rem4 = max(1.0 - p_top4, 1e-6)
             p_top10 = min(0.999, max(p_top4, 1.0 - rem4 * ((n - 10) / max(n - 4, 1)) ** 1.15))
 
@@ -192,19 +196,88 @@ def _harville_top_k_probs(win_probs: List[float]) -> List[Dict[str, float]]:
     return out
 
 
+def _select_v2_win_and_exotic_order(
+    runners: List[Dict[str, Any]],
+    *,
+    min_win_odds: float,
+    max_win_odds: Optional[float],
+) -> Tuple[Dict[str, Any], bool, Optional[str], Optional[str], List[Dict[str, Any]]]:
+    """
+    v2.0 Selection Rule (`no_vig_edge`):
+      - Among active runners with `min_win_odds <= live_win <= max_win_odds` and `no_vig_edge_raw > 0`,
+        select the runner with highest `no_vig_edge_raw`
+        (tie-break: higher `composite_score` -> higher `p_model` -> lower `runner_number`).
+      - If zero runners qualify, mark `win_selection` skipped (`no_qualifying_overlay`) — never force a bet.
+      - Exotic anchor order: lead with `No-Vig Edge #1` (or `Rating #1` if no overlay qualifies),
+        followed by remaining runners ordered by calibrated `p_model` descending.
+    """
+    in_band = [
+        r
+        for r in runners
+        if float(r.get("live_win") or 0.0) >= min_win_odds
+        and (max_win_odds is None or float(r.get("live_win") or 0.0) <= max_win_odds)
+    ]
+    qualifying = [
+        r
+        for r in in_band
+        if float(r.get("_no_vig_edge_raw") or 0.0) > 1e-9
+    ]
+
+    if qualifying:
+        chosen = max(
+            qualifying,
+            key=lambda r: (
+                float(r.get("_no_vig_edge_raw") or 0.0),
+                float(r.get("composite_score") or 0.0),
+                float((r.get("probabilities") or {}).get("win") or 0.0),
+                -int(r.get("runner_number") or 0),
+            ),
+        )
+        exotic_order = [chosen] + [r for r in runners if int(r["runner_number"]) != int(chosen["runner_number"])]
+        return chosen, False, None, None, exotic_order
+
+    # Zero qualifying overlays -> skip Win cleanly; anchor exotics with Rating #1 (preferring in-band)
+    rating_pool = in_band if in_band else runners
+    rating_anchor = max(
+        rating_pool,
+        key=lambda r: (
+            float(r.get("composite_score") or 0.0),
+            float((r.get("probabilities") or {}).get("win") or 0.0),
+            -int(r.get("runner_number") or 0),
+        ),
+    )
+    exotic_order = [rating_anchor] + [
+        r for r in runners if int(r["runner_number"]) != int(rating_anchor["runner_number"])
+    ]
+    return (
+        runners[0],
+        True,
+        "SKIP · NO EDGE",
+        "no_qualifying_overlay",
+        exotic_order,
+    )
+
+
 def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
     """
-    Convert 23-point scores into calibrated Win / Top 2 / Top 3 / Top 4 / Top 10 probabilities,
-    Model Rated Prices, Value Overlay flags, #1 Win Selection, SRM combos (0.75x haircut),
-    and suggested Exacta / Trifecta / First 4 combinations.
+    Convert 25-point scores into calibrated Win / Top 2 / Top 3 / Top 4 / Top 10 probabilities,
+    Model Rated Prices, Value Overlay & No-Vig Edge flags, Win Selection, and suggested
+    Quinella / Exacta / Trifecta / First 4 combinations (SRM completely removed).
+    Supports:
+      - `convex_log_pool` (v2.0 live default, lambda=0.85, No-Vig Edge > 0% selector)
+      - `benter_log_pool` (archived v1.2 parity path)
+      - `legacy_72_28` (frozen shadow_v1_0 control path)
     """
     weights_cfg = weights_cfg or load_factor_weights()
     temp = float(weights_cfg.get("softmax_temperature", 0.95))
     pricing_mode = str(weights_cfg.get("pricing_mode") or "legacy_72_28").strip().lower()
+    selection_rule = str(
+        weights_cfg.get("selection_rule")
+        or ("no_vig_edge" if pricing_mode == "convex_log_pool" else "p_model")
+    ).strip().lower()
     min_win_odds = float(weights_cfg.get("min_win_odds", MIN_WIN_ODDS))
     max_win_odds_raw = weights_cfg.get("max_win_odds")
     max_win_odds = float(max_win_odds_raw) if max_win_odds_raw is not None else None
-    retire_srms = bool(weights_cfg.get("retire_srms", False))
     passive_exotics = bool(weights_cfg.get("passive_exotics", False))
 
     runners = race.get("scored_runners") or []
@@ -212,8 +285,7 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
         return {
             "win_selection": None,
             "top_10": [],
-            "srm_combos": [],
-            "exotics": {"exacta": None, "trifecta": None, "first4": None},
+            "exotics": {"quinella": None, "exacta": None, "trifecta": None, "first4": None},
         }
 
     composites = [float(r["composite_score"]) for r in runners]
@@ -224,8 +296,18 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
     raw_mkt = [1.0 / float(r["live_win"]) if float(r.get("live_win") or 0) > 1.0 else 0.0 for r in runners]
     mkt_sum = sum(raw_mkt)
 
+    use_convex = pricing_mode == "convex_log_pool" and mkt_sum > 0.5
     use_benter = pricing_mode == "benter_log_pool" and mkt_sum > 0.5
-    if use_benter:
+    use_log_pool = use_convex or use_benter
+
+    if use_convex:
+        convex_probs = compute_convex_log_pool_probs(
+            runners,
+            convex_lambda=float(weights_cfg.get("convex_lambda", DEFAULT_CONVEX_LAMBDA)),
+            temperature=temp,
+        )
+        win_probs = convex_probs if convex_probs is not None else [p / (sum(model_probs) or 1.0) for p in model_probs]
+    elif use_benter:
         benter_probs = compute_benter_log_pool_probs(
             runners,
             benter_a=float(weights_cfg.get("benter_a", DEFAULT_BENTER_A)),
@@ -238,10 +320,6 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
         mkt_probs = [p / mkt_sum for p in raw_mkt]
         blended = [0.72 * mp + 0.28 * kp for mp, kp in zip(model_probs, mkt_probs)]
 
-        # Two-tier market ceiling for $31+ outsiders (relative-to-field threshold):
-        # - Tier 2 (fluc >= +30% AND composite >= max(53.5, field_median + 1.0)): up to 8.5x mkt prob + $10.00 floor
-        # - Tier 1 (fluc < +25% OR composite < threshold): cap at 2.5x market-implied probability
-        # - Transition (+25% <= fluc < +30% AND composite >= threshold): cap at 4.0x market-implied probability
         caps: List[Optional[float]] = []
         for r, kp in zip(runners, mkt_probs):
             lv = float(r.get("live_win") or 0.0)
@@ -257,8 +335,6 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
             else:
                 caps.append(None)
 
-        # Iterative water-filling normalization so capped $31+ runners never exceed their cap
-        # after renormalization while total win probabilities still sum cleanly to 1.0.
         win_probs = list(blended)
         locked = [False] * len(win_probs)
         for _ in range(4):
@@ -285,13 +361,13 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
         win_probs = [p / b_sum for p in model_probs]
 
     harville = _harville_top_k_probs(win_probs)
+    nv_mkt_probs = [rm / mkt_sum if (mkt_sum > 0.5 and rm > 0.0) else 0.0 for rm in raw_mkt]
 
-    for idx, (r, h, pi_raw) in enumerate(zip(runners, harville, win_probs)):
-        p_for_price = pi_raw if use_benter else h["win"]
-        # Keep min(151.0, ...) strictly for display formatting of rated_price
+    for idx, (r, h, pi_raw, p_nv) in enumerate(zip(runners, harville, win_probs, nv_mkt_probs)):
+        p_for_price = pi_raw if use_log_pool else h["win"]
         rated_price = round(min(151.0, max(1.05, 1.0 / max(p_for_price, 1e-4))), 2)
         effective_min_price = 0.0
-        if not use_benter:
+        if not use_log_pool:
             lv_check = float(r.get("live_win") or 0.0)
             fluc_check = float((r.get("market_fluc") or {}).get("fluc_pct") or 0.0)
             comp_check = float(r.get("composite_score") or 0.0)
@@ -304,8 +380,6 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
                 effective_min_price = OUTSIDER_TIER2_MIN_RATED_PRICE
         live_win = round(float(r.get("live_win") or 0.0), 2)
         opening_win = round(float(r.get("opening_win") or 0.0), 2)
-        # Strict Value Overlay condition computed from UNCLIPPED probability (never fooled by $151.00 display cap!)
-        # and respecting the $1.50 minimum odds floor.
         unclipped_fair = (1.0 / p_for_price) if p_for_price > 1e-9 else float("inf")
         if effective_min_price > 0.0:
             unclipped_fair = max(effective_min_price, unclipped_fair)
@@ -320,52 +394,71 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
             if (live_win > 1.0 and p_for_price > 0.0)
             else 0.0
         )
+        no_vig_edge_raw = ((p_for_price / p_nv) - 1.0) if (p_nv > 1e-9 and p_for_price > 0.0) else 0.0
+        no_vig_edge_pct = round(no_vig_edge_raw * 100.0, 1) if (p_nv > 1e-9 and p_for_price > 0.0) else 0.0
 
         r["rank"] = idx + 1
         r["rated_price"] = rated_price
         r["is_value_overlay"] = is_overlay
         r["edge_pct"] = edge_pct
+        r["no_vig_edge_pct"] = no_vig_edge_pct
+        r["_no_vig_edge_raw"] = no_vig_edge_raw
         r["probabilities"] = h
         r["opening_win"] = opening_win
         r["live_win"] = live_win
 
-    # Re-sort strictly by model win probability descending so #1 Win Selection is highest rated
+    # Keep scored_runners sorted strictly by calibrated win probability descending (Log-Loss/Brier/ECE benchmark)
     runners.sort(key=lambda x: x["probabilities"]["win"], reverse=True)
     for idx, r in enumerate(runners):
         r["rank"] = idx + 1
 
-    top1 = runners[0]
-    top1_live = float(top1.get("live_win") or 0.0)
-    win_skipped = False
-    win_skip_badge: Optional[str] = None
-    win_skip_reason: Optional[str] = None
-    if 1.0 < top1_live < min_win_odds:
-        win_skipped = True
-        win_skip_badge = f"SKIP · ODDS-ON < ${min_win_odds:.2f}"
-        win_skip_reason = f"Skipped: Live odds ${top1_live:.2f} < ${min_win_odds:.2f} min (heavy odds-on)"
-    elif max_win_odds is not None and top1_live > max_win_odds:
-        win_skipped = True
-        cap_lbl = f"${int(max_win_odds)}" if max_win_odds == int(max_win_odds) else f"${max_win_odds:.2f}"
-        win_skip_badge = f"SKIP · MAX ODDS > {cap_lbl}"
-        win_skip_reason = f"Skipped: Live odds ${top1_live:.2f} > ${max_win_odds:.2f} max cap (longshot excluded)"
+    if selection_rule == "no_vig_edge":
+        chosen_runner, win_skipped, win_skip_badge, win_skip_reason, exotic_runners = _select_v2_win_and_exotic_order(
+            runners,
+            min_win_odds=min_win_odds,
+            max_win_odds=max_win_odds,
+        )
+    else:
+        chosen_runner = runners[0]
+        exotic_runners = list(runners)
+        top1_live = float(chosen_runner.get("live_win") or 0.0)
+        win_skipped = False
+        win_skip_badge = None
+        win_skip_reason = None
+        if 1.0 < top1_live < min_win_odds:
+            win_skipped = True
+            win_skip_badge = f"SKIP · ODDS-ON < ${min_win_odds:.2f}"
+            win_skip_reason = f"Skipped: Live odds ${top1_live:.2f} < ${min_win_odds:.2f} min (heavy odds-on)"
+        elif max_win_odds is not None and top1_live > max_win_odds:
+            win_skipped = True
+            cap_lbl = f"${int(max_win_odds)}" if max_win_odds == int(max_win_odds) else f"${max_win_odds:.2f}"
+            win_skip_badge = f"SKIP · MAX ODDS > {cap_lbl}"
+            win_skip_reason = f"Skipped: Live odds ${top1_live:.2f} > ${max_win_odds:.2f} max cap (longshot excluded)"
+
+    # Clean internal scratch key before returning
+    for r in runners:
+        r.pop("_no_vig_edge_raw", None)
 
     win_selection = {
-        "runner_number": top1["runner_number"],
-        "name": top1["name"],
-        "barrier": top1["barrier"],
-        "jockey": top1["jockey"],
-        "trainer": top1["trainer"],
-        "silk_url": top1.get("silk_url") or "",
-        "composite_score": top1["composite_score"],
-        "win_prob_pct": round(top1["probabilities"]["win"] * 100.0, 1),
-        "rated_price": top1["rated_price"],
-        "opening_price": top1["opening_win"],
-        "live_price": top1["live_win"],
-        "top_fluc": top1.get("top_fluc") or extract_pre_jump_top_fluc(top1),
-        "is_value_overlay": top1["is_value_overlay"],
-        "edge_pct": top1["edge_pct"],
-        "market_fluc": top1["market_fluc"],
-        "ai_note": top1.get("ai_note") or "",
+        "runner_number": chosen_runner["runner_number"],
+        "name": chosen_runner["name"],
+        "barrier": chosen_runner["barrier"],
+        "jockey": chosen_runner["jockey"],
+        "trainer": chosen_runner["trainer"],
+        "silk_url": chosen_runner.get("silk_url") or "",
+        "composite_score": chosen_runner["composite_score"],
+        "win_prob_pct": round(chosen_runner["probabilities"]["win"] * 100.0, 1),
+        "rated_price": chosen_runner["rated_price"],
+        "opening_price": chosen_runner["opening_win"],
+        "live_price": chosen_runner["live_win"],
+        "live_place": round(float(chosen_runner.get("live_place") or 0.0), 2) if float(chosen_runner.get("live_place") or 0.0) > 1.0 else None,
+        "top_fluc": chosen_runner.get("top_fluc") or extract_pre_jump_top_fluc(chosen_runner),
+        "is_value_overlay": chosen_runner["is_value_overlay"],
+        "edge_pct": chosen_runner["edge_pct"],
+        "no_vig_edge_pct": chosen_runner.get("no_vig_edge_pct", 0.0),
+        "selection_rule": selection_rule,
+        "market_fluc": chosen_runner["market_fluc"],
+        "ai_note": chosen_runner.get("ai_note") or "",
         "unit_stake": 0.0 if win_skipped else UNIT_STAKE,
         "skipped": win_skipped,
         "skip_badge": win_skip_badge,
@@ -383,6 +476,7 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
             "rated_price": r["rated_price"],
             "live_price": r["live_win"],
             "is_value_overlay": r["is_value_overlay"],
+            "no_vig_edge_pct": r.get("no_vig_edge_pct", 0.0),
             "fluc_direction": r["market_fluc"]["direction"],
             "fluc_pct": r["market_fluc"]["fluc_pct"],
             "probabilities": r["probabilities"],
@@ -390,163 +484,17 @@ def price_and_generate_bets(race: Dict[str, Any], weights_cfg: Optional[Dict[str
         for r in runners[:10]
     ]
 
-    # Suggested Same Race Multi combinations (retired on v1.2; preserved on legacy v1.0/v1.1)
-    srm_combos = [] if retire_srms else _build_srm_combos(runners, weights_cfg=weights_cfg)
-
-    # Suggested Exacta, Trifecta, First 4 combinations sized to $10 unit flexi stake (passive shadow on v1.2)
-    exotics = _build_exotics(runners)
+    exotics = _build_exotics(exotic_runners)
     if passive_exotics and isinstance(exotics, dict):
-        for ek in ("exacta", "trifecta", "first4"):
+        for ek in ("quinella", "exacta", "trifecta", "first4"):
             if isinstance(exotics.get(ek), dict):
                 exotics[ek]["passive_shadow"] = True
 
     return {
         "win_selection": win_selection,
         "top_10": top_10,
-        "srm_combos": srm_combos,
         "exotics": exotics,
     }
-
-
-def _make_srm_combo(
-    leg_count: int,
-    label: str,
-    legs: List[Dict[str, Any]],
-    fair_mult: float,
-    discounted_odds: float,
-    haircut: float,
-    active_runners: int,
-    min_odds: Optional[float] = None,
-) -> Dict[str, Any]:
-    """
-    Apply Sportsbet SRM field-size & place-cap rules strictly BEFORE tiered minimum odds gates:
-      Step 1 (active_runners < 5): skip all SRMs -> SKIP · MIN FIELD 5
-      Step 2 (active_runners == 5 and leg_count >= 3): skip 3-Leg/4-Leg -> SKIP · MIN FIELD 6
-      Step 3 (discounted_odds < tiered min_odds: 2L=$2.20, 3L=$3.20, 4L=$5.50): skip -> SKIP · LOW ODDS
-    """
-    is_skipped = False
-    skip_reason: Optional[str] = None
-    skip_badge: Optional[str] = None
-    eff_min_odds = float(min_odds if min_odds is not None else get_srm_min_odds(leg_count))
-
-    if active_runners < MIN_SRM_FIELD_SIZE:
-        is_skipped = True
-        skip_reason = "Skipped: Field size < 5 min for SRM"
-        skip_badge = "SKIP · MIN FIELD 5"
-    elif active_runners < MIN_SRM_TOP4_FIELD_SIZE and leg_count >= 3:
-        is_skipped = True
-        skip_reason = "Skipped: Top 4 SRM requires 6+ runners"
-        skip_badge = "SKIP · MIN FIELD 6"
-    elif discounted_odds < eff_min_odds:
-        is_skipped = True
-        skip_reason = f"Skipped: Est. odds ${discounted_odds:.2f} < ${eff_min_odds:.2f} min (low payout)"
-        skip_badge = "SKIP · LOW ODDS"
-
-    return {
-        "leg_count": leg_count,
-        "label": label,
-        "legs": legs,
-        "raw_harville_odds": round(fair_mult, 2),
-        "haircut_factor": haircut,
-        "min_odds_gate": eff_min_odds,
-        "estimated_odds": discounted_odds,
-        "unit_stake": 0.0 if is_skipped else UNIT_STAKE,
-        "skipped": is_skipped,
-        "skip_reason": skip_reason,
-        "skip_badge": skip_badge,
-    }
-
-
-def _build_srm_combos(
-    runners: List[Dict[str, Any]],
-    haircut: Optional[float] = None,
-    weights_cfg: Optional[Dict[str, Any]] = None,
-) -> List[Dict[str, Any]]:
-    combos: List[Dict[str, Any]] = []
-    n = len(runners)
-
-    # 2-leg SRM: #1 Top 2 + #2 Top 3 (0.75x haircut, >= $2.20 min)
-    if n >= 2:
-        r1, r2 = runners[0], runners[1]
-        h2 = get_srm_haircut(2, weights_cfg)
-        min2 = get_srm_min_odds(2, weights_cfg)
-        raw_prob = max(0.01, r1["probabilities"]["top2"] * r2["probabilities"]["top3"])
-        fair_mult = 1.0 / raw_prob
-        discounted_odds = round(max(1.25, fair_mult * h2), 2)
-        combos.append(
-            _make_srm_combo(
-                leg_count=2,
-                label="2-Leg SRM",
-                legs=[
-                    {"runner_number": r1["runner_number"], "name": r1["name"], "market": "Top 2", "prob": r1["probabilities"]["top2"]},
-                    {"runner_number": r2["runner_number"], "name": r2["name"], "market": "Top 3", "prob": r2["probabilities"]["top3"]},
-                ],
-                fair_mult=fair_mult,
-                discounted_odds=discounted_odds,
-                haircut=h2,
-                active_runners=n,
-                min_odds=min2,
-            )
-        )
-
-    # 3-leg SRM: #1 Top 2 + #2 Top 3 + #3 Top 4 (0.68x haircut, >= $3.20 min)
-    if n >= 3:
-        r1, r2, r3 = runners[0], runners[1], runners[2]
-        h3 = get_srm_haircut(3, weights_cfg)
-        min3 = get_srm_min_odds(3, weights_cfg)
-        raw_prob = max(0.005, r1["probabilities"]["top2"] * r2["probabilities"]["top3"] * r3["probabilities"]["top4"])
-        fair_mult = 1.0 / raw_prob
-        discounted_odds = round(max(1.50, fair_mult * h3), 2)
-        combos.append(
-            _make_srm_combo(
-                leg_count=3,
-                label="3-Leg SRM",
-                legs=[
-                    {"runner_number": r1["runner_number"], "name": r1["name"], "market": "Top 2", "prob": r1["probabilities"]["top2"]},
-                    {"runner_number": r2["runner_number"], "name": r2["name"], "market": "Top 3", "prob": r2["probabilities"]["top3"]},
-                    {"runner_number": r3["runner_number"], "name": r3["name"], "market": "Top 4", "prob": r3["probabilities"]["top4"]},
-                ],
-                fair_mult=fair_mult,
-                discounted_odds=discounted_odds,
-                haircut=h3,
-                active_runners=n,
-                min_odds=min3,
-            )
-        )
-
-    # 4-leg SRM: #1 Top 2 + #2 Top 3 + #3 Top 4 + #4 Top 4 (0.62x haircut, >= $5.50 min)
-    if n >= 4:
-        r1, r2, r3, r4 = runners[0], runners[1], runners[2], runners[3]
-        h4 = get_srm_haircut(4, weights_cfg)
-        min4 = get_srm_min_odds(4, weights_cfg)
-        raw_prob = max(
-            0.002,
-            r1["probabilities"]["top2"]
-            * r2["probabilities"]["top3"]
-            * r3["probabilities"]["top4"]
-            * r4["probabilities"]["top4"],
-        )
-        fair_mult = 1.0 / raw_prob
-        discounted_odds = round(max(1.50, fair_mult * h4), 2)
-        combos.append(
-            _make_srm_combo(
-                leg_count=4,
-                label="4-Leg SRM",
-                legs=[
-                    {"runner_number": r1["runner_number"], "name": r1["name"], "market": "Top 2", "prob": r1["probabilities"]["top2"]},
-                    {"runner_number": r2["runner_number"], "name": r2["name"], "market": "Top 3", "prob": r2["probabilities"]["top3"]},
-                    {"runner_number": r3["runner_number"], "name": r3["name"], "market": "Top 4", "prob": r3["probabilities"]["top4"]},
-                    {"runner_number": r4["runner_number"], "name": r4["name"], "market": "Top 4", "prob": r4["probabilities"]["top4"]},
-                ],
-                fair_mult=fair_mult,
-                discounted_odds=discounted_odds,
-                haircut=h4,
-                active_runners=n,
-                min_odds=min4,
-            )
-        )
-
-    return combos
 
 
 def _normalized_market_probs(runners: List[Dict[str, Any]]) -> Dict[int, float]:
@@ -569,17 +517,22 @@ def _normalized_market_probs(runners: List[Dict[str, Any]]) -> Dict[int, float]:
     return {rn: p / total for rn, p in raw.items()}
 
 
-def _harville_ordered_prob(order: List[int], probs: Dict[int, float]) -> float:
-    """Harville conditional probability of an exact finishing order (e.g. [1st, 2nd, 3rd])."""
-    p_total = 1.0
+def _harville_ordered_prob(order: List[int], mkt_probs: Dict[int, float]) -> float:
+    """Exact Harville ordered finishing probability for an Exacta/Trifecta/First 4 anchor sequence."""
     remaining = 1.0
+    p_total = 1.0
     for rn in order:
-        pr = max(1e-5, probs.get(rn, 0.01))
-        p_total *= pr / max(remaining, 1e-5)
-        remaining -= pr
+        p = max(0.004, min(0.95, float(mkt_probs.get(int(rn), 0.03))))
+        p_total *= min(0.98, p / max(remaining, 1e-4))
+        remaining -= p
         if remaining <= 1e-4:
             remaining = 1e-4
     return max(1e-6, min(0.99, p_total))
+
+
+def _harville_quinella_prob(a: int, b: int, mkt_probs: Dict[int, float]) -> float:
+    """Exact Harville unordered Top-2 probability: P(a 1st, b 2nd) + P(b 1st, a 2nd)."""
+    return min(0.99, _harville_ordered_prob([a, b], mkt_probs) + _harville_ordered_prob([b, a], mkt_probs))
 
 
 def _build_single_exotic(
@@ -593,10 +546,15 @@ def _build_single_exotic(
     mkt_probs: Dict[int, float],
     anchor_live_win: Optional[float] = None,
     covered_combos: Optional[List[Any]] = None,
+    unordered_pair: bool = False,
 ) -> Dict[str, Any]:
     min_req = MIN_EXOTIC_RUNNERS[ex_key]
-    display = " / ".join(",".join(map(str, leg)) for leg in legs)
-    structure = "Banker (Short Fav)" if is_short_fav else "Standard"
+    display = (
+        f"Box {','.join(map(str, legs[0]))}"
+        if (unordered_pair and len(legs) == 1)
+        else " / ".join(",".join(map(str, leg)) for leg in legs)
+    )
+    structure = "Banker (Short Fav)" if is_short_fav else ("Boxed" if unordered_pair else "Standard")
 
     if n_active < min_req:
         return {
@@ -614,23 +572,49 @@ def _build_single_exotic(
             "skip_reason": f"Skipped: Only {n_active} active runners (min {min_req} required for {label})",
         }
 
-    # Strictly live-market-priced Harville $1 dividend across anchor AND all covered ticket combinations
-    anchor_prob = _harville_ordered_prob(anchor_order, mkt_probs)
+    flexi_pct = round((UNIT_STAKE / max(combos_count, 1)) * 100.0, 2)
+    # AU operator minimum flexi % guard (>= 1.0%)
+    if flexi_pct < MIN_FLEXI_PCT:
+        return {
+            "type": label,
+            "legs": legs,
+            "combinations": combos_count,
+            "flexi_pct": flexi_pct,
+            "unit_stake": 0.0,
+            "display": display,
+            "structure": structure,
+            "est_anchor_div": None,
+            "est_anchor_return": None,
+            "skipped": True,
+            "skip_badge": "SKIP · MIN FLEXI",
+            "skip_reason": f"Skipped: Flexi {flexi_pct:.2f}% < {MIN_FLEXI_PCT:.1f}% AU operator minimum ({combos_count} combos)",
+        }
+
+    if unordered_pair:
+        anchor_prob = _harville_quinella_prob(anchor_order[0], anchor_order[1], mkt_probs)
+    else:
+        anchor_prob = _harville_ordered_prob(anchor_order, mkt_probs)
     est_anchor_div = round(TAB_EXOTIC_POOL_FACTOR / anchor_prob, 2)
     effective_est_div = est_anchor_div
     if covered_combos:
         combo_divs = [
-            round(TAB_EXOTIC_POOL_FACTOR / _harville_ordered_prob(list(combo), mkt_probs), 2)
+            round(
+                TAB_EXOTIC_POOL_FACTOR
+                / (
+                    _harville_quinella_prob(combo[0], combo[1], mkt_probs)
+                    if unordered_pair
+                    else _harville_ordered_prob(list(combo), mkt_probs)
+                ),
+                2,
+            )
             for combo in covered_combos
         ]
         if combo_divs:
             effective_est_div = min(effective_est_div, min(combo_divs))
 
     est_anchor_return = round(effective_est_div * (UNIT_STAKE / max(combos_count, 1)), 2)
-    flexi_pct = round((UNIT_STAKE / max(combos_count, 1)) * 100.0, 2)
     min_div = MIN_EXOTIC_DIVIDEND[ex_key]
 
-    # Gate 1: Anchor live odds floor (>= $1.40) so $1.10-$1.35 odds-on anchors never produce $2.00 Exactas
     if anchor_live_win is not None and 1.0 < float(anchor_live_win) < MIN_EXOTIC_ANCHOR_ODDS:
         return {
             "type": label,
@@ -651,7 +635,6 @@ def _build_single_exotic(
             ),
         }
 
-    # Gate 2: Market-priced estimated $1 official dividend floor ($10 Exacta / $35 Trifecta / $80 First 4)
     if effective_est_div < min_div:
         fav_tag = "short fav / " if is_short_fav else ""
         return {
@@ -678,7 +661,7 @@ def _build_single_exotic(
         "legs": legs,
         "combinations": combos_count,
         "flexi_pct": flexi_pct,
-        "unit_stake": UNIT_STAKE,
+        "unit_stake": round(UNIT_STAKE, 2),
         "display": display,
         "structure": structure,
         "est_anchor_div": effective_est_div,
@@ -694,18 +677,42 @@ def _build_exotics(runners: List[Dict[str, Any]]) -> Dict[str, Any]:
     nums = [int(r["runner_number"]) for r in runners]
     n = len(nums)
     if n < 2:
-        return {"exacta": None, "trifecta": None, "first4": None}
+        return {"quinella": None, "exacta": None, "trifecta": None, "first4": None}
 
     mkt_probs = _normalized_market_probs(runners)
     live_win_map = {int(r["runner_number"]): float(r.get("live_win") or 0.0) for r in runners}
 
-    # Short-priced favourite anchored on top (< $2.30) triggers tight banker standout combos
     top1_live = live_win_map.get(nums[0], 0.0)
     is_short_fav = bool(1.0 < top1_live < SHORT_FAV_ODDS_THRESHOLD)
 
     def _leg1_min_live(leg1_nums: List[int]) -> Optional[float]:
         valid = [live_win_map.get(rn, 0.0) for rn in leg1_nums if live_win_map.get(rn, 0.0) > 1.0]
         return min(valid) if valid else None
+
+    # Quinella: Short Fav 1 / 2,3 (2 unordered pairs · 500%) | Standard Box 1,2,3 (3 unordered pairs · 333.33%)
+    if is_short_fav and n >= 3:
+        q_legs = [nums[:1], nums[1:3]]
+        q_combos = sorted({(min(nums[0], b), max(nums[0], b)) for b in nums[1:3] if b != nums[0]})
+    elif n >= 3:
+        q_legs = [nums[:3]]
+        q_combos = [(min(a, b), max(a, b)) for a, b in itertools.combinations(nums[:3], 2)]
+    else:
+        q_legs = [nums[:2]]
+        q_combos = [(min(nums[0], nums[1]), max(nums[0], nums[1]))]
+
+    quinella = _build_single_exotic(
+        ex_key="quinella",
+        label="Quinella",
+        legs=q_legs,
+        combos_count=len(q_combos),
+        anchor_order=nums[:2],
+        n_active=n,
+        is_short_fav=is_short_fav,
+        mkt_probs=mkt_probs,
+        anchor_live_win=_leg1_min_live(q_legs[0]),
+        covered_combos=q_combos,
+        unordered_pair=True,
+    )
 
     # Exacta: Standard 1,2 / 1,2,3 (4 combos · 250%) | Short Fav 1 / 2,3 (2 combos · 500%)
     if is_short_fav:
@@ -772,32 +779,40 @@ def _build_exotics(runners: List[Dict[str, Any]]) -> Dict[str, Any]:
         covered_combos=f4_combos,
     )
 
-    return {"exacta": exacta, "trifecta": trifecta, "first4": first4}
+    return {"quinella": quinella, "exacta": exacta, "trifecta": trifecta, "first4": first4}
 
 
-def build_meeting_quaddie(meeting: Dict[str, Any], meeting_races: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
-    """Generate a $10 flexi Quaddie ticket across the official 4 quaddie races."""
-    q_nums = meeting.get("quaddie_races") or []
-    if len(q_nums) != 4:
-        # Default to last 4 races of the meeting if official quaddie list absent
-        sorted_r = sorted(meeting_races, key=lambda r: int(r.get("race_number") or 0))
-        if len(sorted_r) < 4:
-            return None
-        q_nums = [int(r["race_number"]) for r in sorted_r[-4:]]
-
+def _build_multi_leg_ticket(
+    meeting: Dict[str, Any],
+    meeting_races: List[Dict[str, Any]],
+    leg_race_numbers: List[int],
+    *,
+    ticket_type: str,
+    max_picks_per_leg: int = 3,
+) -> Optional[Dict[str, Any]]:
+    """Build a $10 flexi multi-leg ticket (Quaddie, Early Quaddie, or Running Double) with >=1% flexi guard."""
+    if not leg_race_numbers:
+        return None
     race_by_num = {int(r.get("race_number") or 0): r for r in meeting_races}
     legs = []
     total_combos = 1
-    for rnum in q_nums:
+    for rnum in leg_race_numbers:
         r = race_by_num.get(int(rnum))
         if not r:
             return None
-        top_runners = (r.get("top_10") or [])[:3]
+        top_runners = (r.get("top_10") or [])[:max_picks_per_leg]
         if not top_runners:
             return None
-        # Take top 2 if clear standout (win prob >= 30%), else top 3
-        pick_count = 2 if float(top_runners[0]["probabilities"]["win"]) >= 0.30 else min(3, len(top_runners))
-        selected = [int(x["runner_number"]) for x in top_runners[:pick_count]]
+        # Anchor with win_selection first if active & non-skipped in top_10, then remaining top p_model runners
+        ws = r.get("win_selection") or {}
+        ws_rn = int(ws.get("runner_number") or 0) if (ws and not ws.get("skipped")) else 0
+        ordered_cands = list(top_runners)
+        if ws_rn > 0:
+            ws_item = next((x for x in ordered_cands if int(x.get("runner_number") or 0) == ws_rn), None)
+            if ws_item is not None:
+                ordered_cands = [ws_item] + [x for x in ordered_cands if int(x.get("runner_number") or 0) != ws_rn]
+        pick_count = 2 if float(ordered_cands[0]["probabilities"]["win"]) >= 0.30 else min(max_picks_per_leg, len(ordered_cands))
+        selected = [int(x["runner_number"]) for x in ordered_cands[:pick_count]]
         total_combos *= len(selected)
         legs.append(
             {
@@ -805,18 +820,76 @@ def build_meeting_quaddie(meeting: Dict[str, Any], meeting_races: List[Dict[str,
                 "race_number": int(rnum),
                 "race_name": r.get("name") or f"Race {rnum}",
                 "runner_numbers": selected,
-                "runner_names": [x["name"] for x in top_runners[:pick_count]],
+                "runner_names": [x["name"] for x in ordered_cands[:pick_count]],
             }
         )
 
+    flexi_pct = round((UNIT_STAKE / max(total_combos, 1)) * 100.0, 2)
+    if flexi_pct < MIN_FLEXI_PCT:
+        return None
+
     return {
+        "type": ticket_type,
         "meeting_slug": meeting.get("meeting_slug"),
         "meeting_name": meeting.get("display_name") or meeting.get("name"),
         "date": meeting.get("date"),
-        "quaddie_races": q_nums,
+        "leg_races": [int(x) for x in leg_race_numbers],
+        "quaddie_races": [int(x) for x in leg_race_numbers] if ticket_type in ("quaddie", "early_quaddie") else None,
         "legs": legs,
         "combinations": total_combos,
-        "flexi_pct": round((UNIT_STAKE / max(total_combos, 1)) * 100.0, 2),
-        "unit_stake": UNIT_STAKE,
+        "flexi_pct": flexi_pct,
+        "unit_stake": round(UNIT_STAKE, 2),
         "display": " / ".join(",".join(map(str, leg["runner_numbers"])) for leg in legs),
     }
+
+
+def build_meeting_quaddie(meeting: Dict[str, Any], meeting_races: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """Generate a $10 flexi Quaddie ticket across the official 4 quaddie races."""
+    q_nums = [int(x) for x in (meeting.get("quaddie_races") or []) if str(x).isdigit()]
+    if len(q_nums) != 4:
+        sorted_r = sorted(meeting_races, key=lambda r: int(r.get("race_number") or 0))
+        if len(sorted_r) < 4:
+            return None
+        q_nums = [int(r["race_number"]) for r in sorted_r[-4:]]
+    return _build_multi_leg_ticket(meeting, meeting_races, q_nums, ticket_type="quaddie", max_picks_per_leg=3)
+
+
+def build_meeting_early_quaddie(meeting: Dict[str, Any], meeting_races: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """
+    Generate a $10 flexi Early Quaddie ticket STRICTLY when official `early_quaddie_races` (4 distinct races)
+    are declared by the upstream feed and the meeting has >= 6 races (never blindly assume R1-R4!).
+    """
+    eq_nums = [int(x) for x in (meeting.get("early_quaddie_races") or []) if str(x).isdigit()]
+    if len(eq_nums) != 4 or len(set(eq_nums)) != 4:
+        return None
+    if len(meeting_races) < 6:
+        return None
+    return _build_multi_leg_ticket(meeting, meeting_races, eq_nums, ticket_type="early_quaddie", max_picks_per_leg=3)
+
+
+def build_meeting_running_doubles(meeting: Dict[str, Any], meeting_races: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """
+    Generate $10 flexi Running Double tickets across consecutive race pairs `(R_k, R_{k+1})`
+    (using official `running_double_pairs` when provided, otherwise consecutive pairs on >= 2-race cards).
+    """
+    raw_pairs = meeting.get("running_double_pairs") or []
+    pairs: List[Tuple[int, int]] = []
+    for pair in raw_pairs:
+        if isinstance(pair, (list, tuple)) and len(pair) == 2:
+            try:
+                a, b = int(pair[0]), int(pair[1])
+                if a > 0 and b > a:
+                    pairs.append((a, b))
+            except (TypeError, ValueError):
+                continue
+    if not pairs:
+        sorted_nums = sorted({int(r.get("race_number") or 0) for r in meeting_races if int(r.get("race_number") or 0) > 0})
+        pairs = [(a, b) for a, b in zip(sorted_nums, sorted_nums[1:]) if b == a + 1]
+
+    tickets: List[Dict[str, Any]] = []
+    for a, b in pairs:
+        t = _build_multi_leg_ticket(meeting, meeting_races, [a, b], ticket_type="running_double", max_picks_per_leg=2)
+        if t:
+            t["pair_key"] = f"R{a}-R{b}"
+            tickets.append(t)
+    return tickets

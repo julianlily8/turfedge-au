@@ -64,7 +64,7 @@ export function TabModel({
   onNavigateResults,
 }: Props) {
   const isMdUp = useIsMdUp();
-  const [internalHistoryScope, setInternalHistoryScope] = useState<HistoryScope>('v1.2_live');
+  const [internalHistoryScope, setInternalHistoryScope] = useState<HistoryScope>('v2.0_live');
   const historyScope = controlledHistoryScope ?? internalHistoryScope;
   const [coreOnly, setCoreOnly] = useState<boolean>(true);
   const [calibrationMode, setCalibrationMode] = useState<'top_picks' | 'all_runners'>('top_picks');

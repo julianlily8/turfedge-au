@@ -28,6 +28,7 @@ import {
 import { loadRaceDayWithGuard } from './lib/raceDayLoader';
 import type { MeetingDoc, RaceDoc, SettlementDoc } from './lib/types';
 import {
+  V2_0_LIVE_START_DATE,
   V1_2_LIVE_START_DATE,
   filterDatesForHistoryScope,
   type HistoryScope,
@@ -143,7 +144,7 @@ export default function App() {
   const [isDark, setIsDark] = useState<boolean>(getInitialDarkMode);
   const [dates, setDates] = useState<string[]>([todayIso]);
   const [selectedDate, setSelectedDate] = useState<string>(todayIso);
-  const [historyScope, setHistoryScope] = useState<HistoryScope>('v1.2_live');
+  const [historyScope, setHistoryScope] = useState<HistoryScope>('v2.0_live');
   const [tierFilter, setTierFilter] = useState<TodayTierFilter>('All');
   const [deepLinkTarget, setDeepLinkTarget] = useState<RaceDeepLinkTarget | null>(null);
   const [meetings, setMeetings] = useState<MeetingDoc[]>([]);
@@ -216,7 +217,7 @@ export default function App() {
 
   const loadAuditRaces = async (scopeOverride?: HistoryScope) => {
     const effScope = scopeOverride ?? historyScope;
-    const isLiveOnly = effScope === 'v1.2_live';
+    const isLiveOnly = effScope === 'v2.0_live';
     setLoadingAuditRaces(true);
     if (!isFirebaseConfigured) {
       const demo = await loadDemoPreviewData();
@@ -227,7 +228,7 @@ export default function App() {
     }
     try {
       const allR = await fetchAllRacesForAudit(
-        isLiveOnly ? { minDate: V1_2_LIVE_START_DATE } : undefined
+        isLiveOnly ? { minDate: V2_0_LIVE_START_DATE } : undefined
       );
       setAuditRaces(allR);
       if (!isLiveOnly) {
@@ -247,13 +248,13 @@ export default function App() {
     }
   };
 
-  // If the user already requested Full-Field Factor Audit under v1.2 Live and later switches
-  // to Reassessed (All) or Legacy (v1.0), seamlessly upgrade from date-scoped to full history.
+  // If the user already requested Full-Field Factor Audit under v2.0 Live and later switches
+  // to v1.2 Archive, Legacy (v1.0), or All, seamlessly upgrade from date-scoped to full history.
   useEffect(() => {
     if (
       auditRacesRequestedRef.current &&
       !auditRacesFullLoadedRef.current &&
-      historyScope !== 'v1.2_live'
+      historyScope !== 'v2.0_live'
     ) {
       void loadAuditRaces(historyScope);
     }
@@ -283,7 +284,9 @@ export default function App() {
     } catch (err) {
       console.error('Firestore full-history settlements read error:', err);
       setSettlementError(
-        'Could not load earlier history right now. Existing v1.2 Live results remain visible — tap Retry to try again.'
+        settlements.length > 0
+          ? 'Could not connect to load earlier history. Check your connection and tap Retry — loaded v2.0 Live results remain visible.'
+          : 'Could not connect to load race results history. Check your connection and tap Retry to try again.'
       );
     } finally {
       setLoadingFullHistory(false);
@@ -311,18 +314,20 @@ export default function App() {
       return;
     }
     try {
-      // Default v1.2 Live load scopes both settlements and audit meetings to >= V1_2_LIVE_START_DATE
+      // Default v2.0 Live load scopes both settlements and audit meetings to >= V2_0_LIVE_START_DATE
       // (single-field inequality + orderBy on `date`, zero new composite indexes needed).
       const [sList, mList] = await Promise.all([
-        fetchSettlements({ minDate: V1_2_LIVE_START_DATE }),
-        fetchAllMeetingsForAudit({ minDate: V1_2_LIVE_START_DATE }),
+        fetchSettlements({ minDate: V2_0_LIVE_START_DATE }),
+        fetchAllMeetingsForAudit({ minDate: V2_0_LIVE_START_DATE }),
       ]);
       setSettlements((prev) => mergeSettlementsById(prev, sList));
       setAuditMeetings((prev) => mergeMeetingsById(prev, mList));
     } catch (err) {
       console.error('Firestore settlements read error:', err);
       settlementsRequestedRef.current = false;
-      setSettlementError('Could not load results right now. Tap Retry or refresh in a moment.');
+      setSettlementError(
+        'Could not connect to load v2.0 Live results. Check your connection and tap Retry to try again.'
+      );
     } finally {
       setLoadingSettlements(false);
     }
@@ -449,7 +454,7 @@ export default function App() {
       fullHistoryLoaderRef.current?.reset();
       void ensureFullHistory();
     } else {
-      void loadSettlements('v1.2_live');
+      void loadSettlements('v2.0_live');
     }
     if (auditRacesRequestedRef.current) {
       void loadAuditRaces();
@@ -479,8 +484,8 @@ export default function App() {
 
   const handleHistoryScopeChange = (next: HistoryScope) => {
     setHistoryScope(next);
-    if (next === 'v1.2_live' && selectedDate < V1_2_LIVE_START_DATE) {
-      const liveDates = filterDatesForHistoryScope(dates, 'v1.2_live');
+    if (next === 'v2.0_live' && selectedDate < V2_0_LIVE_START_DATE) {
+      const liveDates = filterDatesForHistoryScope(dates, 'v2.0_live');
       const fallback = liveDates[0] || todayIso;
       if (fallback && fallback !== selectedDate) {
         setSelectedDate(fallback);
@@ -489,8 +494,8 @@ export default function App() {
   };
 
   const handleOpenRaceFromModel = (date: string, meetingSlug: string, raceId?: string) => {
-    if (date && date < V1_2_LIVE_START_DATE && historyScope === 'v1.2_live') {
-      setHistoryScope('v1.2_reassessed_all');
+    if (date && date < V2_0_LIVE_START_DATE && historyScope === 'v2.0_live') {
+      setHistoryScope(date >= V1_2_LIVE_START_DATE ? 'v1.2_archived' : 'all');
     }
     if (date && date !== selectedDate && dates.includes(date)) {
       setSelectedDate(date);

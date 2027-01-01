@@ -470,7 +470,7 @@ export function buildDemoPreviewData(targetDate?: string): {
     return {
       settlement_id: `demo-settle-${idx + 1}`,
       kind: 'race',
-      model_version: 'v1.2',
+      model_version: raceDate >= '2027-01-01' ? 'v2.0' : 'v1.2',
       race_id:
         idx === 0
           ? sandownR1.race_id
@@ -563,6 +563,23 @@ export function buildDemoPreviewData(targetDate?: string): {
               profit:
                 s.exactaWon && s.exactaDiv
                   ? Math.round((s.exactaDiv * 5 - 10) * 100) / 100
+                  : -10,
+            }
+          : undefined,
+      trifecta:
+        s.exactaWon !== undefined
+          ? {
+              category: 'trifecta',
+              display: `${s.num},5 / ${s.num},5,6,4 / ${s.num},5,6,4,1`,
+              combinations: 18,
+              flexi_pct: 55.56,
+              stake: 10,
+              won: Boolean(s.exactaWon && idx === 0),
+              dividend: s.exactaWon && idx === 0 ? 48.6 : 0,
+              return: s.exactaWon && idx === 0 ? Math.round(48.6 * 0.5556 * 100) / 100 : 0,
+              profit:
+                s.exactaWon && idx === 0
+                  ? Math.round((48.6 * 0.5556 - 10) * 100) / 100
                   : -10,
             }
           : undefined,

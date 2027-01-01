@@ -11,6 +11,7 @@ from pipeline.src.engine.scorer_23pt import (
     compute_wind_impact_audit,
     load_factor_weights,
     load_factor_weights_v1,
+    load_factor_weights_v1_2,
     rescore_runners_with_weights,
     resolve_model_version_for_date,
 )
@@ -356,8 +357,8 @@ def apply_factor_updates_and_recalculate_race(
     score_changed = False
     metadata_changed = False
     model_version = str(updated_race.get("model_version") or resolve_model_version_for_date(updated_race.get("date")))
-    v11_cfg = load_factor_weights()
     v10_cfg = load_factor_weights_v1()
+    v11_cfg = load_factor_weights_v1_2() if model_version == "v1.2" else load_factor_weights()
     weights_cfg = v10_cfg if model_version == "v1.0" else v11_cfg
     weight_map = {str(f["key"]): float(f["weight"]) for f in weights_cfg.get("factors", [])}
     weight_map_v10 = {str(f["key"]): float(f["weight"]) for f in v10_cfg.get("factors", [])}

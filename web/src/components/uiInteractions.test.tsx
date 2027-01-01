@@ -2,6 +2,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { DesktopModelView } from './DesktopModelView';
+import { DesktopRaceView } from './DesktopRaceView';
 import { DesktopResultsView } from './DesktopResultsView';
 import { DesktopTodayView } from './DesktopTodayView';
 import { FullFormCard, sanitizeGearLabel } from './FullFormCard';
@@ -189,70 +190,72 @@ function makeRace(overrides: Partial<RaceDoc> = {}): RaceDoc {
       market_fluc: runner1.market_fluc,
     },
     top_10: [],
-    srm_combos: [
-      {
-        leg_count: 3,
-        label: '3-Leg SRM',
-        legs: [
-          { runner_number: 4, name: "They'Reallsisters", market: 'Top 2', prob: 0.56 },
-          { runner_number: 7, name: "O'Donnell", market: 'Top 3', prob: 0.48 },
-          { runner_number: 9, name: "D'Argento", market: 'Top 4', prob: 0.44 },
-        ],
-        raw_harville_odds: 8.5,
-        haircut_factor: 0.85,
-        estimated_odds: 7.2,
-        unit_stake: 5,
-      },
-    ],
     exotics: {
       exacta: null,
-      trifecta: null,
-      first4: null,
+      trifecta: {
+        type: 'Trifecta',
+        legs: [[4], [7, 9], [7, 9, 11]],
+        display: '4 / 7,9 / 7,9,11',
+        combinations: 4,
+        flexi_pct: 250,
+        unit_stake: 10,
+      },
+      first4: {
+        type: 'First 4',
+        legs: [[4], [7, 9], [7, 9, 11], [7, 9, 11, 12]],
+        display: '4 / 7,9 / 7,9,11 / 7,9,11,12',
+        combinations: 8,
+        flexi_pct: 125,
+        unit_stake: 10,
+      },
     },
     ...overrides,
   };
 }
 
 describe('TrackedExoticsAccordion', () => {
-  it('returns null markup when race has no exotics, quaddie, or legacy SRMs', () => {
+  it('returns null markup when race has no prominent exotics or meeting multis', () => {
     const meeting = makeMeeting();
-    const race = makeRace({ srm_combos: [] });
+    const race = makeRace({ exotics: { exacta: null, trifecta: null, first4: null } });
     const html = renderToStaticMarkup(createElement(TrackedExoticsAccordion, { race, meeting }));
     expect(html).toBe('');
   });
 
-  it('hides legacy SRMs on v1.2 races when no other exotics exist', () => {
-    const meeting = makeMeeting({ date: '2026-12-31', model_version: 'v1.2' });
-    const race = makeRace({ date: '2026-12-31', model_version: 'v1.2' });
+  it('hides silent exotics (Exacta/Quinella) while rendering prominent Trifecta & First 4 without any SRM section', () => {
+    const meeting = makeMeeting({ date: '2027-01-01', model_version: 'v2.0' });
+    const race = makeRace({
+      date: '2027-01-01',
+      model_version: 'v2.0',
+      exotics: {
+        quinella: { type: 'Quinella', legs: [[4, 7]], display: '4,7', combinations: 1, flexi_pct: 1000, unit_stake: 10 },
+        exacta: { type: 'Exacta', legs: [[4], [7, 9]], display: '4 / 7,9', combinations: 2, flexi_pct: 500, unit_stake: 10 },
+        trifecta: null,
+        first4: null,
+      },
+    });
     const html = renderToStaticMarkup(createElement(TrackedExoticsAccordion, { race, meeting }));
     expect(html).toBe('');
   });
 
-  it('renders collapsed by default with aria-expanded="false" and omits SRM leg details', () => {
+  it('renders collapsed by default with aria-expanded="false" and expands prominent Trifecta & First 4 cleanly', () => {
     const meeting = makeMeeting();
     const race = makeRace();
-    const html = renderToStaticMarkup(createElement(TrackedExoticsAccordion, { race, meeting }));
-    expect(html).toContain('data-testid="tracked-exotics-accordion"');
-    expect(html).toContain('aria-expanded="false"');
-    expect(html).toContain('Tracked Exotics');
-    expect(html).toContain('Show');
-    expect(html).not.toContain('Legacy Same Race Multis');
-  });
+    const collapsed = renderToStaticMarkup(createElement(TrackedExoticsAccordion, { race, meeting }));
+    expect(collapsed).toContain('data-testid="tracked-exotics-accordion"');
+    expect(collapsed).toContain('aria-expanded="false"');
+    expect(collapsed).toContain('Tracked Exotics');
+    expect(collapsed).toContain('Show');
+    expect(collapsed).not.toContain('4 / 7,9 / 7,9,11');
 
-  it('normalizes apostrophe casing on expanded SRM legs while preserving surname prefixes', () => {
-    const meeting = makeMeeting();
-    const race = makeRace();
-    const html = renderToStaticMarkup(
+    const expanded = renderToStaticMarkup(
       createElement(TrackedExoticsAccordion, { race, meeting, defaultOpen: true })
     );
-    expect(html).toContain('aria-expanded="true"');
-    expect(html).toContain('Hide');
-    expect(html).toContain('Legacy Same Race Multis');
-    expect(html).toContain("#4 They&#x27;reallsisters");
-    expect(html).toContain("#7 O&#x27;Donnell");
-    expect(html).toContain("#9 D&#x27;Argento");
-    expect(html).not.toContain("They&#x27;Reallsisters");
-    expect(html).toContain('$7.20');
+    expect(expanded).toContain('aria-expanded="true"');
+    expect(expanded).toContain('Hide');
+    expect(expanded).toContain('Trifecta');
+    expect(expanded).toContain('First 4');
+    expect(expanded).toContain('4 / 7,9 / 7,9,11');
+    expect(expanded).not.toMatch(/Same Race Multi/i);
   });
 });
 
@@ -380,37 +383,43 @@ describe('FullFormCard gear sanitization', () => {
 
     expect(htmlNoThird).toContain('data-testid="full-form-rating-badge"');
     expect(htmlNoThird).toContain('Formline Rating 62 / 100 · Rated $4.08');
-    expect(htmlNoThird).toContain('data-testid="prep-strip"');
+    expect(htmlNoThird).toContain('data-testid="prep-stat-cards"');
+    expect(htmlNoThird).not.toContain('data-testid="prep-strip"');
     expect(htmlNoThird).toContain('data-testid="prep-item-first_up"');
     expect(htmlNoThird).toContain('data-testid="prep-item-second_up"');
     expect(htmlNoThird).not.toContain('data-testid="prep-item-third_up"');
+    expect(htmlNoThird).not.toContain('data-testid="prep-item-jumps"');
     expect(htmlNoThird).toContain('grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-5');
     expect(htmlNoThird).not.toContain('col-span-5');
     expect(htmlNoThird).not.toContain('col-span-2');
     expect(htmlNoThird).toContain('Gear: Tongue Tie');
 
-    // Verify exact 3x5 row ordering: Row 1 (Win %) -> Row 2 (Trk/Dist) -> Row 3 (Firm)
+    // Verify exact 3x5 row ordering: Row 1 (Win %) -> Row 2 (Trk/Dist) -> Row 3 (Firm) -> Prep below Going
     const winIdx = htmlNoThird.indexOf('data-testid="stat-tile-win"');
     const trkDistIdx = htmlNoThird.indexOf('data-testid="stat-tile-trk_dist"');
     const firmIdx = htmlNoThird.indexOf('data-testid="stat-tile-firm"');
+    const prepCardsIdx = htmlNoThird.indexOf('data-testid="prep-stat-cards"');
     expect(winIdx).toBeGreaterThan(-1);
     expect(trkDistIdx).toBeGreaterThan(winIdx);
     expect(firmIdx).toBeGreaterThan(trkDistIdx);
+    expect(prepCardsIdx).toBeGreaterThan(firmIdx);
 
-    // When 3rd Up IS populated, inline Prep strip shows it cleanly
-    const htmlWithThird = renderToStaticMarkup(
+    // When 3rd Up & jumps_record ARE populated, Prep row renders both cleanly (never fabricated when absent)
+    const htmlWithThirdAndJumps = renderToStaticMarkup(
       createElement(FullFormCard, {
         runner: {
           ...baseRunner,
-          form_stats: { ...baseRunner.form_stats, third_up: '2: 1-0-1' },
+          form_stats: { ...baseRunner.form_stats, third_up: '2: 1-0-1', jumps_record: '3: 1-1-0' },
         },
         race,
         trackCondition: 'Good 4',
         onOpenBreakdown: () => {},
       })
     );
-    expect(htmlWithThird).toContain('data-testid="prep-item-third_up"');
-    expect(htmlWithThird).toContain('2: 1-0-1');
+    expect(htmlWithThirdAndJumps).toContain('data-testid="prep-item-third_up"');
+    expect(htmlWithThirdAndJumps).toContain('2: 1-0-1');
+    expect(htmlWithThirdAndJumps).toContain('data-testid="prep-item-jumps"');
+    expect(htmlWithThirdAndJumps).toContain('3: 1-1-0');
   });
 });
 
@@ -509,7 +518,7 @@ describe('Model views (400 target & OPP-15 flipped-race controls)', () => {
       },
     };
     return {
-      historyScope: 'v1.2_live' as const,
+      historyScope: 'v2.0_live' as const,
       onHistoryScopeChange: () => {},
       coreOnly: true,
       onToggleCoreOnly: () => {},
@@ -526,14 +535,16 @@ describe('Model views (400 target & OPP-15 flipped-race controls)', () => {
     };
   };
 
-  it('uses unified 400 target and displays flipped avg winning odds on DesktopModelView', () => {
+  it('uses unified 400 target, displays v2.0 flipped avg winning odds, and renders CLV & Pre-Jump Timing strip on DesktopModelView', () => {
     const html = renderToStaticMarkup(createElement(DesktopModelView, makeModelProps()));
     expect(html).toContain('target ≥400 for significance');
     expect(html).toContain('184 / 400');
     expect(html).not.toContain('target ≥200');
     expect(html).not.toContain('500+ for factor tuning');
     expect(html).toContain('data-testid="flipped-avg-win-odds"');
-    expect(html).toContain('v1.2: 2W (avg $3.20) · Leg: 1W (avg $9.50)');
+    expect(html).toContain('v2.0: 2W (avg $3.20) · Leg: 1W (avg $9.50)');
+    expect(html).toContain('data-testid="model-clv-strip"');
+    expect(html).toContain('— (BSP blocked)');
   });
 
   it('shows count and Show all toggle (no silent truncation) plus avg winning odds on MobileModelView', () => {
@@ -547,7 +558,7 @@ describe('Model views (400 target & OPP-15 flipped-race controls)', () => {
     expect(html).toContain('data-testid="mobile-flipped-expand-btn"');
     expect(html).toContain('Show all 12');
     expect(html).toContain('data-testid="flipped-avg-win-odds"');
-    expect(html).toContain('v1.2: 2W (avg $3.20) · Leg: 1W (avg $9.50)');
+    expect(html).toContain('v2.0: 2W (avg $3.20) · Leg: 1W (avg $9.50)');
 
     const factorsHtml = renderToStaticMarkup(
       createElement(MobileModelView, {
@@ -781,7 +792,7 @@ describe('Results views (Tracked Exotics individual toggles & copy fixes)', () =
     ];
     const exoticsEquitySeries = buildExoticsEquitySeries(sampleDocs, true);
     return {
-      historyScope: 'v1.2_live' as const,
+      historyScope: 'v1.2_archived' as const,
       onHistoryScopeChange: () => {},
       coreOnly: true,
       onToggleCoreOnly: () => {},
@@ -851,5 +862,190 @@ describe('Results views (Tracked Exotics individual toggles & copy fixes)', () =
     expect(mobileExoticsHtml).toContain('data-testid="exotic-card-exacta"');
     expect(mobileExoticsHtml).toContain('aria-pressed="true"');
     expect(mobileExoticsHtml).toContain('Tap card to toggle curve');
+  });
+
+  it('paginates SETTLED RESULTS at 25/page, hides false v1.2-only tag on v1.0_legacy, and renders DH WIN, TRI/F4 chips, and Tote dividend', () => {
+    const baseProps = makeExoticsResultsProps('exotics');
+    // 1. No false "v1.2 only" pill when historyScope === 'v1.0_legacy'
+    const legacyHtml = renderToStaticMarkup(
+      createElement(DesktopResultsView, {
+        ...baseProps,
+        historyScope: 'v1.0_legacy',
+      })
+    );
+    expect(legacyHtml).not.toContain('v1.2 only');
+    expect(legacyHtml).not.toContain('v2.0 only');
+
+    // 2. 30 settled rows paginate cleanly to Showing 1–25 of 30 with 25/50/100 selector + DH WIN + TRI chip + Tote $1.80
+    const rows = Array.from({ length: 30 }, (_, idx) => ({
+      settlement: {
+        settlement_id: `s-${idx + 1}`,
+        date: idx === 0 ? '2027-01-02' : '2027-01-01',
+        meeting_name: 'Murray Bridge',
+        race_number: (idx % 8) + 1,
+      } as any,
+      settlementId: `s-${idx + 1}`,
+      date: idx === 0 ? '2027-01-02' : '2027-01-01',
+      meetingName: 'Murray Bridge',
+      raceNumber: (idx % 8) + 1,
+      state: 'SA',
+      trackCondition: 'Good 4',
+      conditionBand: 'Good',
+      distanceBand: '1200-1400m',
+      oddsBand: '$2-$3',
+      runnerNumber: idx + 1,
+      runnerName: idx === 0 ? 'Equal First' : `Runner ${idx + 1}`,
+      silkUrl: '',
+      outcome: (idx === 0 ? 'W' : 'L') as 'W' | 'L',
+      finishLabel: idx === 0 ? '1st =' : '4th',
+      isDeadHeat: idx === 0,
+      deadHeatCount: idx === 0 ? 2 : null,
+      skipLabel: null,
+      livePrice: 2.4,
+      spPrice: 2.1,
+      toteSpSource: idx === 0 ? 'one_pool' : null,
+      onePoolWinDiv: idx === 0 ? 1.8 : null,
+      hasDeduction: false,
+      ratedPrice: 2.0,
+      settledOdds: idx === 0 ? 1.8 : 2.1,
+      clvSpPct: 14.3,
+      clvBspPct: null,
+      stake: 10,
+      effectiveReturn: idx === 0 ? 18 : 0,
+      netProfit: idx === 0 ? 8 : -10,
+      prominentExoticChips:
+        idx === 0
+          ? [
+              { key: 'trifecta' as const, shortTag: 'TRI', label: 'Trifecta', won: true, isVoid: false, profit: 45, returnAmt: 55, stake: 10, matchedCombosCount: 1 },
+              { key: 'first4' as const, shortTag: 'F4', label: 'First 4', won: false, isVoid: false, profit: -10, returnAmt: 0, stake: 10, matchedCombosCount: 0 },
+            ]
+          : [],
+      overrideKey: `s-${idx + 1}:win_all`,
+      hasOverride: false,
+    }));
+
+    const pagedHtml = renderToStaticMarkup(
+      createElement(DesktopResultsView, {
+        ...baseProps,
+        historyScope: 'v2.0_live',
+        ticketRows: rows,
+        totalRaceCountInScope: 30,
+      })
+    );
+    expect(pagedHtml).toContain('data-testid="settled-pagination"');
+    expect(pagedHtml).toContain('data-testid="settled-page-size-select"');
+    expect(pagedHtml).toContain('Showing 1–25 of 30');
+    expect(pagedHtml).toContain('data-testid="settled-dh-win-pill"');
+    expect(pagedHtml).toContain('DH WIN');
+    expect(pagedHtml).toContain('data-testid="settled-exotic-chip-trifecta"');
+    expect(pagedHtml).toContain('data-testid="settled-exotic-chip-first4"');
+    expect(pagedHtml).toContain('Tote $1.80');
+    // Strictly 25 desktop table rows rendered on page 1 (not all 30)
+    const desktopRowMatches = pagedHtml.match(/Murray Bridge R\d+<\/div>/g) ?? [];
+    expect(desktopRowMatches.length).toBe(25);
+    // v2.0 Live hides the redundant Tracked Exotics toggle button (prominent exotics shown directly)
+    expect(pagedHtml).not.toContain('Tracked Exotics On');
+    expect(pagedHtml).toContain('Prominent Exotics (Separate From Top Picks)');
+  });
+});
+
+describe('Cycle 21 Racecards & RecentStartsList UI upgrades', () => {
+  it('renders prominent Trifecta & First 4 inside FORMLINE TOP 4, Protest Upheld banner, Dead Heat for 2nd badge, No overlay chip, and TBC jockey', () => {
+    const meeting = makeMeeting({ date: '2027-01-01', model_version: 'v2.0' });
+    const baseRace = makeRace({
+      date: '2027-01-01',
+      model_version: 'v2.0',
+      settled: true,
+      protest_upheld: true,
+      protest_summary: '2nd protested against 1st — upheld by stewards',
+      win_selection: {
+        runner_number: 4,
+        name: "They'Reallsisters",
+        barrier: 3,
+        jockey: 'Unknown',
+        trainer: "M. D'Argento",
+        composite_score: 62.4,
+        win_prob_pct: 24.5,
+        rated_price: 4.08,
+        opening_price: 4.5,
+        live_price: 3.4,
+        is_value_overlay: false,
+        edge_pct: -16.7,
+        skipped: true,
+        skip_reason: 'no_qualifying_overlay',
+        market_fluc: {
+          opening_win: 4.5,
+          live_win: 3.4,
+          opening_implied_prob: 22.2,
+          live_implied_prob: 29.4,
+          implied_prob_delta_pct: 7.2,
+          fluc_pct: 24.4,
+          direction: 'Firmer',
+        },
+      },
+      results: [
+        { position: 1, runner_number: 4, name: "They'Reallsisters", barrier: 3, margin_length: 0 },
+        { position: 2, runner_number: 7, name: "O'Donnell", barrier: 5, margin_length: 0.4 },
+        { position: 2, runner_number: 9, name: "D'Argento", barrier: 8, margin_length: 0.4 },
+      ],
+    });
+    baseRace.scored_runners[0] = { ...baseRace.scored_runners[0], jockey: 'Unknown' };
+
+    const html = renderToStaticMarkup(
+      createElement(DesktopRaceView, {
+        race: baseRace,
+        meeting,
+        topFourRunners: baseRace.scored_runners,
+        noVigEdges: new Map(),
+        onSelectRunner: () => {},
+        expandedRunnerNums: new Set<number>(),
+        onToggleRunnerForm: () => {},
+        onToggleExpandAll: () => {},
+      })
+    );
+    expect(html).toContain('data-testid="prominent-exotic-trifecta"');
+    expect(html).toContain('data-testid="prominent-exotic-first4"');
+    expect(html).toContain('Trifecta');
+    expect(html).toContain('First 4');
+    expect(html).toContain('data-testid="protest-upheld-badge"');
+    expect(html).toContain('Protest Upheld');
+    expect(html).toContain('data-testid="protest-summary-callout"');
+    expect(html).toContain('data-testid="dead-heat-header-badge"');
+    expect(html).toContain('Dead Heat for 2nd');
+    expect(html).toContain('2nd =');
+    expect(html).toContain('No overlay');
+    expect(html).toContain('>TBC</span>');
+    expect(html).not.toContain('Unknown');
+  });
+
+  it('renders HURDLE/STEEPLE badges, DH badge, PROTEST badge, and upright Title Case named race pill in RecentStartsList', () => {
+    const race = makeRace({ date: '2027-01-01', model_version: 'v2.0' });
+    const runner = {
+      ...race.scored_runners[0],
+      recent_history: [
+        {
+          type: 'race' as const,
+          date: '2026-12-20',
+          track: 'WNBL',
+          distance_m: 3200,
+          track_condition: 'Soft 6',
+          class_raw: 'BRIERLY STEEPLE',
+          finish_pos: 1,
+          field_size: 10,
+          margin_l: 0.02,
+          is_dead_heat: true,
+          protest_outcome: 'promoted' as const,
+          starting_price: 4.2,
+        },
+      ],
+    };
+    const html = renderToStaticMarkup(
+      createElement(RecentStartsList, { runner, raceDateIso: '2027-01-01' })
+    );
+    expect(html).toContain('STEEPLE');
+    expect(html).toContain('Brierly Steeple');
+    expect(html).toContain('data-testid="recent-start-dh-pill"');
+    expect(html).toContain('data-testid="recent-start-protest-pill"');
+    expect(html).toContain('PROTEST ↑');
   });
 });

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { V1_2_LIVE_START_DATE } from './historyScope';
+import { V2_0_LIVE_START_DATE } from './historyScope';
 import type { MeetingDoc, SettlementDoc } from './types';
 
 const mockWhere = vi.fn((...args: unknown[]) => ({ type: 'where', args }));
@@ -44,30 +44,30 @@ describe('firebase minDate scoping & idempotent full-history helpers', () => {
     vi.unstubAllEnvs();
   });
 
-  it('applies single-field where(date >= V1_2_LIVE_START_DATE) + orderBy(date, desc) when minDate is provided', async () => {
+  it('applies single-field where(date >= V2_0_LIVE_START_DATE) + orderBy(date, desc) when minDate is provided', async () => {
     const mod = await loadFirebaseModule();
 
-    await mod.fetchSettlements({ minDate: V1_2_LIVE_START_DATE });
+    await mod.fetchSettlements({ minDate: V2_0_LIVE_START_DATE });
     expect(mockCollection).toHaveBeenLastCalledWith(expect.anything(), 'settlements');
-    expect(mockWhere).toHaveBeenLastCalledWith('date', '>=', '2026-12-23');
+    expect(mockWhere).toHaveBeenLastCalledWith('date', '>=', '2027-01-01');
     expect(mockOrderBy).toHaveBeenLastCalledWith('date', 'desc');
     expect(mockLimit).toHaveBeenLastCalledWith(3000);
     expect(mockQuery).toHaveBeenLastCalledWith(
       { type: 'collection', name: 'settlements' },
-      { type: 'where', args: ['date', '>=', '2026-12-23'] },
+      { type: 'where', args: ['date', '>=', '2027-01-01'] },
       { type: 'orderBy', args: ['date', 'desc'] },
       { type: 'limit', args: [3000] }
     );
 
-    await mod.fetchAllMeetingsForAudit({ minDate: V1_2_LIVE_START_DATE });
+    await mod.fetchAllMeetingsForAudit({ minDate: V2_0_LIVE_START_DATE });
     expect(mockCollection).toHaveBeenLastCalledWith(expect.anything(), 'meetings');
-    expect(mockWhere).toHaveBeenLastCalledWith('date', '>=', '2026-12-23');
+    expect(mockWhere).toHaveBeenLastCalledWith('date', '>=', '2027-01-01');
     expect(mockOrderBy).toHaveBeenLastCalledWith('date', 'desc');
     expect(mockLimit).toHaveBeenLastCalledWith(1000);
 
-    await mod.fetchAllRacesForAudit({ minDate: V1_2_LIVE_START_DATE });
+    await mod.fetchAllRacesForAudit({ minDate: V2_0_LIVE_START_DATE });
     expect(mockCollection).toHaveBeenLastCalledWith(expect.anything(), 'races');
-    expect(mockWhere).toHaveBeenLastCalledWith('date', '>=', '2026-12-23');
+    expect(mockWhere).toHaveBeenLastCalledWith('date', '>=', '2027-01-01');
     expect(mockOrderBy).toHaveBeenLastCalledWith('date', 'desc');
     expect(mockLimit).toHaveBeenLastCalledWith(2500);
   });
@@ -89,11 +89,12 @@ describe('firebase minDate scoping & idempotent full-history helpers', () => {
     expect(mockLimit).toHaveBeenLastCalledWith(4000);
   });
 
-  it('identifies which HistoryScope values require pre-v1.2 full history', async () => {
+  it('identifies which HistoryScope values require pre-v2.0 full history', async () => {
     const mod = await loadFirebaseModule();
-    expect(mod.scopeRequiresFullHistory('v1.2_live')).toBe(false);
-    expect(mod.scopeRequiresFullHistory('v1.2_reassessed_all')).toBe(true);
+    expect(mod.scopeRequiresFullHistory('v2.0_live')).toBe(false);
+    expect(mod.scopeRequiresFullHistory('v1.2_archived')).toBe(true);
     expect(mod.scopeRequiresFullHistory('v1.0_legacy')).toBe(true);
+    expect(mod.scopeRequiresFullHistory('all')).toBe(true);
   });
 
   it('executes full-history expansion at most once, coalesces concurrent calls, and recovers cleanly on error', async () => {

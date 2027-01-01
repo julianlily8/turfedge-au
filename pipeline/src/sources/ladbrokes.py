@@ -755,6 +755,11 @@ class LadbrokesSource:
                     "track_condition": m.get("track_condition") or "Good4",
                     "track_condition_band": normalize_track_condition_band(m.get("track_condition") or "Good4"),
                     "quaddie_races": [int(x) for x in (m.get("quaddie") or []) if str(x).isdigit()],
+                    "early_quaddie_races": [
+                        int(x)
+                        for x in (m.get("early_quaddie") or m.get("early_quaddie_races") or [])
+                        if str(x).isdigit()
+                    ],
                     "track_meta": track_meta,
                     "races": races_summary,
                 }
@@ -990,6 +995,48 @@ class LadbrokesSource:
 
         parsed_dividends = self._parse_dividends(dividends_raw)
 
+        # Optional protest / correct-weight metadata (gracefully defaults when absent)
+        protest_raw = race.get("protest") or data.get("protest") or {}
+        protest_status_str = str(
+            race.get("protest_status")
+            or (protest_raw.get("status") if isinstance(protest_raw, dict) else protest_raw)
+            or ""
+        ).strip()
+        protest_status_l = protest_status_str.lower()
+        protest_lodged = bool(
+            race.get("protest_lodged")
+            or (isinstance(protest_raw, dict) and protest_raw.get("lodged"))
+            or any(k in protest_status_l for k in ("lodged", "pending", "under protest", "hearing"))
+        )
+        protest_upheld = bool(
+            race.get("protest_upheld")
+            or (isinstance(protest_raw, dict) and protest_raw.get("upheld"))
+            or ("upheld" in protest_status_l)
+        )
+        protest_summary = str(
+            race.get("protest_summary")
+            or (protest_raw.get("summary") if isinstance(protest_raw, dict) else "")
+            or (protest_status_str if (protest_lodged or protest_upheld) else "")
+        ).strip()
+        relegated_numbers = [
+            int(x)
+            for x in (
+                race.get("relegated_numbers")
+                or (protest_raw.get("relegated_numbers") if isinstance(protest_raw, dict) else [])
+                or []
+            )
+            if str(x).strip().isdigit() and int(str(x).strip()) > 0
+        ]
+        promoted_numbers = [
+            int(x)
+            for x in (
+                race.get("promoted_numbers")
+                or (protest_raw.get("promoted_numbers") if isinstance(protest_raw, dict) else [])
+                or []
+            )
+            if str(x).strip().isdigit() and int(str(x).strip()) > 0
+        ]
+
         official_sub: Optional[int] = None
         for sub_key in ("substitute", "tote_substitute", "substitute_runner_number", "official_substitute"):
             raw_sub = race.get(sub_key)
@@ -1024,6 +1071,11 @@ class LadbrokesSource:
             ),
             "positions_paid": int(race.get("positions_paid") or 3),
             "official_substitute": official_sub,
+            "protest_lodged": protest_lodged,
+            "protest_upheld": protest_upheld,
+            "protest_summary": protest_summary,
+            "relegated_numbers": relegated_numbers,
+            "promoted_numbers": promoted_numbers,
             "runners": runners,
             "scratched_runners": scratched_runners,
             "scratched_numbers": scratched_numbers,
@@ -1112,26 +1164,33 @@ class LadbrokesSource:
     @staticmethod
     def _parse_dividends(dividends_raw: List[Dict[str, Any]]) -> Dict[str, Any]:
         """
-        Extract Best Tote Win/Place and official Exacta, Trifecta, First4, Quaddie dividends.
-        Also stores per-combination maps (`*_by_combo`, e.g. `11-3-8-1: 67.7`) keyed by official
-        `positions` so dead-heat races pay the exact dividend for the winning combination(s) held.
+        Extract Best Tote Win/Place and official Quinella, Exacta, Trifecta, First4, Quaddie,
+        Early Quaddie, and Running Double dividends.
+        Also stores per-combination maps (`*_by_combo`) keyed by official `positions` (with
+        canonical sorted `min-max` keys for Quinella) so dead-heat races sum exact payouts.
         """
         win_divs: Dict[int, List[float]] = {}
         place_divs: Dict[int, List[float]] = {}
         exotics: Dict[str, List[float]] = {
+            "quinella": [],
             "exacta": [],
             "trifecta": [],
             "first4": [],
             "quaddie": [],
+            "early_quaddie": [],
+            "running_double": [],
         }
         exotics_by_combo: Dict[str, Dict[str, List[float]]] = {
+            "quinella": {},
             "exacta": {},
             "trifecta": {},
             "first4": {},
             "quaddie": {},
+            "early_quaddie": {},
+            "running_double": {},
         }
 
-        def _combo_key(pos_list: Any, expected_len: int) -> Optional[str]:
+        def _combo_key(pos_list: Any, expected_len: int, unordered: bool = False) -> Optional[str]:
             if not isinstance(pos_list, list) or len(pos_list) != expected_len:
                 return None
             try:
@@ -1141,6 +1200,8 @@ class LadbrokesSource:
                 else:
                     nums = [int(p) for p in pos_list]
                 if all(n > 0 for n in nums):
+                    if unordered:
+                        nums = sorted(nums)
                     return "-".join(str(n) for n in nums)
             except (TypeError, ValueError, AttributeError):
                 return None
@@ -1155,7 +1216,12 @@ class LadbrokesSource:
             if val <= 0:
                 continue
             positions = d.get("positions") or []
-            if "win" in pname_raw and "double" not in pname_raw and positions:
+            if "running_double" in pname_norm or ("running" in pname_raw and "double" in pname_raw):
+                exotics["running_double"].append(val)
+                ck = _combo_key(positions, 2)
+                if ck:
+                    exotics_by_combo["running_double"].setdefault(ck, []).append(val)
+            elif "win" in pname_raw and "double" not in pname_raw and positions:
                 rn = int(positions[0].get("runner_number") or 0)
                 if rn:
                     win_divs.setdefault(rn, []).append(val)
@@ -1163,6 +1229,11 @@ class LadbrokesSource:
                 rn = int(positions[0].get("runner_number") or 0)
                 if rn:
                     place_divs.setdefault(rn, []).append(val)
+            elif "quinella" in pname_norm:
+                exotics["quinella"].append(val)
+                ck = _combo_key(positions, 2, unordered=True)
+                if ck:
+                    exotics_by_combo["quinella"].setdefault(ck, []).append(val)
             elif "exacta" in pname_norm:
                 exotics["exacta"].append(val)
                 ck = _combo_key(positions, 2)
@@ -1182,6 +1253,11 @@ class LadbrokesSource:
                 ck = _combo_key(positions, 4)
                 if ck:
                     exotics_by_combo["first4"].setdefault(ck, []).append(val)
+            elif ("quaddie" in pname_norm or "quadrella" in pname_norm) and "early" in pname_norm:
+                exotics["early_quaddie"].append(val)
+                ck = _combo_key(positions, 4)
+                if ck:
+                    exotics_by_combo["early_quaddie"].setdefault(ck, []).append(val)
             elif ("quaddie" in pname_norm or "quadrella" in pname_norm) and "early" not in pname_norm:
                 exotics["quaddie"].append(val)
                 ck = _combo_key(positions, 4)
@@ -1191,12 +1267,18 @@ class LadbrokesSource:
         return {
             "best_tote_win": {str(k): round(max(v), 2) for k, v in win_divs.items()},
             "best_tote_place": {str(k): round(max(v), 2) for k, v in place_divs.items()},
+            "quinella": round(max(exotics["quinella"]), 2) if exotics["quinella"] else None,
             "exacta": round(max(exotics["exacta"]), 2) if exotics["exacta"] else None,
             "trifecta": round(max(exotics["trifecta"]), 2) if exotics["trifecta"] else None,
             "first4": round(max(exotics["first4"]), 2) if exotics["first4"] else None,
             "quaddie": round(max(exotics["quaddie"]), 2) if exotics["quaddie"] else None,
+            "early_quaddie": round(max(exotics["early_quaddie"]), 2) if exotics["early_quaddie"] else None,
+            "running_double": round(max(exotics["running_double"]), 2) if exotics["running_double"] else None,
+            "quinella_by_combo": {ck: round(max(vs), 2) for ck, vs in exotics_by_combo["quinella"].items()},
             "exacta_by_combo": {ck: round(max(vs), 2) for ck, vs in exotics_by_combo["exacta"].items()},
             "trifecta_by_combo": {ck: round(max(vs), 2) for ck, vs in exotics_by_combo["trifecta"].items()},
             "first4_by_combo": {ck: round(max(vs), 2) for ck, vs in exotics_by_combo["first4"].items()},
             "quaddie_by_combo": {ck: round(max(vs), 2) for ck, vs in exotics_by_combo["quaddie"].items()},
+            "early_quaddie_by_combo": {ck: round(max(vs), 2) for ck, vs in exotics_by_combo["early_quaddie"].items()},
+            "running_double_by_combo": {ck: round(max(vs), 2) for ck, vs in exotics_by_combo["running_double"].items()},
         }

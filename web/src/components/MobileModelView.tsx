@@ -55,6 +55,15 @@ export function MobileModelView({
   const [factorsExpanded, setFactorsExpanded] = useState<boolean>(false);
   const [showAllFlipped, setShowAllFlipped] = useState<boolean>(false);
 
+  const activeVerLabel =
+    historyScope === 'v2.0_live'
+      ? 'v2.0'
+      : historyScope === 'v1.2_archived'
+      ? 'v1.2'
+      : hygiene.versionCounts.v20 > 0
+      ? 'v2.0'
+      : 'v1.2';
+
   const verdictSentence = useMemo(() => buildModelVerdictSentence(shadow), [shadow]);
   const flippedAvgOdds = useMemo(
     () => computeFlippedAvgWinOdds(shadow.flipped.races),
@@ -66,9 +75,10 @@ export function MobileModelView({
         shadow.flipped.v12.wins,
         flippedAvgOdds.v12AvgWinOdds,
         shadow.flipped.legacy.wins,
-        flippedAvgOdds.legacyAvgWinOdds
+        flippedAvgOdds.legacyAvgWinOdds,
+        activeVerLabel
       ),
-    [shadow.flipped.v12.wins, shadow.flipped.legacy.wins, flippedAvgOdds]
+    [shadow.flipped.v12.wins, shadow.flipped.legacy.wins, flippedAvgOdds, activeVerLabel]
   );
   const brokenFeedCount = useMemo(
     () => factorHealth.factors.filter((f) => f.coveragePct === 0 || f.isConstant).length,
@@ -307,7 +317,7 @@ export function MobileModelView({
               </h2>
               <InfoPopover
                 label="About New vs. Old Version A/B test"
-                content="Side-by-side live test comparing the current v1.2 ratings against the frozen original v1.0 baseline on the exact same settled races."
+                content={`Side-by-side live test comparing ${activeVerLabel} ratings against the frozen original v1.0 baseline on the exact same settled races.`}
               />
             </div>
 
@@ -347,7 +357,7 @@ export function MobileModelView({
                   Flipped ({shadow.flipped.count})
                 </div>
                 <div className="mt-1 text-xs font-bold text-[var(--ink)]">
-                  v1.2 {shadow.flipped.v12.wins}W vs Leg {shadow.flipped.legacy.wins}W
+                  {activeVerLabel} {shadow.flipped.v12.wins}W vs Leg {shadow.flipped.legacy.wins}W
                 </div>
                 <div className="text-[11px] text-[var(--ink-muted)]">
                   {fmtSigned(shadow.flipped.v12.netProfit)} vs {fmtSigned(shadow.flipped.legacy.netProfit)}
@@ -455,7 +465,7 @@ export function MobileModelView({
                     </div>
                     <div className="mt-1 flex justify-between gap-2">
                       <span className={r.v12Won ? 'font-bold text-[var(--pos)]' : 'text-[var(--ink)]'}>
-                        v1.2: {r.v12Runner}
+                        {activeVerLabel}: {r.v12Runner}
                       </span>
                       <span className={r.v12Profit >= 0 ? 'font-bold text-[var(--pos)]' : 'text-[var(--neg)]'}>
                         {fmtSigned(r.v12Profit)}
@@ -651,20 +661,60 @@ export function MobileModelView({
         </section>
       )}
 
-      {/* 4. DATA HYGIENE */}
+      {/* 4. DATA HYGIENE & CLV */}
       {subTab === 'hygiene' && (
         <section
           data-testid="data-hygiene-section"
           className="card-lift space-y-2.5 rounded-lg border border-[var(--hairline)] bg-[var(--surface)] p-3.5"
         >
-          <div className="flex items-center justify-between gap-2">
-            <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
-              Data Hygiene
-            </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-xs font-bold uppercase tracking-wide text-[var(--ink)]">
+                CLV &amp; Data Hygiene
+              </h2>
+              {hygiene.skippedVoidCount > 0 && (
+                <p data-testid="hygiene-skipped-void-note" className="text-[10.5px] text-[var(--ink-muted)] tabular-nums">
+                  {hygiene.stakedRacesCount} staked · {hygiene.skippedVoidCount} skipped/void
+                </p>
+              )}
+            </div>
             <span className="text-[11px] tabular-nums text-[var(--ink-muted)]">
-              v1.2: {hygiene.versionCounts.v12}
-              {hygiene.versionCounts.v10 > 0 ? ` · v1.0: ${hygiene.versionCounts.v10}` : ''}
+              {[
+                hygiene.versionCounts.v20 > 0 ? `v2.0: ${hygiene.versionCounts.v20}` : null,
+                hygiene.versionCounts.v12 > 0 || hygiene.versionCounts.v20 === 0 ? `v1.2: ${hygiene.versionCounts.v12}` : null,
+                hygiene.versionCounts.v10 > 0 ? `v1.0: ${hygiene.versionCounts.v10}` : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
             </span>
+          </div>
+
+          {/* Mobile CLV Strip */}
+          <div data-testid="model-clv-strip" className="grid grid-cols-3 gap-1.5 text-center tabular-nums">
+            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-1.5 py-2">
+              <div className="text-[9.5px] font-bold uppercase text-[var(--ink-muted)]">CLV SP</div>
+              <div className="mt-0.5 text-xs font-bold text-[var(--ink)]">
+                {hygiene.clvSummary.avgClvSpPct !== null
+                  ? `${hygiene.clvSummary.avgClvSpPct > 0 ? '+' : ''}${hygiene.clvSummary.avgClvSpPct.toFixed(1)}%`
+                  : '—'}
+              </div>
+            </div>
+            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-1.5 py-2">
+              <div className="text-[9.5px] font-bold uppercase text-[var(--ink-muted)]">CLV BSP</div>
+              <div className="mt-0.5 text-xs font-bold text-[var(--ink)]">
+                {hygiene.clvSummary.avgClvBspPct !== null
+                  ? `${hygiene.clvSummary.avgClvBspPct > 0 ? '+' : ''}${hygiene.clvSummary.avgClvBspPct.toFixed(1)}%`
+                  : '— (BSP)'}
+              </div>
+            </div>
+            <div className="rounded border border-[var(--hairline)] bg-[var(--surface-band)]/75 px-1.5 py-2">
+              <div className="text-[9.5px] font-bold uppercase text-[var(--ink-muted)]">Lock</div>
+              <div className="mt-0.5 text-xs font-bold text-[var(--ink)]">
+                {hygiene.clvSummary.avgMinutesToJump !== null
+                  ? `T-${hygiene.clvSummary.avgMinutesToJump.toFixed(0)}m`
+                  : '—'}
+              </div>
+            </div>
           </div>
 
           <div className="space-y-2">

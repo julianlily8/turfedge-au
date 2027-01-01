@@ -16,15 +16,25 @@ from pipeline.scripts._common import commit_patches, doc_size_bytes, in_date_ran
 from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer, normalize_runner_gender_pronouns
 from pipeline.src.engine.pricing import (
     MAX_WIN_ODDS_V1_2,
-    MIN_SRM_FIELD_SIZE,
-    MIN_SRM_TOP4_FIELD_SIZE,
     MIN_WIN_ODDS,
     UNIT_STAKE,
     build_meeting_quaddie,
-    get_srm_haircut,
-    get_srm_min_odds,
     price_and_generate_bets,
 )
+
+# Historical-only SRM constants retained locally for archived pre-v2.0 re-evaluation script compatibility
+MIN_SRM_FIELD_SIZE = 5
+MIN_SRM_TOP4_FIELD_SIZE = 6
+_HIST_SRM_HAIRCUT = {2: 0.75, 3: 0.68, 4: 0.62}
+_HIST_SRM_MIN_ODDS = {2: 2.20, 3: 3.20, 4: 5.50}
+
+
+def get_srm_haircut(leg_count: int, weights_cfg: Optional[Dict[str, Any]] = None) -> float:
+    return float(_HIST_SRM_HAIRCUT.get(int(leg_count), 0.62))
+
+
+def get_srm_min_odds(leg_count: int, weights_cfg: Optional[Dict[str, Any]] = None) -> float:
+    return float(_HIST_SRM_MIN_ODDS.get(int(leg_count), 5.50))
 from pipeline.src.engine.scorer_23pt import (
     BAYESIAN_SR_PRIOR,
     ELITE_TRAINERS,
@@ -38,16 +48,31 @@ from pipeline.src.engine.scorer_23pt import (
     extract_pre_jump_top_fluc,
     load_factor_weights,
     load_factor_weights_v1,
+    load_factor_weights_v1_2,
     rescore_runners_with_weights,
 )
 from pipeline.src.engine.settlement import (
     _finish_position_map,
     _settle_quaddie_ticket,
-    _srm_leg_won,
     compute_bsp_profit_net,
     get_betfair_commission_rate,
     settle_single_exotic,
 )
+
+
+def _srm_leg_won(pos: Optional[int], market: str) -> bool:
+    if pos is None or pos <= 0:
+        return False
+    m = (market or "").lower()
+    if "top 2" in m:
+        return pos <= 2
+    if "top 3" in m:
+        return pos <= 3
+    if "top 4" in m:
+        return pos <= 4
+    if "top 10" in m:
+        return pos <= 10
+    return pos == 1
 from pipeline.src.sources.weather import has_valid_weather_wind
 
 REEVALUATION_REASON = "audit_20261230_v2_deductions_vet_pronouns"
@@ -1126,7 +1151,7 @@ def run_reevaluate_all_models(
                 pre_race_intel_by_key[snap.id] = d
 
     now_iso = datetime.now(timezone.utc).isoformat()
-    v12_cfg = load_factor_weights()
+    v12_cfg = load_factor_weights_v1_2()
     v10_cfg = {
         **load_factor_weights_v1(),
         "pricing_mode": "legacy_72_28",

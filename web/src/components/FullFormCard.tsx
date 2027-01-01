@@ -102,8 +102,11 @@ export function FullFormCard({
       ? `Rated $${runner.rated_price.toFixed(2)}`
       : null;
 
-  // Compact inline Prep strip items (omit 3rd/4th Up when absent — never fabricate 0: 0-0-0)
-  const prepItems: Array<{ key: string; label: string; value: string; active: boolean }> = [
+  const jumpsRecordVal = formatFormStatValue(fs?.jumps_record);
+  const hasJumpsRecord = jumpsRecordVal !== '—';
+
+  // Prep & optional Jumps stat-card boxes rendered BELOW Going (zero fabricated 0: 0-0-0 boxes)
+  const prepCards: Array<{ key: string; label: string; value: string; active: boolean }> = [
     { key: 'first_up', label: '1st Up', value: firstUpVal, active: activePrepNum === 1 },
     { key: 'second_up', label: '2nd Up', value: secondUpVal, active: activePrepNum === 2 },
     ...(hasThirdUp
@@ -112,28 +115,31 @@ export function FullFormCard({
     ...(hasFourthUp
       ? [{ key: 'fourth_up', label: '4th Up', value: fourthUpVal, active: activePrepNum === 4 }]
       : []),
+    ...(hasJumpsRecord
+      ? [{ key: 'jumps', label: 'Jumps', value: jumpsRecordVal, active: false }]
+      : []),
   ];
 
-  // Uniform 3×5 Career & Conditions Profile Grid (zero col-span overrides)
+  // Uniform 3×5 Career & Conditions Profile Grid (zero col-span overrides, exact Row 1–3 order)
   const statTiles: Array<{
     key: string;
     label: string;
     value: string;
     highlight?: boolean;
   }> = [
-    // Row 1: Career Summary
+    // Row 1: CAREER · WIN % · PLACE % · PRIZEMONEY · AVG $
+    { key: 'career', label: 'Career', value: career.careerText },
     { key: 'win', label: 'Win %', value: career.winPctText },
     { key: 'place', label: 'Place %', value: career.placePctText },
-    { key: 'career', label: 'Career', value: career.careerText },
-    { key: 'avg', label: 'Avg $', value: career.avgPrizeText },
     { key: 'prize', label: 'Prizemoney', value: career.prizeMoneyText },
-    // Row 2: Track & Connections
+    { key: 'avg', label: 'Avg $', value: career.avgPrizeText },
+    // Row 2: TRK/DIST · TRACK · DISTANCE · JCKY / HORSE · JCKY / TRNR
     { key: 'trk_dist', label: 'Trk/Dist', value: formatFormStatValue(fs?.track_distance), highlight: true },
     { key: 'track', label: 'Track', value: formatFormStatValue(fs?.track), highlight: true },
     { key: 'distance', label: 'Distance', value: formatFormStatValue(fs?.distance), highlight: true },
     { key: 'jcky_horse', label: 'Jcky / Horse', value: jckyHorseVal, highlight: true },
     { key: 'jcky_trnr', label: 'Jcky / Trnr', value: jckyTrnrVal },
-    // Row 3: Going / Surfaces
+    // Row 3: FIRM · GOOD · SOFT · HEAVY · SYNTHETIC
     { key: 'firm', label: 'Firm', value: formatFormStatValue(fs?.firm), highlight: activeCondKey === 'firm' },
     { key: 'good', label: 'Good', value: formatFormStatValue(fs?.good), highlight: activeCondKey === 'good' },
     { key: 'soft', label: 'Soft', value: formatFormStatValue(fs?.soft), highlight: activeCondKey === 'soft' },
@@ -256,40 +262,6 @@ export function FullFormCard({
           </span>
         </div>
 
-        {/* Compact Inline Prep Strip (zero orphaned grid boxes) */}
-        <div
-          data-testid="prep-strip"
-          className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-[var(--hairline)] bg-[var(--surface)] px-3 py-1.5 text-[11px] tabular-nums"
-        >
-          <span className="text-[9.5px] font-bold uppercase tracking-wider text-[var(--ink-muted)]">
-            Prep
-          </span>
-          {prepItems.map((p) => {
-            const isActivePrep = Boolean(p.active && p.value !== '—');
-            return (
-              <span
-                key={p.key}
-                data-testid={`prep-item-${p.key}`}
-                data-highlighted={isActivePrep ? 'true' : 'false'}
-                className={`inline-flex items-center gap-1.5 rounded px-1.5 py-0.5 ${
-                  isActivePrep
-                    ? 'bg-[var(--value-tint)] text-[var(--brand-coral-text)]'
-                    : 'text-[var(--ink)]'
-                }`}
-              >
-                <span
-                  className={`text-[10px] font-semibold uppercase tracking-wide ${
-                    isActivePrep ? 'text-[var(--brand-coral-text)]' : 'text-[var(--ink-muted)]'
-                  }`}
-                >
-                  {p.label}
-                </span>
-                <span className="font-bold">{p.value}</span>
-              </span>
-            );
-          })}
-        </div>
-
         {/* Uniform 3×5 Equal-Width Stat Grid */}
         <div
           data-testid="career-conditions-grid"
@@ -317,6 +289,39 @@ export function FullFormCard({
                 </div>
                 <div className="mt-0.5 truncate text-[11.5px] font-bold text-[var(--ink)] md:text-xs">
                   {t.value}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+
+        {/* Prep Stat Cards (below Going, matching individual stat-card boxes + conditional Jumps) */}
+        <div
+          data-testid="prep-stat-cards"
+          className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-5"
+        >
+          {prepCards.map((p) => {
+            const isHighlighted = Boolean(p.active && p.value !== '—');
+            return (
+              <div
+                key={p.key}
+                data-testid={`prep-item-${p.key}`}
+                data-highlighted={isHighlighted ? 'true' : 'false'}
+                className={`min-w-0 rounded border px-2.5 py-1.5 tabular-nums ${
+                  isHighlighted
+                    ? 'border-[#E05A2B]/40 bg-[var(--surface)] ring-1 ring-inset ring-[#E05A2B]/20'
+                    : 'border-[var(--hairline)] bg-[var(--surface)]'
+                }`}
+              >
+                <div
+                  className={`truncate text-[9.5px] font-semibold uppercase tracking-wide ${
+                    isHighlighted ? 'text-[var(--brand-coral-text)]' : 'text-[var(--ink-muted)]'
+                  }`}
+                >
+                  {p.label}
+                </div>
+                <div className="mt-0.5 truncate text-[11.5px] font-bold text-[var(--ink)] md:text-xs">
+                  {p.value}
                 </div>
               </div>
             );

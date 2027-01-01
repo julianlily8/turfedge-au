@@ -10,7 +10,7 @@ import {
 } from 'lucide-react';
 import type { TodayTierFilter, TodayViewProps } from './DesktopTodayView';
 import { buildDailyBriefing } from '../lib/todayAnalytics';
-import { V1_2_LIVE_START_DATE } from '../lib/historyScope';
+import { V2_0_LIVE_START_DATE } from '../lib/historyScope';
 import { normalizeApostropheCasing } from '../lib/plainLabels';
 import { HistoryScopeSelect } from './HistoryScopeSelect';
 import { InfoPopover } from './InfoPopover';
@@ -33,7 +33,7 @@ export function MobileTodayView({
   dates,
   selectedDate,
   onDateChange,
-  historyScope = 'v1.2_live',
+  historyScope = 'v2.0_live',
   onHistoryScopeChange,
   tierFilter,
   onTierFilterChange,
@@ -119,12 +119,12 @@ export function MobileTodayView({
                 </option>
               ))}
             </select>
-            {selectedDate < V1_2_LIVE_START_DATE && historyScope === 'v1.2_reassessed_all' && (
+            {selectedDate < V2_0_LIVE_START_DATE && historyScope === 'all' && (
               <span
                 data-testid="reassessed-date-pill"
                 className="shrink-0 rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
               >
-                Reassessed
+                Archived
               </span>
             )}
           </div>
@@ -158,36 +158,36 @@ export function MobileTodayView({
         </div>
       </div>
 
-      {/* Calm Dark-Slate Daily Briefing Strip */}
+      {/* Light Tinted Scoreboard Rail + Equal Meeting Status Chips */}
       {totalRaces > 0 && (
         <div
           data-testid="daily-briefing-strip"
-          className="rounded-lg border border-[#1E3B4B] bg-[#132936] px-3 py-2 text-[11.5px] leading-snug text-slate-200 tabular-nums dark:border-[var(--hairline)] dark:bg-[#0B1C24]"
+          className="overflow-hidden rounded-lg border border-[var(--hairline)] bg-[var(--surface-band)] text-[11.5px] leading-snug text-[var(--ink)] tabular-nums"
         >
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
-            <span className="font-semibold text-white">{briefing.meetingsText}</span>
-            <span className="text-slate-500" aria-hidden="true">·</span>
-            <span>{briefing.progressText}</span>
-            {briefing.standoutText ? (
-              <>
-                <span className="text-slate-500" aria-hidden="true">·</span>
-                <span className="font-medium text-sky-200">{briefing.standoutText}</span>
-              </>
-            ) : awaitingResult.length > 0 ? (
-              <>
-                <span className="text-slate-500" aria-hidden="true">·</span>
-                <span className="text-slate-300">{awaitingResult.length} awaiting</span>
-              </>
-            ) : (
-              <>
-                <span className="text-slate-500" aria-hidden="true">·</span>
-                <span className="font-semibold text-emerald-300">Day complete</span>
-              </>
-            )}
-          </div>
-          {(briefing.topFirmer || briefing.activeBias) && (
-            <div className="mt-1 truncate text-[11px] text-slate-300">
-              {briefing.topFirmer ? (
+          <div className="px-3 py-2">
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <span className="font-bold text-[var(--ink)]">{briefing.meetingsText}</span>
+              <span className="text-[var(--ink-muted)]" aria-hidden="true">·</span>
+              <span className="text-[var(--ink-muted)]">{briefing.progressText}</span>
+              {briefing.standoutText ? (
+                <>
+                  <span className="text-[var(--ink-muted)]" aria-hidden="true">·</span>
+                  <span className="font-semibold text-[var(--rated-text)]">{briefing.standoutText}</span>
+                </>
+              ) : awaitingResult.length > 0 ? (
+                <>
+                  <span className="text-[var(--ink-muted)]" aria-hidden="true">·</span>
+                  <span className="text-[var(--ink-muted)]">{awaitingResult.length} awaiting</span>
+                </>
+              ) : (
+                <>
+                  <span className="text-[var(--ink-muted)]" aria-hidden="true">·</span>
+                  <span className="font-semibold text-[var(--pos)]">Day complete</span>
+                </>
+              )}
+            </div>
+            {briefing.topFirmer && (
+              <div className="mt-1 truncate text-[11px] text-[var(--ink-muted)]">
                 <button
                   type="button"
                   onClick={() =>
@@ -199,18 +199,36 @@ export function MobileTodayView({
                   }
                   className="text-left hover:underline"
                 >
-                  <span className="text-slate-400">Top firmer: </span>
-                  <span className="font-semibold text-white">{briefing.topFirmer.label}</span>{' '}
-                  <span className="font-bold text-emerald-300">
+                  <span>Top firmer: </span>
+                  <span className="font-semibold text-[var(--ink)]">{briefing.topFirmer.label}</span>{' '}
+                  <span className="font-bold text-[var(--pos)]">
                     +{Math.round(briefing.topFirmer.movePct)}%
                   </span>
                 </button>
-              ) : briefing.activeBias ? (
-                <span>
-                  <span className="font-semibold text-slate-100">{briefing.activeBias.meetingName}:</span>{' '}
-                  {briefing.activeBias.summary}
-                </span>
-              ) : null}
+              </div>
+            )}
+          </div>
+          {briefing.meetingStatuses.length > 0 && (
+            <div
+              data-testid="daily-briefing-meeting-chips"
+              className="no-scrollbar flex items-center gap-1.5 overflow-x-auto border-t border-[var(--hairline)] bg-[var(--surface)]/75 px-3 py-1.5"
+            >
+              {briefing.meetingStatuses.map((ms) => (
+                <button
+                  key={ms.meetingSlug}
+                  type="button"
+                  onClick={() => onJumpToRace(ms.meetingSlug, ms.firstRaceId || '')}
+                  className={`inline-flex shrink-0 items-center gap-1 rounded border px-2 py-0.5 text-[10.5px] ${
+                    ms.hasBias
+                      ? 'border-[var(--rated-border)]/45 bg-[var(--rated-bg)] text-[var(--ink)]'
+                      : 'border-[var(--hairline)] bg-[var(--surface-band)]/70 text-[var(--ink-muted)]'
+                  }`}
+                >
+                  <span className="font-semibold text-[var(--ink)]">{ms.displayName}</span>
+                  <span aria-hidden="true">·</span>
+                  <span>{ms.statusLabel}</span>
+                </button>
+              ))}
             </div>
           )}
         </div>
@@ -437,9 +455,9 @@ export function MobileTodayView({
                               key={item.raceId}
                               type="button"
                               onClick={() => onJumpToRace(item.meetingSlug, item.raceId)}
-                              className="block w-full px-3.5 py-2.5 text-left transition hover:bg-[var(--surface-band)]/55"
+                              className="block w-full text-left transition hover:bg-[var(--surface-band)]/40"
                             >
-                              <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center justify-between gap-2 border-b border-[var(--hairline)]/60 bg-[var(--surface-band)]/75 px-3.5 py-1.5">
                                 <div className="min-w-0 truncate text-xs font-bold text-[var(--ink)]">
                                   {item.meetingName} R{item.raceNumber}
                                   <span className="ml-1.5 font-normal text-[11px] text-[var(--ink-muted)]">
@@ -455,7 +473,7 @@ export function MobileTodayView({
                               </div>
 
                               {item.topPick && (
-                                <div className="mt-1.5 flex items-center justify-between gap-2">
+                                <div className="flex items-center justify-between gap-2 px-3.5 py-2">
                                   <div className="flex min-w-0 items-center gap-2">
                                     <JockeySilk
                                       runnerName={item.topPick.name}
@@ -467,16 +485,27 @@ export function MobileTodayView({
                                       <div className="truncate text-xs font-semibold text-[var(--ink)]">
                                         #{item.topPick.runnerNumber} {normalizeApostropheCasing(item.topPick.name)}
                                       </div>
-                                      <div className="text-[10.5px] tabular-nums text-[var(--ink-muted)]">
-                                        Mkt ${item.topPick.liveWin.toFixed(2)} · Rated $
-                                        {item.topPick.ratedPrice.toFixed(2)}
+                                      <div className="flex flex-wrap items-center gap-x-2 text-[10.5px] tabular-nums text-[var(--ink-muted)]">
+                                        <span className="whitespace-nowrap">
+                                          Mkt <strong className="font-semibold text-[var(--ink)]">${item.topPick.liveWin.toFixed(2)}</strong>
+                                        </span>
+                                        <span className="whitespace-nowrap">
+                                          Rated ${item.topPick.ratedPrice.toFixed(2)}
+                                        </span>
                                       </div>
                                     </div>
                                   </div>
-                                  {item.topPick.isModelLean && item.topPick.edgePct !== null ? (
+                                  {item.topPick.isNoOverlaySkipped ? (
+                                    <span
+                                      data-testid="no-overlay-skipped-pill"
+                                      className="shrink-0 whitespace-nowrap rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
+                                    >
+                                      No overlay
+                                    </span>
+                                  ) : item.topPick.isModelLean && item.topPick.edgePct !== null ? (
                                     <span
                                       title={edgeTooltip}
-                                      className="shrink-0 rounded bg-[var(--rated-bg)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[var(--rated-text)]"
+                                      className="shrink-0 whitespace-nowrap rounded bg-[var(--rated-bg)] px-1.5 py-0.5 text-[10px] font-bold tabular-nums text-[var(--rated-text)]"
                                     >
                                       +{Math.round(item.topPick.edgePct)}% edge
                                     </span>
@@ -484,7 +513,7 @@ export function MobileTodayView({
                                     <span
                                       data-testid="odds-on-skipped-pill"
                                       title="Under $1.50 odds-on floor — excluded from actionable edge badges"
-                                      className="shrink-0 rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]"
+                                      className="shrink-0 whitespace-nowrap rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-[var(--ink-muted)]"
                                     >
                                       &lt;$1.50
                                     </span>
@@ -641,12 +670,22 @@ export function MobileTodayView({
                           size={30}
                         />
                         <div className="min-w-0">
-                          <div className="truncate text-xs font-bold text-[var(--ink)]">
-                            #{item.runnerNumber} {normalizeApostropheCasing(item.runnerName)}
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate text-xs font-bold text-[var(--ink)]">
+                              #{item.runnerNumber} {normalizeApostropheCasing(item.runnerName)}
+                            </span>
+                            {item.isTopPick && (
+                              <span
+                                data-testid="standout-top-pick-pill"
+                                className="shrink-0 rounded bg-[#132936] px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-white dark:bg-[var(--brand-coral)] dark:text-white"
+                              >
+                                Top Pick
+                              </span>
+                            )}
                           </div>
                           <div className="text-[11px] tabular-nums text-[var(--ink-muted)]">
                             {item.meetingName} R{item.raceNumber} · Mkt ${item.liveWin.toFixed(2)} · Rated $
-                            {item.ratedPrice.toFixed(2)}
+                            {item.ratedPrice.toFixed(2)} · Fair ${item.fairOdds.toFixed(2)}
                           </div>
                         </div>
                       </div>
@@ -747,7 +786,7 @@ export function MobileTodayView({
                               {m.isTopPick && (
                                 <span
                                   data-testid="mover-top-pick-pill"
-                                  className="shrink-0 rounded bg-[#0D3B4C]/12 px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-[#0D3B4C] dark:bg-sky-400/15 dark:text-sky-200"
+                                  className="shrink-0 rounded bg-[#132936] px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-white dark:bg-[var(--brand-coral)] dark:text-white"
                                 >
                                   Top Pick
                                 </span>
