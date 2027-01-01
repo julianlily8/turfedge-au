@@ -14,7 +14,7 @@ import {
   formatTrackCondition,
 } from '../lib/plainLabels';
 import { computeRaceNoVigEdges } from '../lib/modelMetrics';
-import { getRaceScratchedNumberSet, getTopFourRunners } from '../lib/topFour';
+import { getTopFourRunners } from '../lib/topFour';
 import { DesktopRaceView } from './DesktopRaceView';
 import { MobileRaceView } from './MobileRaceView';
 import { RunnerAuditDrawer } from './RunnerAuditDrawer';
@@ -226,10 +226,7 @@ export function TabUpcoming({
     [activeRace]
   );
 
-  const topFourRunners = useMemo(() => {
-    const scratched = getRaceScratchedNumberSet(activeRace);
-    return getTopFourRunners(activeRace?.scored_runners || [], scratched);
-  }, [activeRace]);
+  const topFourRunners = useMemo(() => getTopFourRunners(activeRace), [activeRace]);
 
   const prominentMeetingMultis = useMemo(() => {
     const visible = getVisibleMeetingMultis();

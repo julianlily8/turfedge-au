@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
-import type { RunnerNoVigEdge } from '../lib/modelMetrics';
+import { MODEL_LEAN_MIN_NO_VIG_PROB, type RunnerNoVigEdge } from '../lib/modelMetrics';
 import {
   classifyRunnerMarketMove,
   formatFlucStepTooltip,
@@ -48,8 +48,9 @@ interface DesktopRaceViewProps {
 }
 
 const SORT_OPTIONS: { key: RunnerSortMode; label: string }[] = [
-  { key: 'rating', label: 'Rated' },
   { key: 'number', label: 'No.' },
+  { key: 'composite', label: 'Rating' },
+  { key: 'rating', label: 'Rated' },
   { key: 'market', label: 'Market' },
   { key: 'edge', label: 'Edge' },
 ];
@@ -71,7 +72,7 @@ export function DesktopRaceView({
   onToggleRunnerForm,
   onToggleExpandAll,
 }: DesktopRaceViewProps) {
-  const [sortMode, setSortMode] = useState<RunnerSortMode>('rating');
+  const [sortMode, setSortMode] = useState<RunnerSortMode>('number');
   const [fastForm, setFastForm] = useState<boolean>(false);
   const [showFullField, setShowFullField] = useState<boolean>(false);
 
@@ -454,6 +455,12 @@ export function DesktopRaceView({
               const isUnderMinFloor =
                 (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
                 Boolean(isTopPick && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
+              const hasPositiveNoVigEdge = Boolean(
+                noVigEdge &&
+                  noVigEdge.pNoVig >= MODEL_LEAN_MIN_NO_VIG_PROB &&
+                  noVigEdge.edgePct > 0 &&
+                  !isUnderMinFloor
+              );
               const isExpanded = expandedRunnerNums.has(runner.runner_number);
 
               return (
@@ -501,6 +508,12 @@ export function DesktopRaceView({
                               ({runner.barrier})
                             </span>
                           </span>
+                          <span
+                            data-testid={`runner-rating-pill-${runner.runner_number}`}
+                            className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--ink-muted)] tabular-nums"
+                          >
+                            Rating {compositeInt}
+                          </span>
                           {isTopPick && (
                             <span className="shrink-0 rounded bg-[var(--brand-petrol-btn)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-white">
                               Top Pick
@@ -517,15 +530,12 @@ export function DesktopRaceView({
                           )}
                           {fastForm ? (
                             <>
-                              <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--ink)] tabular-nums">
-                                Rating {compositeInt}/100
-                              </span>
                               {runner.speedmap_label && (
                                 <span className="shrink-0 rounded border border-[var(--hairline)] bg-[var(--market-pill)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--ink-muted)]">
                                   {runner.speedmap_label}
                                 </span>
                               )}
-                              {noVigEdge?.isModelLean && !isUnderMinFloor && (
+                              {hasPositiveNoVigEdge && noVigEdge && (
                                 <span className="shrink-0 rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--rated-text)] tabular-nums">
                                   +{noVigEdge.edgePct.toFixed(1)}% vs no-vig · EV{' '}
                                   {noVigEdge.trueEvPct > 0 ? '+' : ''}
@@ -734,7 +744,7 @@ export function DesktopRaceView({
                         >
                           ${runner.rated_price.toFixed(2)}
                         </button>
-                        {noVigEdge?.isModelLean && !isUnderMinFloor && (
+                        {hasPositiveNoVigEdge && noVigEdge && (
                           <div className="mt-1 flex flex-col items-center leading-tight tabular-nums">
                             <span
                               title={`+${noVigEdge.edgePct.toFixed(1)}% vs margin-removed market fair price ($${noVigEdge.fairOdds.toFixed(2)}); True EV ${noVigEdge.trueEvPct > 0 ? '+' : ''}${noVigEdge.trueEvPct.toFixed(1)}% vs live odds`}

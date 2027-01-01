@@ -65,12 +65,22 @@ export function getActiveWinSelectionRunnerNumber(
   return top1 ? top1.runner_number : null;
 }
 
-/**
- * Returns up to 4 active (non-scratched) runners ordered strictly by unclipped
- * `probabilities.win` descending (falling back to `rated_price` asc -> `rank` asc -> `runner_number` asc).
- * Also excludes any runner number listed in optional `scratchedNumbers`.
- */
-export function getTopFourRunners(
+export function isV20AlignedRace(
+  race?: Pick<RaceDoc, 'pricing_mode' | 'model_version' | 'date'> | null
+): boolean {
+  if (!race) return false;
+  if (race.pricing_mode === 'convex_log_pool') return true;
+  if (race.model_version === 'v2.0') return true;
+  if (typeof race.date === 'string' && race.date.slice(0, 10) >= '2027-01-01') return true;
+  return false;
+}
+
+type TopFourRaceInput = Pick<
+  RaceDoc,
+  'scored_runners' | 'scratched_runners' | 'scratched_numbers' | 'win_selection' | 'pricing_mode' | 'model_version' | 'date'
+>;
+
+function sortActiveByWinProb(
   runners: ScoredRunner[] = [],
   scratchedNumbers?: Iterable<number> | null
 ): ScoredRunner[] {
@@ -78,23 +88,66 @@ export function getTopFourRunners(
   const active = runners.filter(
     (r) => !r.is_scratched && (!scratchSet || !scratchSet.has(r.runner_number))
   );
-  return [...active]
-    .sort((a, b) => {
-      const pA = getRunnerWinProb(a);
-      const pB = getRunnerWinProb(b);
-      if (Math.abs(pB - pA) > 1e-9) return pB - pA;
+  return [...active].sort((a, b) => {
+    const pA = getRunnerWinProb(a);
+    const pB = getRunnerWinProb(b);
+    if (Math.abs(pB - pA) > 1e-9) return pB - pA;
 
-      const rpA = a.rated_price > 0 ? a.rated_price : Number.POSITIVE_INFINITY;
-      const rpB = b.rated_price > 0 ? b.rated_price : Number.POSITIVE_INFINITY;
-      if (Math.abs(rpA - rpB) > 1e-6) return rpA - rpB;
+    const rpA = a.rated_price > 0 ? a.rated_price : Number.POSITIVE_INFINITY;
+    const rpB = b.rated_price > 0 ? b.rated_price : Number.POSITIVE_INFINITY;
+    if (Math.abs(rpA - rpB) > 1e-6) return rpA - rpB;
 
-      const rA = a.rank > 0 ? a.rank : Number.POSITIVE_INFINITY;
-      const rB = b.rank > 0 ? b.rank : Number.POSITIVE_INFINITY;
-      if (rA !== rB) return rA - rB;
+    const rA = a.rank > 0 ? a.rank : Number.POSITIVE_INFINITY;
+    const rB = b.rank > 0 ? b.rank : Number.POSITIVE_INFINITY;
+    if (rA !== rB) return rA - rB;
 
-      return a.runner_number - b.runner_number;
-    })
-    .slice(0, 4);
+    return a.runner_number - b.runner_number;
+  });
+}
+
+/**
+ * Returns up to 4 active (non-scratched) runners for `FORMLINE TOP 4` & `Selections`:
+ * - When called with a `v2.0` race (`pricing_mode === 'convex_log_pool'` or `model_version === 'v2.0'`
+ *   or `date >= '2027-01-01'`) that has an active, non-skipped staked `win_selection`, places
+ *   `win_selection` in slot #1 and fills slots #2-#4 with the top 3 remaining active runners by
+ *   `probabilities.win` desc (matching `pricing.py` exotic anchors & Gemini previews).
+ * - On archived `v1.2`/`v1.0` races (or when passed a plain `ScoredRunner[]` array), orders strictly
+ *   by unclipped `probabilities.win` descending (falling back to `rated_price` asc -> `rank` asc -> `runner_number` asc).
+ */
+export function getTopFourRunners(race: TopFourRaceInput | null | undefined): ScoredRunner[];
+export function getTopFourRunners(
+  runners: ScoredRunner[],
+  scratchedNumbers?: Iterable<number> | null
+): ScoredRunner[];
+export function getTopFourRunners(
+  input: TopFourRaceInput | ScoredRunner[] | null | undefined = [],
+  scratchedNumbers?: Iterable<number> | null
+): ScoredRunner[] {
+  if (!input) return [];
+  if (Array.isArray(input)) {
+    return sortActiveByWinProb(input, scratchedNumbers).slice(0, 4);
+  }
+  const scratchSet = getRaceScratchedNumberSet(input);
+  if (scratchedNumbers) {
+    for (const n of scratchedNumbers) scratchSet.add(n);
+  }
+  const sorted = sortActiveByWinProb(input.scored_runners || [], scratchSet);
+  const ws = input.win_selection;
+  const hasStakedWinSelection = Boolean(
+    ws &&
+      !ws.skipped &&
+      (typeof ws.unit_stake !== 'number' || ws.unit_stake > 0) &&
+      typeof ws.runner_number === 'number' &&
+      ws.runner_number > 0
+  );
+  if (isV20AlignedRace(input) && hasStakedWinSelection && ws) {
+    const wsRunner = sorted.find((r) => r.runner_number === ws.runner_number);
+    if (wsRunner) {
+      const remaining = sorted.filter((r) => r.runner_number !== ws.runner_number);
+      return [wsRunner, ...remaining.slice(0, 3)];
+    }
+  }
+  return sorted.slice(0, 4);
 }
 
 /**
@@ -1630,14 +1683,26 @@ const SLOT_4_LEADS = [
   'Also worth keeping in exotics is',
 ] as const;
 
-function formatTopPickSentence(runner: ScoredRunner, angle: string, raceSeed: number = 0): string {
+function formatTopPickSentence(
+  runner: ScoredRunner,
+  angle: string,
+  raceSeed: number = 0,
+  options?: { isV20ValueLead?: boolean }
+): string {
   const displayName = normalizeApostropheCasing(runner.name);
-  const cleanAngle = normalizeRunnerGenderPronouns(
+  let cleanAngle = normalizeRunnerGenderPronouns(
     stripLeadingConnectorPunct(angle).replace(/^easy in early betting\b/i, 'Eased in early betting'),
     runner.sex
   );
+  if (options?.isV20ValueLead && /\b(?:roughie|outsider|sneaky|longer odds)\b/i.test(cleanAngle)) {
+    cleanAngle = '';
+  }
   const leadVerb = TOP_PICK_VERBS[Math.abs(raceSeed) % TOP_PICK_VERBS.length];
-  if (!cleanAngle) return `#${runner.runner_number} ${displayName} ${leadVerb}.`;
+  if (!cleanAngle) {
+    return options?.isV20ValueLead
+      ? `#${runner.runner_number} ${displayName} ${leadVerb} as the value Top Pick.`
+      : `#${runner.runner_number} ${displayName} ${leadVerb}.`;
+  }
 
   const lower = `${cleanAngle.charAt(0).toLowerCase()}${cleanAngle.slice(1)}`;
 
@@ -1656,6 +1721,9 @@ function formatTopPickSentence(runner: ScoredRunner, angle: string, raceSeed: nu
 
   // Lead directly with strong fact-verb clauses ("Arrives off a...", "Boasts...", "Handles...", "Maps to...")
   if (VERB_LEAD_RE.test(cleanAngle)) {
+    if (options?.isV20ValueLead) {
+      return `#${runner.runner_number} ${displayName} ${leadVerb} and ${lower}.`;
+    }
     if (raceSeed % 2 === 0) {
       return `#${runner.runner_number} ${displayName} ${lower}.`;
     }
@@ -1788,7 +1856,13 @@ export function buildUnifiedRacePreview(
   const distinctAngles = selectDistinctTopFourAngles(filteredTopFour.slice(0, 4), cond, raceSeed);
   const p1 = filteredTopFour[0];
   if (p1) {
-    sentences.push(formatTopPickSentence(p1, distinctAngles[0] || '', raceSeed));
+    const isV20ValueLead = Boolean(
+      isV20AlignedRace(race) &&
+        race.win_selection &&
+        !race.win_selection.skipped &&
+        race.win_selection.runner_number === p1.runner_number
+    );
+    sentences.push(formatTopPickSentence(p1, distinctAngles[0] || '', raceSeed, { isV20ValueLead }));
   }
   const p2 = filteredTopFour[1];
   if (p2) {

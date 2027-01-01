@@ -343,6 +343,7 @@ export interface RaceDoc {
   race_id: string;
   date: string;
   model_version?: string;
+  pricing_mode?: string;
   original_model_version?: string;
   reassessed_from_version?: string;
   reassessed_pass?: string;
@@ -564,6 +565,7 @@ export interface SettlementDoc {
   settlement_id: string;
   kind: 'race' | 'quaddie' | 'meeting_multis';
   model_version?: string;
+  pricing_mode?: string;
   original_model_version?: string;
   reassessed_from_version?: string;
   reassessed_pass?: string;

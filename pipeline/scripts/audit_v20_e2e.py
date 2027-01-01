@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import re
 import statistics
 import time
 from collections import Counter
@@ -254,6 +255,26 @@ def _get_winner_numbers(race: Dict[str, Any], settlement: Optional[Dict[str, Any
         if top4:
             winners = [int(top4[0])]
     return winners
+
+
+def is_runner_mentioned_in_preview(
+    preview_text: Any,
+    runner_number: int,
+    runner_name: Optional[str] = None,
+) -> bool:
+    """
+    Return True iff the displayed preview explicitly mentions `#<runner_number>` as a full
+    word-boundary token (preventing `#1` from falsely matching `#11`) or the runner's full name.
+    """
+    txt = str(preview_text or "").strip()
+    if not txt:
+        return False
+    if runner_number > 0 and re.search(rf"(?<!\d)#{int(runner_number)}\b", txt):
+        return True
+    clean_name = re.sub(r"\s+", " ", str(runner_name or "")).strip()
+    if clean_name and re.search(rf"\b{re.escape(clean_name)}\b", txt, re.IGNORECASE):
+        return True
+    return False
 
 
 def _get_active_runners(race: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -625,7 +646,9 @@ def run_e2e_audit_from_docs(
                     "top_pick_rn": ws_rn,
                     "top_pick_name": ws.get("name"),
                     "top4_rns": top4_rns,
-                    "mentioned_in_preview": f"#{ws_rn}" in prev_txt,
+                    "mentioned_in_preview": is_runner_mentioned_in_preview(
+                        prev_txt, ws_rn, str(ws.get("name") or "")
+                    ),
                 }
             )
 

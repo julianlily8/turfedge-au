@@ -2,7 +2,7 @@ import type { DeductionStatus, RaceDoc, ScoredRunner } from './types';
 import type { RunnerNoVigEdge } from './modelMetrics';
 import { formatStartMargin } from './recentStarts';
 
-export type RunnerSortMode = 'rating' | 'number' | 'market' | 'edge';
+export type RunnerSortMode = 'number' | 'composite' | 'rating' | 'market' | 'edge';
 
 export interface FavouriteSummary {
   /** Active non-scratched runner numbers tied for the shortest valid live_win (> 1.0) */
@@ -60,6 +60,15 @@ export function getFavouriteNumbers(runners: ScoredRunner[] = []): FavouriteSumm
   return { numbers, label, minPrice };
 }
 
+function compositeScoreOf(r: ScoredRunner): number {
+  if (typeof r.locked_composite_score === 'number' && Number.isFinite(r.locked_composite_score)) {
+    return r.locked_composite_score;
+  }
+  return typeof r.composite_score === 'number' && Number.isFinite(r.composite_score)
+    ? r.composite_score
+    : Number.NEGATIVE_INFINITY;
+}
+
 function winProbOf(r: ScoredRunner): number {
   const p = r.probabilities?.win;
   if (typeof p === 'number' && Number.isFinite(p) && p > 0) return p;
@@ -108,6 +117,13 @@ export function partitionAndSortRunners(
 
   const active = [...activeRaw].sort((a, b) => {
     if (sortMode === 'number') {
+      return a.runner_number - b.runner_number;
+    }
+    if (sortMode === 'composite') {
+      const cDiff = compositeScoreOf(b) - compositeScoreOf(a);
+      if (Math.abs(cDiff) > 1e-6) return cDiff;
+      const pDiff = winProbOf(b) - winProbOf(a);
+      if (Math.abs(pDiff) > 1e-9) return pDiff;
       return a.runner_number - b.runner_number;
     }
     if (sortMode === 'market') {

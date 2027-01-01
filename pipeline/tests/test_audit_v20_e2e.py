@@ -12,6 +12,7 @@ from pipeline.scripts.audit_v20_e2e import (
     devig_power,
     devig_proportional,
     devig_shin,
+    is_runner_mentioned_in_preview,
     run_e2e_audit_from_docs,
 )
 
@@ -211,3 +212,16 @@ def test_run_e2e_audit_from_docs_covers_all_six_blocks_with_zero_writes() -> Non
     assert rep["5_root_cause_dumps"]["silent_bet_types"]["running_double"]["net_profit"] == 32.0
     assert rep["6_leakage_power_and_eras"]["baseline_only_settled_races"] == 1
     assert ">=2027-01-01 (v2.0_live)" in rep["6_leakage_power_and_eras"]["historical_era_routing"]
+
+
+def test_is_runner_mentioned_in_preview_avoids_prefix_false_positive() -> None:
+    """Regression: `#1` must NOT falsely match `#11` in MB R1 when `#1 By Hand` is absent."""
+    mb_r1_preview = (
+        "#6 Short Fav maps well up front. #11 Second Choice brings solid recent figures, "
+        "#7 Third Horse stays in play and #4 Fourth Runner completes the quartet."
+    )
+    assert is_runner_mentioned_in_preview(mb_r1_preview, 1, "By Hand") is False
+    assert is_runner_mentioned_in_preview(mb_r1_preview, 11, "Second Choice") is True
+    assert is_runner_mentioned_in_preview("#1 By Hand leads the way over #6 Short Fav.", 1, "By Hand") is True
+    assert is_runner_mentioned_in_preview("By Hand brings strong trial form against #6 Short Fav.", 1, "By Hand") is True
+    assert is_runner_mentioned_in_preview("", 1, "By Hand") is False

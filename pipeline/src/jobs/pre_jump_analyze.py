@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 from zoneinfo import ZoneInfo
 
-from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer
+from pipeline.src.engine.gemini_batch import GeminiBatchAnalyzer, build_preview_top4_runners
 from pipeline.src.engine.pricing import (
     build_meeting_early_quaddie,
     build_meeting_quaddie,
@@ -545,13 +545,8 @@ def run_pre_jump_analysis(date_str: str, dry_run: bool = False, force_all: bool 
                 "minutes_to_jump": minutes_to_jump_val,
                 "updated_at": now_iso,
             }
-            active_scored = [r for r in (live_ev.get("scored_runners") or []) if not r.get("is_scratched")]
-            active_top4 = active_scored[:4]
-            ws_rn_p = int((pricing.get("win_selection") or {}).get("runner_number") or 0)
-            ws_extra_p = (
-                next((r for r in active_scored if int(r.get("runner_number") or 0) == ws_rn_p), None)
-                if (ws_rn_p > 0 and not (pricing.get("win_selection") or {}).get("skipped") and ws_rn_p not in {int(r.get("runner_number") or 0) for r in active_top4})
-                else None
+            active_top4, ws_extra_p = build_preview_top4_runners(
+                {**live_ev, **update_doc}
             )
             cand_prev = live_ev.get("race_preview")
             if cand_prev and gemini.validate_race_preview_against_top4(

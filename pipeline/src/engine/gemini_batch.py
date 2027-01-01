@@ -343,6 +343,108 @@ def _extract_human_name_tokens(runners: List[Dict[str, Any]]) -> List[re.Pattern
     return patterns
 
 
+def _is_v20_aligned_race(race: Dict[str, Any]) -> bool:
+    if not isinstance(race, dict):
+        return False
+    if str(race.get("pricing_mode") or "").strip().lower() == "convex_log_pool":
+        return True
+    if str(race.get("model_version") or "").strip().lower() == "v2.0":
+        return True
+    date_s = str(race.get("date") or "").strip()[:10]
+    if len(date_s) == 10 and date_s >= "2027-01-01":
+        return True
+    return False
+
+
+def build_preview_top4_runners(
+    race: Dict[str, Any],
+) -> Tuple[List[Dict[str, Any]], Optional[Dict[str, Any]]]:
+    """
+    Build the locked Top 4 runner order for race previews:
+      - On v2.0 races (`convex_log_pool` / `v2.0` / `date >= 2027-01-01`) with an active
+        staked `win_selection`, place `win_selection` in slot #1 and fill slots #2-#4 with
+        the top 3 remaining active runners by `probabilities.win` desc (matching `pricing.py`
+        exotic anchors and `topFour.ts`), with `extra_allowed_runner = None`.
+      - On archived v1.2/v1.0 races or skipped races, keep pure `p_model` order (`active[:4]`)
+        and return any outside `win_selection` as `extra_allowed_runner`.
+    """
+    if not isinstance(race, dict):
+        return [], None
+    scratch_nums = set()
+    for n in race.get("scratched_numbers") or []:
+        try:
+            ni = int(n)
+            if ni > 0:
+                scratch_nums.add(ni)
+        except (TypeError, ValueError):
+            continue
+    for sr in race.get("scratched_runners") or []:
+        if isinstance(sr, dict) and sr.get("runner_number") is not None:
+            try:
+                ni = int(sr["runner_number"])
+                if ni > 0:
+                    scratch_nums.add(ni)
+            except (TypeError, ValueError):
+                continue
+
+    def _p_win(r: Dict[str, Any]) -> float:
+        p = (r.get("probabilities") or {}).get("win")
+        if isinstance(p, (int, float)) and p > 0:
+            return float(p)
+        rp = r.get("rated_price")
+        if isinstance(rp, (int, float)) and rp > 0:
+            return 1.0 / float(rp)
+        return 0.0
+
+    active = [
+        r
+        for r in (race.get("scored_runners") or [])
+        if isinstance(r, dict)
+        and not r.get("is_scratched")
+        and int(r.get("runner_number") or 0) not in scratch_nums
+    ]
+    has_pricing_order = any(
+        _p_win(r) > 0.0 or int(r.get("rank") or 0) > 0 for r in active
+    )
+    if has_pricing_order:
+        active_sorted = [
+            r
+            for _, r in sorted(
+                enumerate(active),
+                key=lambda ir: (
+                    -_p_win(ir[1]),
+                    float(ir[1].get("rated_price") or 9999.0) if float(ir[1].get("rated_price") or 0.0) > 0 else 9999.0,
+                    int(ir[1].get("rank") or 999) if int(ir[1].get("rank") or 0) > 0 else 999,
+                    ir[0],
+                ),
+            )
+        ]
+    else:
+        active_sorted = list(active)
+
+    ws = race.get("win_selection") or {}
+    ws_active = (
+        isinstance(ws, dict)
+        and not ws.get("skipped")
+        and float(ws.get("unit_stake", 10.0) if ws.get("unit_stake") is not None else 10.0) > 0.0
+    )
+    ws_rn = int(ws.get("runner_number") or 0) if ws_active else 0
+    ws_runner = (
+        next((r for r in active_sorted if int(r.get("runner_number") or 0) == ws_rn), None)
+        if ws_rn > 0
+        else None
+    )
+
+    if _is_v20_aligned_race(race) and ws_runner is not None:
+        remaining = [r for r in active_sorted if int(r.get("runner_number") or 0) != ws_rn]
+        return [ws_runner] + remaining[:3], None
+
+    top4 = active_sorted[:4]
+    top4_nums = {int(r.get("runner_number") or 0) for r in top4}
+    ws_extra = ws_runner if (ws_runner is not None and ws_rn not in top4_nums) else None
+    return top4, ws_extra
+
+
 def _build_runner_preview_fact_card(runner: Dict[str, Any], pick_rank: int) -> Dict[str, Any]:
     """
     Build a concise, strictly factual per-runner card from stored Firestore fields for
@@ -1033,7 +1135,7 @@ class GeminiBatchAnalyzer:
         return (
             f"You are an experienced Australian thoroughbred form analyst writing race-by-race Top 4 previews for {meeting_name}.\n"
             "MANDATORY HARD RULES:\n"
-            "1. Each race provides `locked_top4_in_order` (Rank 1 -> Rank 2 -> Rank 3 -> Rank 4) with factual form cards (`last_start`, `splits`, `barrier`, `weight_carried`, `apprentice_claim_kg`, `speedmap`, `market_move`, `verified_media`). Discuss ALL 4 horses in EXACT 1 -> 2 -> 3 -> 4 order. ONLY `pick_rank: 1` (`is_top_selection: true`) is the top selection — NEVER frame Rank 2, 3, or 4 as the top pick, horse to beat, or standout.\n"
+            "1. Each race provides `locked_top4_in_order` (Rank 1 -> Rank 2 -> Rank 3 -> Rank 4) with factual form cards (`last_start`, `splits`, `barrier`, `weight_carried`, `apprentice_claim_kg`, `speedmap`, `market_move`, `verified_media`). Discuss ALL 4 horses in EXACT 1 -> 2 -> 3 -> 4 order. ONLY `pick_rank: 1` (`is_top_selection: true`, Top Pick) is the top selection — NEVER frame Rank 2, 3, or 4 as the top pick, horse to beat, or standout.\n"
             "2. ALWAYS write each horse using its exact `token` (e.g. `#11 Duomo`). NEVER write `#tab`, NEVER repeat any `#N` horse twice, and NEVER mention any horse outside `locked_top4_in_order` (unless `value_top_pick` is provided, in which case you may note `value_top_pick` briefly at the very end after the 4 Top-4 horses without framing it as Rank #1).\n"
             "3. ZERO STOCK CLICHÉS (HARD BAN): NEVER use 'sets the standard', 'main danger', 'next best', 'keep safe', 'rounds out', 'one to beat', 'horse to beat', 'clear standout', 'hard to beat', 'hardest to beat', 'in the mix', 'clearly on top', 'value play', 'is the top pick', 'gets the nod on top', or 'takes top billing'. Instead of 'one to beat', cite the top pick's form or map edge (e.g. 'brings the strongest recent form', 'maps ideally to strike'); instead of 'in the mix', write 'a genuine threat' or 'firmly in calculations'; for the 4th selection, write 'completes the quartet', 'fills out the top four', or 'holds place claims' (NEVER 'rounds out').\n"
             "4. GROUND EVERY CLAIM IN THE PROVIDED FACT CARD: Cite real last-start wins/close margins, track/distance/wet splits, weight/claim relief, map/barrier setup, prep stage, or genuine firming moves. Vary your opening verb and sentence structure on EVERY race across the card. If `do_not_praise_class_drop` is true, NEVER praise a class drop for a horse beaten out of sight. If `do_not_call_consistent` is true, NEVER use 'consistent', 'consistently', or 'consistency' for that runner (even if `form_comment` or `ai_note` does) — NEVER call a runner 'consistent' if any of its last 4 runs finished outside the top 4. NEVER claim a horse won, placed in, or contested a specific historic/named feature race (e.g. a past Cup, Derby, Oaks, Guineas, or Stakes from earlier seasons) unless that exact result is explicitly present in the provided runner fact card.\n"
@@ -1096,30 +1198,26 @@ class GeminiBatchAnalyzer:
             extra_by_rid: Dict[str, Optional[Dict[str, Any]]] = {}
             for race in chunk:
                 rid = str(race.get("race_id") or "")
-                active = [r for r in (race.get("scored_runners") or []) if not r.get("is_scratched")]
-                top4 = active[:4]
+                top4, ws_extra = build_preview_top4_runners(race)
                 if not rid or len(top4) < 2:
                     continue
                 top4_by_rid[rid] = top4
-                top4_nums_set = {int(r.get("runner_number") or 0) for r in top4}
-                ws = race.get("win_selection") or {}
-                ws_rn = int(ws.get("runner_number") or 0) if (ws and not ws.get("skipped")) else 0
-                ws_extra = (
-                    next((r for r in active if int(r.get("runner_number") or 0) == ws_rn), None)
-                    if (ws_rn > 0 and ws_rn not in top4_nums_set)
-                    else None
-                )
                 extra_by_rid[rid] = ws_extra
+                ws = race.get("win_selection") or {}
+                ws_rn = int(ws.get("runner_number") or 0) if (isinstance(ws, dict) and not ws.get("skipped")) else 0
+                top4_cards = []
+                for idx, r in enumerate(top4):
+                    card = _build_runner_preview_fact_card(r, idx + 1)
+                    if idx == 0 and ws_rn > 0 and int(r.get("runner_number") or 0) == ws_rn:
+                        card["role"] = "top_pick"
+                    top4_cards.append(card)
                 race_item: Dict[str, Any] = {
                     "race_id": rid,
                     "race_number": race.get("race_number"),
                     "name": race.get("name"),
                     "distance": race.get("distance"),
                     "track_condition": race.get("track_condition"),
-                    "locked_top4_in_order": [
-                        _build_runner_preview_fact_card(r, idx + 1)
-                        for idx, r in enumerate(top4)
-                    ],
+                    "locked_top4_in_order": top4_cards,
                 }
                 if ws_extra is not None:
                     v_card = _build_runner_preview_fact_card(ws_extra, 0)

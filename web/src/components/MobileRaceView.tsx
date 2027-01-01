@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, ChevronUp, Wind } from 'lucide-react';
 import type { MeetingDoc, RaceDoc, ScoredRunner } from '../lib/types';
-import type { RunnerNoVigEdge } from '../lib/modelMetrics';
+import { MODEL_LEAN_MIN_NO_VIG_PROB, type RunnerNoVigEdge } from '../lib/modelMetrics';
 import {
   classifyRunnerMarketMove,
   formatFlucStepTooltip,
@@ -71,7 +71,8 @@ interface MobileRaceViewProps {
 type ResultedMobileTab = 'results' | 'card' | 'top4';
 
 const MOBILE_SORT_OPTIONS: { key: RunnerSortMode; label: string }[] = [
-  { key: 'number', label: 'Tab No.' },
+  { key: 'number', label: 'No.' },
+  { key: 'composite', label: 'Rating' },
   { key: 'rating', label: 'Rated' },
   { key: 'market', label: 'Market' },
   { key: 'edge', label: 'Edge' },
@@ -111,7 +112,7 @@ export function MobileRaceView({
   const [showTop4, setShowTop4] = useState<boolean>(true);
   const [fastForm, setFastForm] = useState<boolean>(false);
   const [overviewOpen, setOverviewOpen] = useState<boolean>(false);
-  const [sortMode, setSortMode] = useState<RunnerSortMode>('rating');
+  const [sortMode, setSortMode] = useState<RunnerSortMode>('number');
   const [resultedTab, setResultedTab] = useState<ResultedMobileTab>('results');
   const [showFullField, setShowFullField] = useState<boolean>(false);
 
@@ -523,6 +524,12 @@ export function MobileRaceView({
           const isUnderMinFloor =
             (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
             Boolean(isTopPick && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
+          const hasPositiveNoVigEdge = Boolean(
+            noVigEdge &&
+              noVigEdge.pNoVig >= MODEL_LEAN_MIN_NO_VIG_PROB &&
+              noVigEdge.edgePct > 0 &&
+              !isUnderMinFloor
+          );
           const isExpanded = expandedRunnerNums.has(runner.runner_number);
 
           return (
@@ -572,6 +579,12 @@ export function MobileRaceView({
                         ) : (
                           <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--ink-muted)]/60" />
                         )}
+                      </span>
+                      <span
+                        data-testid={`runner-rating-pill-${runner.runner_number}`}
+                        className="rounded border border-[var(--hairline)] bg-[var(--surface-band)] px-1.5 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)] tabular-nums"
+                      >
+                        Rating {compositeInt}
                       </span>
                       {finishPos && finishPos <= 4 && (
                         <span
@@ -666,7 +679,7 @@ export function MobileRaceView({
                     >
                       ${runner.rated_price.toFixed(2)}
                     </button>
-                    {noVigEdge?.isModelLean && !isUnderMinFloor && (
+                    {hasPositiveNoVigEdge && noVigEdge && (
                       <div className="mt-1 flex flex-col items-center leading-tight tabular-nums">
                         <span
                           title={`+${noVigEdge.edgePct.toFixed(1)}% vs margin-removed market fair price ($${noVigEdge.fairOdds.toFixed(2)}); True EV ${noVigEdge.trueEvPct > 0 ? '+' : ''}${noVigEdge.trueEvPct.toFixed(1)}%`}
@@ -765,7 +778,7 @@ export function MobileRaceView({
                   {noVigEdge && (
                     <span className="text-[var(--ink-muted)]">
                       Fair ${noVigEdge.fairOdds.toFixed(2)}
-                      {noVigEdge.isModelLean && (
+                      {hasPositiveNoVigEdge && (
                         <strong className="ml-1 text-[var(--rated-text)]">
                           (+{noVigEdge.edgePct.toFixed(1)}%)
                         </strong>
