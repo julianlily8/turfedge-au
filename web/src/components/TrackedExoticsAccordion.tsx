@@ -1,23 +1,26 @@
 import { useEffect, useState } from 'react';
 import { ChevronDown, ChevronUp } from 'lucide-react';
+import { normalizeApostropheCasing } from '../lib/plainLabels';
 import type { MeetingDoc, RaceDoc } from '../lib/types';
 
 interface TrackedExoticsAccordionProps {
   race: RaceDoc;
   meeting: MeetingDoc;
   compact?: boolean;
+  defaultOpen?: boolean;
 }
 
 export function TrackedExoticsAccordion({
   race,
   meeting,
   compact = false,
+  defaultOpen = false,
 }: TrackedExoticsAccordionProps) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(defaultOpen);
 
   useEffect(() => {
-    setOpen(false);
-  }, [race.race_id]);
+    setOpen(defaultOpen);
+  }, [race.race_id, defaultOpen]);
 
   const isV12Race = Boolean(
     race.model_version === 'v1.2' || (race.date && race.date >= '2026-12-22')
@@ -113,7 +116,10 @@ export function TrackedExoticsAccordion({
                     className="flex flex-wrap items-baseline justify-between gap-x-2 gap-y-0.5"
                   >
                     <span className="min-w-0 break-words">
-                      {srm.label}: {srm.legs.map((l) => `#${l.runner_number} ${l.name}`).join(', ')}
+                      {srm.label}:{' '}
+                      {srm.legs
+                        .map((l) => `#${l.runner_number} ${normalizeApostropheCasing(l.name)}`)
+                        .join(', ')}
                     </span>
                     <span className="shrink-0 tabular-nums font-semibold text-[var(--ink)]">
                       {srm.skipped ? 'Skipped' : `$${srm.estimated_odds.toFixed(2)}`}
