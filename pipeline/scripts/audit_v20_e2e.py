@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import random
 import re
 import statistics
 import time
@@ -30,7 +31,15 @@ from pipeline.src.firestore_client import FirestoreStore
 
 FIRESTORE_MAX_DOC_BYTES = 1_048_576
 LAMBDA_GRID: Tuple[float, ...] = (0.50, 0.65, 0.75, 0.85, 1.00)
+MULTIDAY_LAMBDA_GRID: Tuple[float, ...] = (0.50, 0.60, 0.70, 0.75, 0.80, 0.85, 0.90, 1.00)
+HARVILLE_GAMMA_GRID: Tuple[float, ...] = (1.00, 0.95, 0.90, 0.85, 0.80, 0.75)
 EV_THRESHOLDS: Tuple[float, ...] = (0.0, 0.03, 0.05)
+TRI_GATE4_THRESHOLDS: Tuple[float, ...] = (20.0, 25.0, 30.0, 35.0)
+F4_GATE4_THRESHOLDS: Tuple[float, ...] = (60.0, 80.0, 100.0, 120.0)
+KELLY_BANKROLL = 1000.0
+KELLY_FRACTION = 0.25
+KELLY_MAX_STAKE = 50.0
+EQUAL_PAYOUT_TARGET = 50.0
 
 
 # ---------------------------------------------------------------------------
@@ -235,6 +244,795 @@ def classify_historical_era(date_str: str) -> str:
 
 
 # ---------------------------------------------------------------------------
+# 3b. Multi-Day Calibration Diagnostics (Cycle 27 — Strictly Read-Only)
+# ---------------------------------------------------------------------------
+
+
+def paired_bootstrap_ci(
+    deltas: Sequence[float],
+    *,
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    """
+    Deterministic paired bootstrap 95% CI on per-race metric deltas (e.g. LL(lam) - LL(0.85)).
+    Negative mean / upper bound < 0 indicates improvement (lower log-loss) vs baseline.
+    """
+    vals = [float(x) for x in deltas if x is not None and math.isfinite(float(x))]
+    n = len(vals)
+    if n == 0:
+        return {
+            "n": 0,
+            "mean": None,
+            "ci95_low": None,
+            "ci95_high": None,
+            "significant_95": False,
+        }
+    mean_v = sum(vals) / n
+    if n == 1:
+        r_m = round(mean_v, 6)
+        return {
+            "n": 1,
+            "mean": r_m,
+            "ci95_low": r_m,
+            "ci95_high": r_m,
+            "significant_95": False,
+        }
+    rng = random.Random(seed)
+    boot_means: List[float] = []
+    iters = max(200, int(n_boot))
+    for _ in range(iters):
+        s_val = 0.0
+        for _ in range(n):
+            s_val += vals[rng.randrange(n)]
+        boot_means.append(s_val / n)
+    boot_means.sort()
+    lo = boot_means[int(0.025 * (iters - 1))]
+    hi = boot_means[int(0.975 * (iters - 1))]
+    return {
+        "n": n,
+        "mean": round(mean_v, 6),
+        "ci95_low": round(lo, 6),
+        "ci95_high": round(hi, 6),
+        "significant_95": bool(hi < 0.0 or lo > 0.0),
+    }
+
+
+def _extract_one_pool_win_div(
+    race: Dict[str, Any],
+    settlement: Optional[Dict[str, Any]],
+    winner_rn: int,
+    fallback_sp: float,
+) -> Tuple[float, bool]:
+    """Return (one_pool_win_odds, is_true_tote_source) for a winning runner."""
+    divs = race.get("dividends") or {}
+    for k in ("one_pool_win_div", "best_tote_win", "win"):
+        val = float(divs.get(k) or 0.0)
+        if val > 1.0:
+            return val, True
+    if isinstance(settlement, dict):
+        wa = settlement.get("win_all")
+        if isinstance(wa, dict) and int(wa.get("runner_number") or 0) == winner_rn:
+            for k in ("one_pool_win_div", "best_tote_win"):
+                val = float(wa.get(k) or 0.0)
+                if val > 1.0:
+                    return val, True
+    return fallback_sp, False
+
+
+def _extract_runner_bsp(
+    sr: Dict[str, Any],
+    settlement: Optional[Dict[str, Any]],
+    rn: int,
+) -> float:
+    val = float(sr.get("betfair_bsp") or 0.0)
+    if val > 1.0:
+        return val
+    if isinstance(settlement, dict):
+        wa = settlement.get("win_all")
+        if isinstance(wa, dict) and int(wa.get("runner_number") or 0) == rn:
+            w_bsp = float(wa.get("betfair_bsp") or 0.0)
+            if w_bsp > 1.0:
+                return w_bsp
+    return 0.0
+
+
+def _race_in_range(date_str: str, start_date: Optional[str], end_date: Optional[str]) -> bool:
+    d = (date_str or "")[:10]
+    if not d:
+        return False
+    if start_date and d < start_date:
+        return False
+    if end_date and d > end_date:
+        return False
+    return True
+
+
+def _summarize_staking_profits(staked: float, profits: List[float]) -> Dict[str, Any]:
+    if not profits or staked <= 0.0:
+        return {
+            "bets": len(profits),
+            "staked": round(staked, 2),
+            "net_profit": 0.0,
+            "pot_pct": None,
+            "profit_sd": None,
+            "sharpe_per_bet": None,
+        }
+    net = sum(profits)
+    sd = statistics.pstdev(profits) if len(profits) > 1 else 0.0
+    mean_p = net / len(profits)
+    return {
+        "bets": len(profits),
+        "staked": round(staked, 2),
+        "net_profit": round(net, 2),
+        "pot_pct": round((net / staked) * 100.0, 2),
+        "profit_sd": round(sd, 2),
+        "sharpe_per_bet": round(mean_p / sd, 4) if sd > 1e-9 else None,
+    }
+
+
+def compute_multiday_devig_ev_matrix(
+    races: List[Dict[str, Any]],
+    settlements: List[Dict[str, Any]],
+    *,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    lam: float = 0.85,
+) -> Dict[str, Any]:
+    """
+    Multi-day 4-way devig x (NVE>0%, EV>0%, EV>3%, EV>5%) matrix across start_date..end_date.
+    Reports Fixed SP & One-Pool Tote returns, daily cadence, CLV vs SP/BSP, Log-Loss/Brier,
+    and flat $10 vs equal-payout vs 0.25x fractional Kelly variance comparison.
+    """
+    race_by_id = {str(r.get("race_id") or r.get("_doc_id") or ""): r for r in races}
+    scoped_settlements = sorted(
+        [
+            s
+            for s in settlements
+            if s.get("kind") == "race" and _race_in_range(str(s.get("date") or ""), start_date, end_date)
+        ],
+        key=lambda x: (str(x.get("date") or ""), str(x.get("meeting_slug") or ""), int(x.get("race_number") or 0)),
+    )
+    unique_days = sorted({str(s.get("date") or "")[:10] for s in scoped_settlements if s.get("date")})
+    n_days = max(1, len(unique_days))
+
+    devig_methods = ("proportional", "shin", "power", "additive")
+    rule_keys = ("nve_gt_0", "ev_gt_0pct", "ev_gt_3pct", "ev_gt_5pct")
+
+    def _new_cell() -> Dict[str, Any]:
+        return {
+            "bets": 0,
+            "skips": 0,
+            "wins": 0,
+            "sp_staked": 0.0,
+            "sp_returned": 0.0,
+            "tote_staked": 0.0,
+            "tote_returned": 0.0,
+            "tote_true_wins": 0,
+            "clv_sp_vals": [],
+            "clv_bsp_vals": [],
+            "sel_ll_vals": [],
+            "sel_br_vals": [],
+            "flat_profits": [],
+            "eq_staked": 0.0,
+            "eq_profits": [],
+            "kelly_staked": 0.0,
+            "kelly_profits": [],
+        }
+
+    cells: Dict[str, Dict[str, Dict[str, Any]]] = {
+        m: {rk: _new_cell() for rk in rule_keys} for m in devig_methods
+    }
+    method_all_ll: Dict[str, List[float]] = {m: [] for m in devig_methods}
+    method_all_br: Dict[str, List[float]] = {m: [] for m in devig_methods}
+    shin_zs: List[float] = []
+    power_ks: List[float] = []
+    n_eval_races = 0
+
+    for s in scoped_settlements:
+        r = race_by_id.get(str(s.get("race_id") or "")) or {}
+        active = _get_active_runners(r)
+        if not active:
+            continue
+        winners = _get_winner_numbers(r, s)
+        if not winners:
+            continue
+        n_eval_races += 1
+
+        odds = [float(sr.get("live_win") or 0.0) for sr in active]
+        comps = [float(sr.get("locked_composite_score") if sr.get("locked_composite_score") is not None else (sr.get("composite_score") or 50.0)) for sr in active]
+        fsp = r.get("final_sp_by_runner") or {}
+
+        p_prop = devig_proportional(odds)
+        p_shin, z_val = devig_shin(odds)
+        p_pow, k_val = devig_power(odds)
+        p_add = devig_additive(odds)
+        shin_zs.append(z_val)
+        power_ks.append(k_val)
+
+        method_probs = {
+            "proportional": p_prop,
+            "shin": p_shin,
+            "power": p_pow,
+            "additive": p_add,
+        }
+
+        for method, p_mkt in method_probs.items():
+            p_blend = compute_convex_probs_from_mkt(comps, p_mkt, lam=lam)
+            for sr, pb in zip(active, p_blend):
+                rn = int(sr.get("runner_number") or 0)
+                y = 1.0 if rn in winners else 0.0
+                pc = max(1e-3, min(1.0 - 1e-3, pb))
+                method_all_ll[method].append(-(y * math.log(pc) + (1.0 - y) * math.log(1.0 - pc)))
+                method_all_br[method].append((pb - y) ** 2)
+
+            cands = []
+            for sr, pm, pb, o in zip(active, p_mkt, p_blend, odds):
+                if MIN_WIN_ODDS <= o <= MAX_WIN_ODDS_V2_0 and pm > 1e-9:
+                    nve = pb / pm - 1.0
+                    ev = pb * o - 1.0
+                    cands.append((sr, o, pb, nve, ev))
+
+            selections_by_rule: Dict[str, Optional[Tuple[Dict[str, Any], float, float, float, float]]] = {}
+            nve_q = [c for c in cands if c[3] > 1e-9]
+            selections_by_rule["nve_gt_0"] = (
+                max(nve_q, key=lambda c: (c[3], float(c[0].get("composite_score") or 0.0))) if nve_q else None
+            )
+            for th in EV_THRESHOLDS:
+                rk = f"ev_gt_{int(th * 100)}pct"
+                ev_q = [c for c in cands if c[4] > th + 1e-9]
+                selections_by_rule[rk] = (
+                    max(ev_q, key=lambda c: (c[4], float(c[0].get("composite_score") or 0.0))) if ev_q else None
+                )
+
+            dh_div = max(1, len(winners))
+            for rk, chosen in selections_by_rule.items():
+                cell = cells[method][rk]
+                if chosen is None:
+                    cell["skips"] += 1
+                    continue
+                sr_c, live_o, pb_c, _nve_c, _ev_c = chosen
+                rn = int(sr_c.get("runner_number") or 0)
+                sp_o = float(fsp.get(str(rn)) or fsp.get(rn) or 0.0)
+                settle_sp = sp_o if sp_o > 1.0 else live_o
+                won = rn in winners
+                y_sel = 1.0 if won else 0.0
+                pc_sel = max(1e-3, min(1.0 - 1e-3, pb_c))
+
+                cell["bets"] += 1
+                cell["sp_staked"] += 10.0
+                cell["tote_staked"] += 10.0
+                cell["sel_ll_vals"].append(-(y_sel * math.log(pc_sel) + (1.0 - y_sel) * math.log(1.0 - pc_sel)))
+                cell["sel_br_vals"].append((pb_c - y_sel) ** 2)
+
+                if sp_o > 1.0 and live_o > 1.0:
+                    cell["clv_sp_vals"].append((live_o / sp_o - 1.0) * 100.0)
+                bsp_o = _extract_runner_bsp(sr_c, s, rn)
+                if bsp_o > 1.0 and live_o > 1.0:
+                    cell["clv_bsp_vals"].append((live_o / bsp_o - 1.0) * 100.0)
+
+                sp_ret = round(10.0 * settle_sp / dh_div, 2) if won else 0.0
+                cell["sp_returned"] += sp_ret
+                cell["flat_profits"].append(round(sp_ret - 10.0, 2))
+
+                if won:
+                    cell["wins"] += 1
+                    tote_o, is_true_tote = _extract_one_pool_win_div(r, s, rn, settle_sp)
+                    if is_true_tote:
+                        cell["tote_true_wins"] += 1
+                    cell["tote_returned"] += round(10.0 * tote_o / dh_div, 2)
+
+                # Equal-payout staking (target $50 gross payout, clamped $1..$40)
+                eq_stake = round(max(1.0, min(40.0, EQUAL_PAYOUT_TARGET / max(live_o, 1.01))), 2)
+                eq_ret = round(eq_stake * settle_sp / dh_div, 2) if won else 0.0
+                cell["eq_staked"] += eq_stake
+                cell["eq_profits"].append(round(eq_ret - eq_stake, 2))
+
+                # 0.25x Fractional Kelly on $1,000 bankroll (capped $50; only staked when f* > 0)
+                if live_o > 1.01:
+                    f_star = (pb_c * live_o - 1.0) / (live_o - 1.0)
+                    if f_star > 0.0:
+                        k_stake = round(min(KELLY_MAX_STAKE, KELLY_BANKROLL * KELLY_FRACTION * f_star), 2)
+                        if k_stake >= 0.5:
+                            k_ret = round(k_stake * settle_sp / dh_div, 2) if won else 0.0
+                            cell["kelly_staked"] += k_stake
+                            cell["kelly_profits"].append(round(k_ret - k_stake, 2))
+
+    formatted: Dict[str, Any] = {}
+    for method in devig_methods:
+        m_out: Dict[str, Any] = {
+            "all_runner_log_loss": round(sum(method_all_ll[method]) / len(method_all_ll[method]), 5)
+            if method_all_ll[method]
+            else None,
+            "all_runner_brier": round(sum(method_all_br[method]) / len(method_all_br[method]), 5)
+            if method_all_br[method]
+            else None,
+            "rules": {},
+        }
+        for rk in rule_keys:
+            c = cells[method][rk]
+            sp_net = round(c["sp_returned"] - c["sp_staked"], 2)
+            tote_net = round(c["tote_returned"] - c["tote_staked"], 2)
+            m_out["rules"][rk] = {
+                "bets": c["bets"],
+                "skips": c["skips"],
+                "wins": c["wins"],
+                "strike_rate_pct": round((c["wins"] / c["bets"]) * 100.0, 2) if c["bets"] else None,
+                "avg_daily_bets": round(c["bets"] / n_days, 2),
+                "avg_daily_skips": round(c["skips"] / n_days, 2),
+                "fixed_sp": {
+                    "staked": round(c["sp_staked"], 2),
+                    "returned": round(c["sp_returned"], 2),
+                    "net_profit": sp_net,
+                    "pot_pct": round((sp_net / c["sp_staked"]) * 100.0, 2) if c["sp_staked"] > 0 else None,
+                },
+                "one_pool_tote": {
+                    "staked": round(c["tote_staked"], 2),
+                    "returned": round(c["tote_returned"], 2),
+                    "net_profit": tote_net,
+                    "pot_pct": round((tote_net / c["tote_staked"]) * 100.0, 2) if c["tote_staked"] > 0 else None,
+                    "true_tote_wins_used": c["tote_true_wins"],
+                },
+                "clv_sp_n": len(c["clv_sp_vals"]),
+                "mean_clv_sp_pct": round(statistics.mean(c["clv_sp_vals"]), 2) if c["clv_sp_vals"] else None,
+                "clv_bsp_n": len(c["clv_bsp_vals"]),
+                "mean_clv_bsp_pct": round(statistics.mean(c["clv_bsp_vals"]), 2) if c["clv_bsp_vals"] else None,
+                "selected_log_loss": round(statistics.mean(c["sel_ll_vals"]), 5) if c["sel_ll_vals"] else None,
+                "selected_brier": round(statistics.mean(c["sel_br_vals"]), 5) if c["sel_br_vals"] else None,
+                "staking_variance_sp": {
+                    "flat_10": _summarize_staking_profits(c["sp_staked"], c["flat_profits"]),
+                    "equal_payout": _summarize_staking_profits(c["eq_staked"], c["eq_profits"]),
+                    "kelly_025x": _summarize_staking_profits(c["kelly_staked"], c["kelly_profits"]),
+                },
+            }
+        formatted[method] = m_out
+
+    return {
+        "n_races": n_eval_races,
+        "n_days": len(unique_days),
+        "dates": unique_days,
+        "lambda": lam,
+        "avg_shin_z": round(statistics.mean(shin_zs), 4) if shin_zs else None,
+        "avg_power_k": round(statistics.mean(power_ks), 4) if power_ks else None,
+        "methods": formatted,
+    }
+
+
+def compute_multiday_lambda_sweep(
+    races: List[Dict[str, Any]],
+    settlements: List[Dict[str, Any]],
+    *,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    v20_date: str = "2027-01-01",
+    lambdas: Sequence[float] = MULTIDAY_LAMBDA_GRID,
+    baseline_lambda: float = 0.85,
+    n_boot: int = 2000,
+    seed: int = 42,
+) -> Dict[str, Any]:
+    """
+    Multi-day lambda sensitivity sweep with paired per-race Log-Loss deltas and 95% bootstrap CI
+    against lambda=0.85, plus explicit in-sample (< v20_date) vs out-of-sample (>= v20_date) tags.
+    """
+    race_by_id = {str(r.get("race_id") or r.get("_doc_id") or ""): r for r in races}
+    scoped_settlements = sorted(
+        [
+            s
+            for s in settlements
+            if s.get("kind") == "race" and _race_in_range(str(s.get("date") or ""), start_date, end_date)
+        ],
+        key=lambda x: (str(x.get("date") or ""), str(x.get("meeting_slug") or ""), int(x.get("race_number") or 0)),
+    )
+
+    eval_records: List[Dict[str, Any]] = []
+    for s in scoped_settlements:
+        r = race_by_id.get(str(s.get("race_id") or "")) or {}
+        active = _get_active_runners(r)
+        winners = _get_winner_numbers(r, s)
+        if not active or not winners:
+            continue
+        odds = [float(sr.get("live_win") or 0.0) for sr in active]
+        p_mkt = devig_proportional(odds)
+        if sum(p_mkt) <= 0.0:
+            continue
+        comps = [float(sr.get("locked_composite_score") if sr.get("locked_composite_score") is not None else (sr.get("composite_score") or 50.0)) for sr in active]
+        fsp = r.get("final_sp_by_runner") or {}
+        d_str = str(s.get("date") or r.get("date") or "")[:10]
+        eval_records.append(
+            {
+                "date": d_str,
+                "is_oos": bool(d_str >= v20_date),
+                "active": active,
+                "odds": odds,
+                "comps": comps,
+                "p_mkt": p_mkt,
+                "winners": winners,
+                "live_favs": _get_fav_numbers(active, False, fsp),
+                "fsp": fsp,
+            }
+        )
+
+    in_sample_dates = sorted({rec["date"] for rec in eval_records if not rec["is_oos"]})
+    oos_dates = sorted({rec["date"] for rec in eval_records if rec["is_oos"]})
+    all_lambdas = list(dict.fromkeys(list(lambdas) + [baseline_lambda]))
+
+    per_race_ll_by_lam: Dict[float, List[float]] = {float(l): [] for l in all_lambdas}
+    rows_raw: Dict[float, Dict[str, Any]] = {}
+
+    for lam in all_lambdas:
+        lam_f = float(lam)
+        all_ll: List[float] = []
+        all_br: List[float] = []
+        oos_ll: List[float] = []
+        sel1_fav = 0
+        ev_gt_0_bets = 0
+        nve_gt_0_bets = 0
+        nve_wins = 0
+        nve_staked = 0.0
+        nve_ret = 0.0
+
+        for rec in eval_records:
+            active = rec["active"]
+            odds = rec["odds"]
+            p_mkt = rec["p_mkt"]
+            winners = rec["winners"]
+            p_blend = compute_convex_probs_from_mkt(rec["comps"], p_mkt, lam=lam_f)
+
+            race_lls: List[float] = []
+            for sr, pb in zip(active, p_blend):
+                rn = int(sr.get("runner_number") or 0)
+                y = 1.0 if rn in winners else 0.0
+                pc = max(1e-3, min(1.0 - 1e-3, pb))
+                ll_i = -(y * math.log(pc) + (1.0 - y) * math.log(1.0 - pc))
+                race_lls.append(ll_i)
+                all_ll.append(ll_i)
+                all_br.append((pb - y) ** 2)
+                if rec["is_oos"]:
+                    oos_ll.append(ll_i)
+            per_race_ll_by_lam[lam_f].append(sum(race_lls) / len(race_lls))
+
+            sel1_idx = max(range(len(active)), key=lambda i: p_blend[i])
+            if int(active[sel1_idx]["runner_number"]) in rec["live_favs"]:
+                sel1_fav += 1
+
+            ev_cands = [
+                i
+                for i in range(len(active))
+                if MIN_WIN_ODDS <= odds[i] <= MAX_WIN_ODDS_V2_0 and (p_blend[i] * odds[i] - 1.0) > 1e-9
+            ]
+            if ev_cands:
+                ev_gt_0_bets += 1
+
+            nve_cands = [
+                (active[i], odds[i], p_blend[i] / p_mkt[i] - 1.0)
+                for i in range(len(active))
+                if MIN_WIN_ODDS <= odds[i] <= MAX_WIN_ODDS_V2_0 and p_mkt[i] > 1e-9 and (p_blend[i] / p_mkt[i] - 1.0) > 1e-9
+            ]
+            if nve_cands:
+                chosen = max(nve_cands, key=lambda c: (c[2], float(c[0].get("composite_score") or 0.0)))
+                rn = int(chosen[0]["runner_number"])
+                settle_o = float(rec["fsp"].get(str(rn)) or rec["fsp"].get(rn) or chosen[1])
+                nve_gt_0_bets += 1
+                nve_staked += 10.0
+                if rn in winners:
+                    nve_wins += 1
+                    nve_ret += round(10.0 * settle_o / max(1, len(winners)), 2)
+
+        n_eval = len(eval_records)
+        net = round(nve_ret - nve_staked, 2)
+        rows_raw[lam_f] = {
+            "lambda": lam_f,
+            "n_races": n_eval,
+            "selections1_live_fav_pct": round((sel1_fav / n_eval) * 100.0, 1) if n_eval else None,
+            "ev_gt_0_bets": ev_gt_0_bets,
+            "nve_gt_0_bets": nve_gt_0_bets,
+            "nve_wins": nve_wins,
+            "nve_pot_pct": round((net / nve_staked) * 100.0, 2) if nve_staked > 0 else None,
+            "all_runner_log_loss": round(sum(all_ll) / len(all_ll), 5) if all_ll else None,
+            "all_runner_brier": round(sum(all_br) / len(all_br), 5) if all_br else None,
+            "oos_only_log_loss": round(sum(oos_ll) / len(oos_ll), 5) if oos_ll else None,
+        }
+
+    base_lls = per_race_ll_by_lam[float(baseline_lambda)]
+    rows_out: List[Dict[str, Any]] = []
+    for lam in lambdas:
+        lam_f = float(lam)
+        row = dict(rows_raw[lam_f])
+        deltas = [a - b for a, b in zip(per_race_ll_by_lam[lam_f], base_lls)]
+        ci = paired_bootstrap_ci(deltas, n_boot=n_boot, seed=seed)
+        row["delta_ll_vs_085"] = ci["mean"]
+        row["delta_ll_ci95_low"] = ci["ci95_low"]
+        row["delta_ll_ci95_high"] = ci["ci95_high"]
+        row["significant_vs_085"] = ci["significant_95"]
+        rows_out.append(row)
+
+    return {
+        "n_races": len(eval_records),
+        "baseline_lambda": float(baseline_lambda),
+        "v20_oos_cutoff_date": v20_date,
+        "in_sample_races": sum(1 for r in eval_records if not r["is_oos"]),
+        "in_sample_dates": in_sample_dates,
+        "out_of_sample_races": sum(1 for r in eval_records if r["is_oos"]),
+        "out_of_sample_dates": oos_dates,
+        "rows": rows_out,
+    }
+
+
+def compute_harville_dividend_calibration(
+    races: List[Dict[str, Any]],
+    settlements: List[Dict[str, Any]],
+    *,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    gammas: Sequence[float] = HARVILLE_GAMMA_GRID,
+) -> Dict[str, Any]:
+    """
+    Compare standard Harville (gamma=1.00) vs discounted Harville (0.75..0.95) against actual
+    realized Trifecta and First 4 dividends, plus Gate 4 threshold sweeps ($20..$35 Tri, $60..$120 F4).
+    """
+    race_by_id = {str(r.get("race_id") or r.get("_doc_id") or ""): r for r in races}
+    scoped_settlements = sorted(
+        [
+            s
+            for s in settlements
+            if s.get("kind") == "race" and _race_in_range(str(s.get("date") or ""), start_date, end_date)
+        ],
+        key=lambda x: (str(x.get("date") or ""), str(x.get("meeting_slug") or ""), int(x.get("race_number") or 0)),
+    )
+
+    ex_cfg = {
+        "trifecta": {"order_len": 3, "takeout": 0.79, "thresholds": TRI_GATE4_THRESHOLDS},
+        "first4": {"order_len": 4, "takeout": 0.76, "thresholds": F4_GATE4_THRESHOLDS},
+    }
+
+    gamma_buckets: Dict[str, Dict[float, Dict[str, List[float]]]] = {
+        ek: {
+            float(g): {"log_err": [], "sq_dollar_err": [], "fav_log_err": [], "longshot_log_err": []}
+            for g in gammas
+        }
+        for ek in ("trifecta", "first4")
+    }
+    gate4_sweep: Dict[str, Dict[float, Dict[str, Any]]] = {
+        ek: {
+            float(th): {"threshold": float(th), "bets": 0, "hits": 0, "staked": 0.0, "returned": 0.0}
+            for th in ex_cfg[ek]["thresholds"]
+        }
+        for ek in ("trifecta", "first4")
+    }
+
+    for s in scoped_settlements:
+        r = race_by_id.get(str(s.get("race_id") or "")) or {}
+        active = _get_active_runners(r)
+        if len(active) < 3:
+            continue
+        odds = [float(sr.get("live_win") or 0.0) for sr in active]
+        p_list = devig_proportional(odds)
+        probs = {
+            int(sr["runner_number"]): max(0.004, min(0.95, p))
+            for sr, p in zip(active, p_list)
+            if int(sr.get("runner_number") or 0) > 0 and p > 0.0
+        }
+        fsp = r.get("final_sp_by_runner") or {}
+        live_favs = _get_fav_numbers(active, False, fsp)
+        live_by_rn = {int(sr["runner_number"]): float(sr.get("live_win") or 0.0) for sr in active if int(sr.get("runner_number") or 0) > 0}
+
+        top4_order = [int(x) for x in (s.get("top4_order") or []) if int(x or 0) > 0]
+        if len(top4_order) < 3:
+            res_sorted = sorted(
+                [res for res in (r.get("results") or []) if isinstance(res, dict) and int(res.get("position") or 0) > 0],
+                key=lambda x: int(x.get("position") or 99),
+            )
+            top4_order = [int(res["runner_number"]) for res in res_sorted[:4] if int(res.get("runner_number") or 0) > 0]
+        if len(top4_order) < 3:
+            continue
+
+        winner_rn = top4_order[0]
+        winner_is_fav = (winner_rn in live_favs) or (0.0 < live_by_rn.get(winner_rn, 99.0) <= 4.0)
+        divs = r.get("dividends") or {}
+        exotics = r.get("exotics") or {}
+
+        for ek in ("trifecta", "first4"):
+            cfg = ex_cfg[ek]
+            olen = int(cfg["order_len"])
+            takeout = float(cfg["takeout"])
+            if len(top4_order) < olen:
+                continue
+            combo = tuple(top4_order[:olen])
+            if not all(rn in probs for rn in combo):
+                continue
+
+            s_ex = s.get(ek) if isinstance(s.get(ek), dict) else None
+            actual_div = float(divs.get(ek) or (s_ex.get("dividend") if s_ex else 0.0) or 0.0)
+            if actual_div <= 1.0:
+                continue
+
+            for g in gammas:
+                gf = float(g)
+                p_c = _ordered_combo_prob(probs, combo, gamma=gf)
+                if p_c <= 1e-12:
+                    continue
+                est_div = takeout / p_c
+                le = math.log(est_div / actual_div)
+                gb = gamma_buckets[ek][gf]
+                gb["log_err"].append(le)
+                gb["sq_dollar_err"].append((est_div - actual_div) ** 2)
+                if winner_is_fav:
+                    gb["fav_log_err"].append(le)
+                else:
+                    gb["longshot_log_err"].append(le)
+
+            # Gate 4 threshold sweep using stored ticket (or settlement)
+            tkt = exotics.get(ek) if isinstance(exotics.get(ek), dict) else None
+            est_anchor_div = None
+            if tkt:
+                for dk in ("est_anchor_div", "estimated_dividend"):
+                    if tkt.get(dk) is not None and float(tkt.get(dk) or 0.0) > 0.0:
+                        est_anchor_div = float(tkt[dk])
+                        break
+            if est_anchor_div is None and tkt and isinstance(tkt.get("legs"), list) and len(tkt["legs"]) == olen:
+                # Reconstruct anchor Harville est_div from leg 1st choices
+                anchor_combo = tuple(int(leg[0]) for leg in tkt["legs"] if leg)
+                if len(anchor_combo) == olen and len(set(anchor_combo)) == olen and all(rn in probs for rn in anchor_combo):
+                    p_anc = _ordered_combo_prob(probs, anchor_combo, gamma=1.0)
+                    if p_anc > 1e-12:
+                        est_anchor_div = round(takeout / p_anc, 2)
+
+            if est_anchor_div is None:
+                continue
+
+            # Determine realized ticket outcome (use settled bet if active; else evaluate ticket legs against actual_div)
+            ticket_stake = 10.0
+            ticket_won = False
+            ticket_ret = 0.0
+            if s_ex and not s_ex.get("void") and not s_ex.get("skipped") and float(s_ex.get("effective_stake", s_ex.get("stake", 0.0)) or 0.0) > 0.0:
+                ticket_stake = float(s_ex.get("effective_stake", s_ex.get("stake", 10.0)) or 10.0)
+                ticket_won = bool(s_ex.get("won"))
+                ticket_ret = float(s_ex.get("return") or 0.0)
+            elif tkt and isinstance(tkt.get("legs"), list) and len(tkt["legs"]) == olen:
+                # Only evaluate skipped tickets if skipped specifically due to low_div / Gate 4 (not field-size/flexi)
+                skip_r = str(tkt.get("skip_reason") or "").lower()
+                if tkt.get("skipped") and not any(tok in skip_r for tok in ("div", "gate", "low_div", "min")):
+                    continue
+                legs_sets = [{int(x) for x in leg} for leg in tkt["legs"]]
+                combos_n = int(tkt.get("combinations") or 0)
+                if combos_n <= 0:
+                    continue
+                ticket_won = all(combo[idx] in legs_sets[idx] for idx in range(olen))
+                ticket_ret = round(actual_div * (10.0 / combos_n), 2) if ticket_won else 0.0
+            else:
+                continue
+
+            for th in cfg["thresholds"]:
+                if est_anchor_div >= float(th):
+                    gs = gate4_sweep[ek][float(th)]
+                    gs["bets"] += 1
+                    gs["staked"] = round(gs["staked"] + ticket_stake, 2)
+                    if ticket_won:
+                        gs["hits"] += 1
+                        gs["returned"] = round(gs["returned"] + ticket_ret, 2)
+
+    def _fmt_gamma_stats(gb: Dict[str, List[float]]) -> Dict[str, Any]:
+        les = gb["log_err"]
+        if not les:
+            return {"n": 0}
+        fav_les = gb["fav_log_err"]
+        ls_les = gb["longshot_log_err"]
+        return {
+            "n": len(les),
+            "median_log_error": round(statistics.median(les), 4),
+            "median_abs_log_error": round(statistics.median(abs(x) for x in les), 4),
+            "rmse_log_error": round(math.sqrt(sum(x * x for x in les) / len(les)), 4),
+            "rmse_dollars": round(math.sqrt(sum(gb["sq_dollar_err"]) / len(les)), 2),
+            "overall_bias_pct": round((math.exp(statistics.median(les)) - 1.0) * 100.0, 2),
+            "fav_winner_n": len(fav_les),
+            "fav_winner_bias_pct": round((math.exp(statistics.median(fav_les)) - 1.0) * 100.0, 2) if fav_les else None,
+            "longshot_winner_n": len(ls_les),
+            "longshot_winner_bias_pct": round((math.exp(statistics.median(ls_les)) - 1.0) * 100.0, 2) if ls_les else None,
+        }
+
+    out: Dict[str, Any] = {}
+    for ek in ("trifecta", "first4"):
+        sweep_rows = []
+        for th in ex_cfg[ek]["thresholds"]:
+            gs = dict(gate4_sweep[ek][float(th)])
+            net = round(gs["returned"] - gs["staked"], 2)
+            gs["net_profit"] = net
+            gs["hit_rate_pct"] = round((gs["hits"] / gs["bets"]) * 100.0, 2) if gs["bets"] else None
+            gs["pot_pct"] = round((net / gs["staked"]) * 100.0, 2) if gs["staked"] > 0 else None
+            sweep_rows.append(gs)
+        out[ek] = {
+            "by_gamma": [
+                {"gamma": float(g), **_fmt_gamma_stats(gamma_buckets[ek][float(g)])}
+                for g in gammas
+            ],
+            "gate4_threshold_sweep": sweep_rows,
+        }
+    return out
+
+
+def compute_factor_distributions(
+    races: List[Dict[str, Any]],
+    *,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Aggregate full #1..#25 factor distributions (mean, std, min, max, % == 5.0, populated %)
+    across all active locked runners in start_date..end_date, plus debutant vs raced composites.
+    """
+    scores_by_key: Dict[str, List[float]] = {}
+    populated_by_key: Dict[str, List[bool]] = {}
+    debutant_comps: List[float] = []
+    raced_comps: List[float] = []
+    total_runners = 0
+
+    for r in races:
+        if not _race_in_range(str(r.get("date") or ""), start_date, end_date):
+            continue
+        for sr in _get_active_runners(r):
+            total_runners += 1
+            comp = sr.get("locked_composite_score")
+            if comp is None:
+                comp = sr.get("composite_score")
+            if comp is not None:
+                cf = float(comp)
+                cs = sr.get("career_starts")
+                is_deb = bool(sr.get("is_debutant")) or (cs is not None and int(cs) == 0)
+                if not is_deb and cs is None:
+                    hist = sr.get("recent_history") or []
+                    l20 = str(sr.get("last_twenty_starts") or "")
+                    if not hist and not re.search(r"[0-9]", l20):
+                        is_deb = True
+                if is_deb:
+                    debutant_comps.append(cf)
+                else:
+                    raced_comps.append(cf)
+
+            aud = sr.get("locked_audit_23pt") or sr.get("audit_23pt") or []
+            for a in aud:
+                if not isinstance(a, dict):
+                    continue
+                k = str(a.get("key") or "").strip()
+                if not k or a.get("score") is None:
+                    continue
+                scores_by_key.setdefault(k, []).append(float(a["score"]))
+                populated_by_key.setdefault(k, []).append(bool(a.get("has_data", True)))
+
+    factors_out: Dict[str, Any] = {}
+    for k in sorted(scores_by_key.keys()):
+        vals = scores_by_key[k]
+        pops = populated_by_key.get(k, [])
+        eq5 = sum(1 for v in vals if abs(v - 5.0) <= 1e-6)
+        factors_out[k] = {
+            "n": len(vals),
+            "mean": round(statistics.mean(vals), 3),
+            "std": round(statistics.pstdev(vals), 3) if len(vals) > 1 else 0.0,
+            "min": round(min(vals), 2),
+            "max": round(max(vals), 2),
+            "pct_eq_5_0": round((eq5 / len(vals)) * 100.0, 2) if vals else 0.0,
+            "populated_pct": round((sum(1 for p in pops if p) / len(pops)) * 100.0, 2) if pops else 0.0,
+        }
+
+    deb_mean = round(statistics.mean(debutant_comps), 3) if debutant_comps else None
+    raced_mean = round(statistics.mean(raced_comps), 3) if raced_comps else None
+    return {
+        "total_active_runners": total_runners,
+        "factors": factors_out,
+        "debutant_vs_raced_composite": {
+            "debutant_n": len(debutant_comps),
+            "debutant_mean": deb_mean,
+            "debutant_std": round(statistics.pstdev(debutant_comps), 3) if len(debutant_comps) > 1 else (0.0 if debutant_comps else None),
+            "raced_n": len(raced_comps),
+            "raced_mean": raced_mean,
+            "raced_std": round(statistics.pstdev(raced_comps), 3) if len(raced_comps) > 1 else (0.0 if raced_comps else None),
+            "delta_debutant_minus_raced": round(deb_mean - raced_mean, 3)
+            if (deb_mean is not None and raced_mean is not None)
+            else None,
+        },
+    }
+
+
+# ---------------------------------------------------------------------------
 # 4. Core Pure In-Memory Audit Engine (100% Mockable, 0 Firestore Writes)
 # ---------------------------------------------------------------------------
 
@@ -313,6 +1111,8 @@ def run_e2e_audit_from_docs(
     settlements: List[Dict[str, Any]],
     *,
     v20_date: str = "2027-01-01",
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Run all 6 Domain-9 diagnostic blocks purely in memory (0 Firestore writes)."""
     race_by_id = {str(r.get("race_id") or r.get("_doc_id") or ""): r for r in races}
@@ -839,6 +1639,20 @@ def run_e2e_audit_from_docs(
             "power_n400_at_610_167sr": compute_power_stats(n_target=400, avg_win_odds=6.10, strike_rate=0.167),
             "historical_era_routing": {era: dict(cnt) for era, cnt in sorted(era_counts.items())},
         },
+        "7_multiday_calibration": {
+            "devig_ev_matrix": compute_multiday_devig_ev_matrix(
+                races, settlements, start_date=start_date, end_date=end_date, lam=0.85
+            ),
+            "lambda_sweep": compute_multiday_lambda_sweep(
+                races, settlements, start_date=start_date, end_date=end_date, v20_date=v20_date
+            ),
+            "harville_dividend_calibration": compute_harville_dividend_calibration(
+                races, settlements, start_date=start_date, end_date=end_date
+            ),
+            "factor_distributions_all_25": compute_factor_distributions(
+                races, start_date=start_date, end_date=end_date
+            ),
+        },
     }
 
 
@@ -861,7 +1675,14 @@ def main() -> None:
     races = _query_date_range(store, "races", args.start_date, args.end_date)
     settlements = _query_date_range(store, "settlements", args.start_date, args.end_date)
 
-    report = run_e2e_audit_from_docs(meetings, races, settlements, v20_date=args.v20_date)
+    report = run_e2e_audit_from_docs(
+        meetings,
+        races,
+        settlements,
+        v20_date=args.v20_date,
+        start_date=args.start_date,
+        end_date=args.end_date,
+    )
     report["meta"]["elapsed_seconds"] = round(time.monotonic() - t0, 2)
     report["meta"]["range"] = f"{args.start_date}..{args.end_date}"
     print(json.dumps(report, indent=2, sort_keys=False))

@@ -5,14 +5,21 @@ from __future__ import annotations
 from typing import Any, Dict, List
 
 from pipeline.scripts.audit_v20_e2e import (
+    HARVILLE_GAMMA_GRID,
+    MULTIDAY_LAMBDA_GRID,
     classify_historical_era,
     compare_harville_vs_discounted,
+    compute_factor_distributions,
+    compute_harville_dividend_calibration,
+    compute_multiday_devig_ev_matrix,
+    compute_multiday_lambda_sweep,
     compute_power_stats,
     devig_additive,
     devig_power,
     devig_proportional,
     devig_shin,
     is_runner_mentioned_in_preview,
+    paired_bootstrap_ci,
     run_e2e_audit_from_docs,
 )
 
@@ -225,3 +232,202 @@ def test_is_runner_mentioned_in_preview_avoids_prefix_false_positive() -> None:
     assert is_runner_mentioned_in_preview("#1 By Hand leads the way over #6 Short Fav.", 1, "By Hand") is True
     assert is_runner_mentioned_in_preview("By Hand brings strong trial form against #6 Short Fav.", 1, "By Hand") is True
     assert is_runner_mentioned_in_preview("", 1, "By Hand") is False
+
+
+def _build_multiday_fixture() -> tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Two-day fixture (2026-12-26 in-sample + 2027-01-01 OOS) covering SP, One-Pool Tote, BSP, Exotics, & Factors."""
+    r1 = {
+        "race_id": "2026-12-26_randwick_r1",
+        "date": "2026-12-26",
+        "meeting_slug": "randwick",
+        "race_number": 1,
+        "model_version": "v1.2",
+        "final_sp_by_runner": {"1": 2.2, "2": 4.0, "3": 6.0, "4": 9.0, "5": 15.0},
+        "dividends": {"one_pool_win_div": 2.5, "trifecta": 48.0, "first4": 180.0},
+        "results": [
+            {"position": 1, "runner_number": 1},
+            {"position": 2, "runner_number": 2},
+            {"position": 3, "runner_number": 3},
+            {"position": 4, "runner_number": 4},
+        ],
+        "exotics": {
+            "trifecta": {"legs": [[1, 2], [1, 2, 3], [1, 2, 3, 4]], "combinations": 12, "est_anchor_div": 28.0, "skipped": False},
+            "first4": {"legs": [[1, 2], [1, 2, 3], [1, 2, 3, 4], [1, 2, 3, 4, 5]], "combinations": 24, "est_anchor_div": 95.0, "skipped": False},
+        },
+        "scored_runners": [
+            {
+                "runner_number": 1, "name": "Fav Winner", "live_win": 2.4, "betfair_bsp": 2.3, "composite_score": 70.0,
+                "career_starts": 5, "is_debutant": False,
+                "locked_audit_23pt": [
+                    {"key": "adjusted_sectionals", "score": 8.0, "has_data": True},
+                    {"key": "jockey_form", "score": 7.5, "has_data": True},
+                    {"key": "wind_impact", "score": 5.0, "has_data": False},
+                ],
+            },
+            {
+                "runner_number": 2, "name": "Second Place", "live_win": 4.2, "composite_score": 55.0,
+                "career_starts": 4, "is_debutant": False,
+                "locked_audit_23pt": [
+                    {"key": "adjusted_sectionals", "score": 6.0, "has_data": True},
+                    {"key": "jockey_form", "score": 5.0, "has_data": False},
+                    {"key": "wind_impact", "score": 5.0, "has_data": False},
+                ],
+            },
+            {
+                "runner_number": 3, "name": "Third Place", "live_win": 6.5, "composite_score": 52.0,
+                "career_starts": 0, "is_debutant": True,
+                "locked_audit_23pt": [
+                    {"key": "adjusted_sectionals", "score": 5.0, "has_data": False},
+                    {"key": "jockey_form", "score": 6.0, "has_data": True},
+                    {"key": "wind_impact", "score": 5.0, "has_data": False},
+                ],
+            },
+            {"runner_number": 4, "name": "Fourth Place", "live_win": 9.5, "composite_score": 48.0, "career_starts": 8, "locked_audit_23pt": []},
+            {"runner_number": 5, "name": "Fifth Place", "live_win": 16.0, "composite_score": 45.0, "career_starts": 6, "locked_audit_23pt": []},
+        ],
+    }
+    r2 = {
+        "race_id": "2027-01-01_murray-bridge_r1",
+        "date": "2027-01-01",
+        "meeting_slug": "murray-bridge",
+        "race_number": 1,
+        "model_version": "v2.0",
+        "final_sp_by_runner": {"1": 2.3, "2": 4.5, "3": 7.0, "4": 8.5, "5": 14.0},
+        "dividends": {"best_tote_win": 9.2, "trifecta": 240.0, "first4": 980.0},
+        "results": [
+            {"position": 1, "runner_number": 4},
+            {"position": 2, "runner_number": 1},
+            {"position": 3, "runner_number": 2},
+            {"position": 4, "runner_number": 3},
+        ],
+        "exotics": {
+            "trifecta": {"legs": [[4, 1], [4, 1, 2], [4, 1, 2, 3]], "combinations": 12, "est_anchor_div": 36.0, "skipped": False},
+            "first4": {"legs": [[4, 1], [4, 1, 2], [4, 1, 2, 3], [4, 1, 2, 3, 5]], "combinations": 24, "est_anchor_div": 130.0, "skipped": False},
+        },
+        "scored_runners": [
+            {"runner_number": 1, "name": "Short Fav", "live_win": 2.4, "composite_score": 52.0, "career_starts": 7, "locked_audit_23pt": []},
+            {"runner_number": 2, "name": "Mid Two", "live_win": 4.6, "composite_score": 54.0, "career_starts": 3, "locked_audit_23pt": []},
+            {"runner_number": 3, "name": "Mid Three", "live_win": 7.2, "composite_score": 50.0, "career_starts": 0, "is_debutant": True, "locked_audit_23pt": []},
+            {
+                "runner_number": 4, "name": "Longshot Value", "live_win": 9.0, "betfair_bsp": 10.0, "composite_score": 76.0,
+                "career_starts": 5, "is_debutant": False,
+                "locked_audit_23pt": [
+                    {"key": "adjusted_sectionals", "score": 9.0, "has_data": True},
+                    {"key": "jockey_form", "score": 8.0, "has_data": True},
+                ],
+            },
+            {"runner_number": 5, "name": "Outsider", "live_win": 15.0, "composite_score": 44.0, "career_starts": 10, "locked_audit_23pt": []},
+        ],
+    }
+    settlements = [
+        {
+            "settlement_id": "2026-12-26_randwick_r1",
+            "race_id": "2026-12-26_randwick_r1",
+            "kind": "race",
+            "date": "2026-12-26",
+            "meeting_slug": "randwick",
+            "race_number": 1,
+            "top4_order": [1, 2, 3, 4],
+            "win_all": {"runner_number": 1, "one_pool_win_div": 2.5, "betfair_bsp": 2.3},
+            "trifecta": {"stake": 10.0, "won": True, "dividend": 48.0, "return": 40.0},
+            "first4": {"stake": 10.0, "won": True, "dividend": 180.0, "return": 75.0},
+        },
+        {
+            "settlement_id": "2027-01-01_murray-bridge_r1",
+            "race_id": "2027-01-01_murray-bridge_r1",
+            "kind": "race",
+            "date": "2027-01-01",
+            "meeting_slug": "murray-bridge",
+            "race_number": 1,
+            "top4_order": [4, 1, 2, 3],
+            "win_all": {"runner_number": 4, "best_tote_win": 9.2, "betfair_bsp": 10.0},
+            "trifecta": {"stake": 10.0, "won": True, "dividend": 240.0, "return": 200.0},
+            "first4": {"stake": 10.0, "won": True, "dividend": 980.0, "return": 408.33},
+        },
+    ]
+    return [r1, r2], settlements
+
+
+def test_multiday_devig_ev_matrix_sp_tote_clv_and_staking_variance() -> None:
+    races, settlements = _build_multiday_fixture()
+    mat = compute_multiday_devig_ev_matrix(races, settlements, start_date="2026-12-22", end_date="2027-01-01")
+    assert mat["n_races"] == 2
+    assert mat["n_days"] == 2
+    for method in ("proportional", "shin", "power", "additive"):
+        m = mat["methods"][method]
+        assert m["all_runner_log_loss"] is not None
+        assert m["all_runner_brier"] is not None
+        for rk in ("nve_gt_0", "ev_gt_0pct", "ev_gt_3pct", "ev_gt_5pct"):
+            assert rk in m["rules"]
+
+    # Under proportional NVE > 0%, both winners (#1 on 12-26 & #4 on 01-01) are picked with distinct SP vs Tote payouts
+    prop_nve = mat["methods"]["proportional"]["rules"]["nve_gt_0"]
+    assert prop_nve["bets"] == 2
+    assert prop_nve["wins"] == 2
+    assert prop_nve["avg_daily_bets"] == 1.0
+    assert prop_nve["fixed_sp"]["returned"] == round(22.0 + 85.0, 2)
+    assert prop_nve["one_pool_tote"]["returned"] == round(25.0 + 92.0, 2)
+    assert prop_nve["one_pool_tote"]["true_tote_wins_used"] == 2
+    assert prop_nve["clv_sp_n"] == 2
+    assert prop_nve["clv_bsp_n"] == 2
+    assert prop_nve["staking_variance_sp"]["flat_10"]["bets"] == 2
+    assert prop_nve["staking_variance_sp"]["equal_payout"]["bets"] == 2
+    assert prop_nve["staking_variance_sp"]["kelly_025x"]["staked"] >= 0.0
+
+
+def test_paired_bootstrap_ci_and_multiday_lambda_sweep() -> None:
+    ci_sig = paired_bootstrap_ci([-0.05, -0.04, -0.06, -0.03, -0.05], n_boot=500, seed=7)
+    assert ci_sig["significant_95"] is True
+    assert ci_sig["ci95_high"] < 0.0
+
+    ci_ns = paired_bootstrap_ci([-0.05, 0.05, -0.04, 0.04, 0.0], n_boot=500, seed=7)
+    assert ci_ns["significant_95"] is False
+
+    races, settlements = _build_multiday_fixture()
+    sw = compute_multiday_lambda_sweep(
+        races,
+        settlements,
+        start_date="2026-12-22",
+        end_date="2027-01-01",
+        v20_date="2027-01-01",
+        n_boot=400,
+    )
+    assert len(sw["rows"]) == len(MULTIDAY_LAMBDA_GRID) == 8
+    assert sw["in_sample_races"] == 1 and sw["in_sample_dates"] == ["2026-12-26"]
+    assert sw["out_of_sample_races"] == 1 and sw["out_of_sample_dates"] == ["2027-01-01"]
+    row_085 = next(r for r in sw["rows"] if abs(r["lambda"] - 0.85) < 1e-9)
+    assert row_085["delta_ll_vs_085"] == 0.0
+    assert row_085["significant_vs_085"] is False
+
+
+def test_harville_dividend_calibration_and_gate4_sweep() -> None:
+    races, settlements = _build_multiday_fixture()
+    cal = compute_harville_dividend_calibration(races, settlements, start_date="2026-12-22", end_date="2027-01-01")
+    for ek in ("trifecta", "first4"):
+        assert len(cal[ek]["by_gamma"]) == len(HARVILLE_GAMMA_GRID) == 6
+        g1 = next(x for x in cal[ek]["by_gamma"] if abs(x["gamma"] - 1.0) < 1e-9)
+        assert g1["n"] == 2
+        assert g1["fav_winner_n"] == 1
+        assert g1["longshot_winner_n"] == 1
+        assert g1["rmse_log_error"] >= 0.0
+        assert len(cal[ek]["gate4_threshold_sweep"]) == 4
+
+    # Trifecta Gate 4: R1 est_anchor_div=28.0, R2 est_anchor_div=36.0 -> $25 includes both (2), $35 includes only R2 (1)
+    tri_25 = next(x for x in cal["trifecta"]["gate4_threshold_sweep"] if x["threshold"] == 25.0)
+    tri_35 = next(x for x in cal["trifecta"]["gate4_threshold_sweep"] if x["threshold"] == 35.0)
+    assert tri_25["bets"] == 2 and tri_25["hits"] == 2
+    assert tri_35["bets"] == 1 and tri_35["hits"] == 1
+
+
+def test_factor_distributions_all_25_and_debutant_vs_raced() -> None:
+    races, _ = _build_multiday_fixture()
+    fd = compute_factor_distributions(races, start_date="2026-12-22", end_date="2027-01-01")
+    assert fd["total_active_runners"] == 10
+    assert fd["factors"]["wind_impact"]["pct_eq_5_0"] == 100.0
+    assert fd["factors"]["adjusted_sectionals"]["n"] == 4
+    assert fd["factors"]["adjusted_sectionals"]["mean"] == 7.0
+    deb = fd["debutant_vs_raced_composite"]
+    assert deb["debutant_n"] == 2
+    assert deb["raced_n"] == 8
+    assert deb["debutant_mean"] == 51.0
+    assert deb["delta_debutant_minus_raced"] == round(deb["debutant_mean"] - deb["raced_mean"], 3)
