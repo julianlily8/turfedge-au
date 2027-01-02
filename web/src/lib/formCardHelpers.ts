@@ -1,4 +1,5 @@
 import type { RecentStart, RunnerFormStats, ScoredRunner, StatBucket } from './types';
+import { AU_RISA_TRACK_CODES } from './auVenues';
 
 export interface CleanSpeedmap {
   label: string;
@@ -214,16 +215,19 @@ export function buildRaceRestrictionPills(st: RecentStart): RaceRestrictionPills
     return working.trim();
   };
 
+  const formatGroupGradeToken = (token: string): string =>
+    token.replace(/\b(?:GROUP|GRP|G)\s*([123])\b/gi, 'Grp $1');
+
   if (code) {
     const regionQ = quals.find((q) => q === 'MID' || q === 'PROV' || q === 'CTRY' || q === 'HWY');
-    const coreClass = extractAndStripFromCore(code);
+    const coreClass = formatGroupGradeToken(extractAndStripFromCore(code));
     const classParts = [regionQ, coreClass].filter(Boolean);
     classPill = classParts.length > 0 ? classParts.join(' ') : null;
     const combined = [agePill, sexPill, classPill].filter(Boolean).join(' ');
     const extraQuals = quals.filter((q) => q !== regionQ);
     detailText = extraQuals.length > 0 ? `${combined} (${extraQuals.join(', ')})` : combined;
   } else if (legacy) {
-    const coreClass = extractAndStripFromCore(legacy);
+    const coreClass = formatGroupGradeToken(extractAndStripFromCore(legacy));
     classPill = coreClass || null;
     detailText = [agePill, sexPill, classPill].filter(Boolean).join(' ');
   } else if (rawName) {
@@ -280,58 +284,13 @@ export function formatRecentStartClassDisplay(st: RecentStart): RecentStartClass
 export type RacePaceLabel = 'Fast' | 'Moderate' | 'Slow' | '—';
 
 const AU_VENUE_NAME_MAP: Record<string, string> = {
-  SANH: 'Sandown Hillside',
-  SANL: 'Sandown Lakeside',
-  FLEM: 'Flemington',
-  CAUL: 'Caulfield',
-  MV: 'Moonee Valley',
-  CRAN: 'Cranbourne',
-  PAKM: 'Pakenham',
-  PAKS: 'Pakenham Synthetic',
-  YVL: 'Yarra Valley',
-  BDGO: 'Bendigo',
-  BRAT: 'Ballarat',
-  BRTS: 'Ballarat Synthetic',
-  GEEL: 'Geelong',
-  MORN: 'Mornington',
-  SEYM: 'Seymour',
-  SALE: 'Sale',
-  WANG: 'Wangaratta',
-  WNBL: 'Warrnambool',
+  ...AU_RISA_TRACK_CODES,
   RAND: 'Royal Randwick',
   RHIL: 'Rosehill Gardens',
   CANT: 'Canterbury Park',
-  KENS: 'Kensington',
-  'W FM': 'Warwick Farm',
-  WFM: 'Warwick Farm',
-  GOSF: 'Gosford',
-  GOUL: 'Goulburn',
-  NCLE: 'Newcastle',
-  'K GR': 'Kembla Grange',
-  KGR: 'Kembla Grange',
-  HAWK: 'Hawkesbury',
-  WYNG: 'Wyong',
-  SCNE: 'Scone',
-  MWBK: 'Muswellbrook',
-  NOWR: 'Nowra',
-  'E FM': 'Eagle Farm',
-  EFM: 'Eagle Farm',
-  DOOM: 'Doomben',
-  IPSW: 'Ipswich',
-  SCST: 'Sunshine Coast',
-  GCST: 'Gold Coast',
-  TWBA: 'Toowoomba',
-  MORP: 'Morphettville',
-  MRPK: 'Morphettville Parks',
-  MUBR: 'Murray Bridge',
-  GAWL: 'Gawler',
-  ASCT: 'Ascot',
   BLMT: 'Belmont Park',
   PINJ: 'Pinjarra Park',
-  GERA: 'Geraldton',
-  LAUN: 'Launceston',
-  HOBT: 'Hobart',
-  CANB: 'Canberra',
+  SAND: 'Sandown',
 };
 
 export function expandVenueCode(code?: string | null): string {

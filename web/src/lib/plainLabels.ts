@@ -59,17 +59,120 @@ export function flattenParentheses(raw?: string): string {
   const s = (raw || '').replace(/\s+/g, ' ').trim();
   if (!s) return '';
   return s
-    .replace(/\.?\s*\(([^()]+)\)/g, ', $1')
+    .replace(/\s*\.?\s*\(([^()]+)\)/g, ', $1')
+    .replace(/\s+,/g, ',')
     .replace(/\s*,\s*,+/g, ',')
     .replace(/^,\s*/, '')
     .replace(/\.+$/, '')
     .trim();
 }
 
+const INTL_AND_SHORT_GOING_MAP: Record<string, string> = {
+  // Synthetic / All-Weather
+  SYN: 'Synthetic',
+  SYNTH: 'Synthetic',
+  AW: 'All-Weather',
+  PSF: 'All-Weather (PSF)',
+  STAND: 'Standard',
+  // International turf & dirt/AW
+  GF: 'Good to Firm',
+  GS: 'Good to Soft',
+  GY: 'Good to Yielding',
+  YS: 'Yielding to Soft',
+  G: 'Good',
+  GD: 'Good',
+  F: 'Firm',
+  FM: 'Firm',
+  HD: 'Hard',
+  Y: 'Yielding',
+  YL: 'Yielding',
+  YLD: 'Yielding',
+  S: 'Soft',
+  SF: 'Soft',
+  SFT: 'Soft',
+  H: 'Heavy',
+  HY: 'Heavy',
+  HVY: 'Heavy',
+  FT: 'Fast',
+  WF: 'Wet Fast',
+  WS: 'Wet Slow',
+  SL: 'Slow',
+  SY: 'Sloppy',
+  MY: 'Muddy',
+  FZ: 'Frozen',
+};
+
+const FRENCH_GOING_MAP: Record<string, string> = {
+  bon: 'Bon',
+  'bon souple': 'Bon Souple',
+  souple: 'Souple',
+  'très souple': 'Très Souple',
+  'tres souple': 'Très Souple',
+  collant: 'Collant',
+  lourd: 'Lourd',
+  'très lourd': 'Très Lourd',
+  'tres lourd': 'Très Lourd',
+};
+
+const AU_LETTER_PREFIX_MAP: Record<string, { label: string; min: number; max: number }> = {
+  F: { label: 'Firm', min: 1, max: 2 },
+  G: { label: 'Good', min: 3, max: 4 },
+  S: { label: 'Soft', min: 5, max: 7 },
+  H: { label: 'Heavy', min: 8, max: 10 },
+};
+
+/**
+ * Expands AU, NZ, and International track-condition abbreviations cleanly without ever guessing
+ * AU numeric grades for overseas surfaces. Unrecognised codes pass through verbatim.
+ */
 export function formatTrackCondition(raw?: string): string {
   const s = flattenParentheses(raw);
   if (!s) return 'Track TBC';
-  return s.replace(/^([A-Za-z]+)(\d+)$/, '$1 $2');
+
+  const compact = s.replace(/\s+/g, ' ').trim();
+  const upper = compact.toUpperCase();
+
+  // 1. AU/NZ single-letter + numeric rating: F1-F2, G3-G4, S5-S7, H8-H10 (optional space)
+  const shortNum = upper.match(/^([FGSH])\s*(\d{1,2})$/);
+  if (shortNum) {
+    const info = AU_LETTER_PREFIX_MAP[shortNum[1]];
+    const num = Number(shortNum[2]);
+    if (info && num >= info.min && num <= info.max) {
+      return `${info.label} ${num}`;
+    }
+  }
+
+  // 2. Exact international / synthetic shorthand lookup (case-insensitive)
+  if (INTL_AND_SHORT_GOING_MAP[upper]) {
+    return INTL_AND_SHORT_GOING_MAP[upper];
+  }
+
+  // 3. Synthetic with optional trailing zero/number (e.g. "SYN 0", "SYNTH 0")
+  if (/^SYNTH?(?:\s+0)?$/i.test(compact)) {
+    return 'Synthetic';
+  }
+
+  // 4. Glued word + number (e.g. "Good4" -> "Good 4", "Soft5" -> "Soft 5", "Dead4" -> "Dead 4", "Slow6" -> "Slow 6")
+  const wordNum = compact.match(/^(Firm|Good|Soft|Heavy|Dead|Slow)\s*(\d{1,2})$/i);
+  if (wordNum) {
+    const label = wordNum[1][0].toUpperCase() + wordNum[1].slice(1).toLowerCase();
+    return `${label} ${wordNum[2]}`;
+  }
+
+  // 5. AU legacy single-word terms (Fast, Dead, Slow, Firm, Good, Soft, Heavy, Synthetic)
+  const legacyWord = compact.match(/^(Fast|Dead|Slow|Firm|Good|Soft|Heavy|Synthetic|Yielding|Sloppy|Muddy|Frozen|Standard|Hard)$/i);
+  if (legacyWord) {
+    return legacyWord[1][0].toUpperCase() + legacyWord[1].slice(1).toLowerCase();
+  }
+
+  // 6. French going terms (preserve diacritics & clean title casing)
+  const frenchMatch = FRENCH_GOING_MAP[compact.toLowerCase()];
+  if (frenchMatch) {
+    return frenchMatch;
+  }
+
+  // 7. Generic fallback for any other glued Alpha+Num or pass-through verbatim
+  return compact.replace(/^([A-Za-z]{3,})(\d+)$/, '$1 $2');
 }
 
 export function formatRailPosition(raw?: string): string {

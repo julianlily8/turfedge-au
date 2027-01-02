@@ -9,7 +9,7 @@ import {
   inferPrepRunNumber,
 } from '../lib/formCardHelpers';
 import { formatRunnerFlucStrip, normalizeApostropheCasing, normalizePersonName } from '../lib/plainLabels';
-import { buildRunnerSelectionBlurb, getDisplayCompositeScore } from '../lib/topFour';
+import { resolveRunnerComment, getDisplayCompositeScore } from '../lib/topFour';
 import { groupStartsByPrep, mapLegacyTrialsToRecentStarts } from '../lib/recentStarts';
 import { RecentStartsList } from './RecentStartsList';
 
@@ -47,7 +47,7 @@ export function FullFormCard({
   const compositeInt = getDisplayCompositeScore(runner);
   const sm = cleanSpeedmapData(runner.speedmap_label, runner.settling_lengths);
   const flucStrip = formatRunnerFlucStrip(runner);
-  const blurb = buildRunnerSelectionBlurb(runner, { trackCondition });
+  const blurb = resolveRunnerComment(runner, { trackCondition });
 
   const rawStarts =
     Array.isArray(runner.recent_history) && runner.recent_history.length > 0
@@ -271,16 +271,23 @@ export function FullFormCard({
           className="grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-5"
         >
           {statTiles.map((t) => {
-            const isHighlighted = Boolean(t.highlight && t.value !== '—');
+            const isZeroStat = t.value === '—' || /^0\s*:\s*0-0-0$/.test(t.value.trim());
+            const isHighlighted = Boolean(t.highlight && !isZeroStat);
             const hideOrphanSyntheticMobile =
-              t.key === 'synthetic' && t.value === '—' && activeCondKey !== 'synthetic';
+              t.key === 'synthetic' && isZeroStat && activeCondKey !== 'synthetic';
+            const spanFullSyntheticMobile =
+              t.key === 'synthetic' && !hideOrphanSyntheticMobile;
             return (
               <div
                 key={t.key}
                 data-testid={`stat-tile-${t.key}`}
                 data-highlighted={isHighlighted ? 'true' : 'false'}
                 className={`min-w-0 rounded border px-2.5 py-1.5 tabular-nums ${
-                  hideOrphanSyntheticMobile ? 'hidden md:block' : ''
+                  hideOrphanSyntheticMobile
+                    ? 'hidden md:block'
+                    : spanFullSyntheticMobile
+                    ? 'col-span-2 sm:col-span-1 md:col-span-1'
+                    : ''
                 } ${
                   isHighlighted
                     ? 'border-[#E05A2B]/40 bg-[var(--surface)] ring-1 ring-inset ring-[#E05A2B]/20'
@@ -302,19 +309,32 @@ export function FullFormCard({
           })}
         </div>
 
-        {/* Prep Stat Cards (below Going, matching individual stat-card boxes + conditional Jumps) */}
+        {/* Prep Stat Cards (balanced grid matching card count so no empty holes sit on row 4) */}
         <div
           data-testid="prep-stat-cards"
-          className="mt-1.5 grid grid-cols-2 gap-1.5 sm:grid-cols-3 md:grid-cols-5"
+          className={`mt-1.5 grid grid-cols-2 gap-1.5 ${
+            prepCards.length <= 2
+              ? 'md:grid-cols-2'
+              : prepCards.length === 3
+              ? 'sm:grid-cols-3 md:grid-cols-3'
+              : prepCards.length === 4
+              ? 'sm:grid-cols-2 md:grid-cols-4'
+              : 'sm:grid-cols-3 md:grid-cols-5'
+          }`}
         >
-          {prepCards.map((p) => {
-            const isHighlighted = Boolean(p.active && p.value !== '—');
+          {prepCards.map((p, idx) => {
+            const isZeroPrep = p.value === '—' || /^0\s*:\s*0-0-0$/.test(p.value.trim());
+            const isHighlighted = Boolean(p.active && !isZeroPrep);
+            const spanOddMobile =
+              prepCards.length % 2 === 1 && idx === prepCards.length - 1
+                ? 'col-span-2 sm:col-span-1 md:col-span-1'
+                : '';
             return (
               <div
                 key={p.key}
                 data-testid={`prep-item-${p.key}`}
                 data-highlighted={isHighlighted ? 'true' : 'false'}
-                className={`min-w-0 rounded border px-2.5 py-1.5 tabular-nums ${
+                className={`min-w-0 rounded border px-2.5 py-1.5 tabular-nums ${spanOddMobile} ${
                   isHighlighted
                     ? 'border-[#E05A2B]/40 bg-[var(--surface)] ring-1 ring-inset ring-[#E05A2B]/20'
                     : 'border-[var(--hairline)] bg-[var(--surface)]'
@@ -393,12 +413,11 @@ export function FullFormCard({
         )}
       </div>
 
-      {/* 5. Recent Starts (6 single-line expandable rows + View Long Form) */}
+      {/* 5. Recent Starts (all stored starts expandable + View Long Form) */}
       <div>
         <RecentStartsList
           runner={runner}
           raceDateIso={race.date || ''}
-          maxStarts={6}
           compact
           showHeader
           singleLineDesktop

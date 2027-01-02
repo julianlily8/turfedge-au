@@ -857,12 +857,16 @@ def settle_race(
     place_bet = None
     each_way_bet = None
     win_skipped_reason: Optional[str] = None
+    win_silk_url: Optional[str] = None
     top_runner_won: Optional[bool] = None
     race_abandoned = is_abandoned_status(race.get("status"))
     has_official_results = bool(results)
 
     if win_sel:
         rn = int(win_sel["runner_number"])
+        sr_win = runner_by_num.get(rn) or {}
+        raw_silk = win_sel.get("silk_url") or sr_win.get("silk_url")
+        win_silk_url = str(raw_silk).strip() if isinstance(raw_silk, str) and raw_silk.strip() else None
         finish_pos = pos_map.get(rn)
         is_scratched = rn in scratched_set
         is_void = is_scratched or race_abandoned or (not has_official_results)
@@ -980,6 +984,7 @@ def settle_race(
                 "category": "win_all",
                 "runner_number": rn,
                 "runner_name": win_sel["name"],
+                "silk_url": win_silk_url,
                 "stake": stake,
                 "won": won,
                 "void": is_void,
@@ -1221,6 +1226,7 @@ def settle_race(
         "protest_upheld": bool(race.get("protest_upheld")),
         "protest_summary": race.get("protest_summary") or "",
         "top4_order": top4_order,
+        "win_silk_url": win_silk_url,
         "win_all": win_bet,
         "win_overlay": overlay_bet,
         "place_all": place_bet,

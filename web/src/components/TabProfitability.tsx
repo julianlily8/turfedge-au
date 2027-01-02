@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MeetingDoc, RaceDoc, SettlementDoc } from '../lib/types';
+import { fetchRacesByDate, isFirebaseConfigured } from '../lib/firebase';
 import {
   CORE_PROFITABLE_STATES,
   buildStateLookup,
@@ -283,16 +284,79 @@ export function TabProfitability({
       }));
   }, [exoticsVisible, exoticsEquitySeries]);
 
+  const [lazySilkRacesByDate, setLazySilkRacesByDate] = useState<Record<string, RaceDoc[]>>({});
+  const attemptedSilkDatesRef = useRef<Set<string>>(new Set());
+
   const silkRaces = useMemo(() => {
     const byId = new Map<string, RaceDoc>();
     for (const r of auditRaces) {
       if (r.race_id) byId.set(r.race_id, r);
     }
+    for (const batch of Object.values(lazySilkRacesByDate)) {
+      for (const r of batch) {
+        if (r.race_id) byId.set(r.race_id, r);
+      }
+    }
     for (const r of races) {
       if (r.race_id) byId.set(r.race_id, r);
     }
     return Array.from(byId.values());
-  }, [races, auditRaces]);
+  }, [races, auditRaces, lazySilkRacesByDate]);
+
+  useEffect(() => {
+    if (!isFirebaseConfigured || dashboardScoped.length === 0) return;
+    const loadedDates = new Set<string>();
+    const loadedRaceIds = new Set<string>();
+    for (const r of silkRaces) {
+      if (r.race_id) loadedRaceIds.add(r.race_id);
+      if (r.date) loadedDates.add(r.date.slice(0, 10));
+    }
+
+    const missingDates: string[] = [];
+    for (const s of dashboardScoped) {
+      if (s.kind !== 'race' || !s.date) continue;
+      const d = s.date.slice(0, 10);
+      if (!d || attemptedSilkDatesRef.current.has(d)) continue;
+      if (s.win_silk_url || s.win_all?.silk_url) continue;
+      if (s.race_id && loadedRaceIds.has(s.race_id)) continue;
+      if (loadedDates.has(d)) continue;
+      if (!missingDates.includes(d)) missingDates.push(d);
+    }
+
+    if (missingDates.length === 0) return;
+    // Cap lazy silk fetches to visible newest dates (max 4 unique dates per scope change, 1 batch per date)
+    const datesToFetch = missingDates.sort((a, b) => b.localeCompare(a)).slice(0, 4);
+    datesToFetch.forEach((d) => attemptedSilkDatesRef.current.add(d));
+
+    let cancelled = false;
+    Promise.all(
+      datesToFetch.map(async (d) => {
+        try {
+          const fetched = await fetchRacesByDate(d);
+          return [d, fetched] as const;
+        } catch {
+          return [d, [] as RaceDoc[]] as const;
+        }
+      })
+    ).then((results) => {
+      if (cancelled) return;
+      setLazySilkRacesByDate((prev) => {
+        const next = { ...prev };
+        let changed = false;
+        for (const [d, fetched] of results) {
+          if (fetched.length > 0) {
+            next[d] = fetched;
+            changed = true;
+          }
+        }
+        return changed ? next : prev;
+      });
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [dashboardScoped, silkRaces]);
 
   // 11. Unified Settled Ticket Rows + Ledger-local Outcome/Search Filters
   const allTicketRows = useMemo(

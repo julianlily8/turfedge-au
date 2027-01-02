@@ -17,11 +17,7 @@ import {
   type FormGroupName,
 } from '../lib/plainLabels';
 import { computeRaceNoVigEdges } from '../lib/modelMetrics';
-import {
-  buildRunnerSelectionBlurb,
-  cleanEditorialBlurb,
-  normalizeRunnerGenderPronouns,
-} from '../lib/topFour';
+import { resolveRunnerComment } from '../lib/topFour';
 import { JockeySilk } from './JockeySilk';
 import { RecentStartsList } from './RecentStartsList';
 
@@ -94,7 +90,8 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
 
   const marketMove = classifyRunnerMarketMove(runner, race?.scored_runners, race?.scratched_runners);
   const flucChain = formatRunnerFlucStrip(runner);
-  const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 6 });
+  const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 99 });
+  const isPriceCapped = Boolean(runner.rated_price >= 150.99 || marketMove.isPriceCapped);
   const isLockedOrResulted = Boolean(
     race?.settled ||
       race?.pre_jump_analyzed ||
@@ -104,10 +101,6 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
   const noVigEdge = race?.scored_runners?.length
     ? computeRaceNoVigEdges(race.scored_runners).get(runner.runner_number) ?? null
     : null;
-  const aiNoteCleaned = cleanEditorialBlurb(runner.ai_note, runner.name);
-  const aiNoteTrimmed = aiNoteCleaned
-    ? normalizeRunnerGenderPronouns(aiNoteCleaned, runner.sex)
-    : '';
   const winProbPct = runner.probabilities.win * 100;
   const winProbLabel =
     winProbPct > 0 && winProbPct < 0.5 ? '<1%' : `${Math.round(winProbPct)}%`;
@@ -117,26 +110,9 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
       marketMove.openingWinAdj !== null &&
       Math.abs(marketMove.openingWinRaw - marketMove.openingWinAdj) >= 0.02
   );
-  const fullFormBlurbRaw = buildRunnerSelectionBlurb(runner, {
+  const unifiedRunnerComment = resolveRunnerComment(runner, {
     trackCondition: race?.track_condition,
-    excludeAiNote: Boolean(aiNoteTrimmed),
   });
-  // Deduplicate headline vs body: if fullFormBlurb still opens with ai_note (exact or case-insensitive prefix),
-  // strip the repeated leading sentence so RunnerAuditDrawer never stacks identical text back-to-back!
-  const normalizeCmp = (s: string) => s.toLowerCase().replace(/[^a-z0-9\s]/g, '').replace(/\s+/g, ' ').trim();
-  const aiNorm = normalizeCmp(aiNoteTrimmed);
-  let bodyBlurb = (fullFormBlurbRaw || '').trim();
-  if (aiNoteTrimmed && bodyBlurb) {
-    const bodyNorm = normalizeCmp(bodyBlurb);
-    if (bodyNorm === aiNorm) {
-      bodyBlurb = '';
-    } else if (aiNorm.length >= 16 && bodyNorm.startsWith(aiNorm)) {
-      // Strip the exact leading sentence that matches ai_note
-      const firstSentEnd = bodyBlurb.search(/[.!?](?:\s+|$)/);
-      bodyBlurb = firstSentEnd >= 0 ? bodyBlurb.slice(firstSentEnd + 1).trim() : '';
-    }
-  }
-  const showFullBlurbSeparately = Boolean(bodyBlurb);
   const raceDateIso = race?.date || '';
 
   return (
@@ -287,10 +263,10 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
                   adj. ${marketMove.openingWinAdj!.toFixed(2)} · {marketMove.effectiveDeductionCents}¢ scr. ded. removed
                 </span>
               )}
-              {marketMove.isPriceCapped && (
+              {isPriceCapped && (
                 <span
                   data-testid="drawer-price-capped-chip"
-                  title="Ladbrokes fixed-odds pre-jump price cap ($151.00)"
+                  title="Rated / fixed-odds price cap ($151.00)"
                   className="rounded border border-[var(--hairline)] bg-[var(--surface)] px-1.5 py-0.5 text-[10px] font-semibold text-[var(--ink-muted)]"
                 >
                   Capped $151
@@ -337,7 +313,7 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
             </div>
           )}
 
-          {noVigEdge && (
+          {noVigEdge && !isPriceCapped && (
             <div
               data-testid="drawer-ev-strip"
               title="Compares our rated price to both the fair market price and raw live bookmaker odds"
@@ -379,17 +355,12 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
             </div>
           )}
 
-          {(aiNoteTrimmed || showFullBlurbSeparately) && (
+          {unifiedRunnerComment && (
             <div
               data-testid="drawer-form-summary"
               className="mt-2 space-y-1.5 rounded border border-[var(--hairline)] bg-[var(--surface)] px-2.5 py-2 text-xs leading-relaxed text-[var(--ink)]"
             >
-              {aiNoteTrimmed && <p className="font-medium text-[var(--ink)]">{aiNoteTrimmed}</p>}
-              {showFullBlurbSeparately && (
-                <p className={aiNoteTrimmed ? 'text-[11.5px] text-[var(--ink-muted)]' : 'text-[var(--ink)]'}>
-                  {bodyBlurb}
-                </p>
-              )}
+              <p className="text-[var(--ink)]">{unifiedRunnerComment}</p>
             </div>
           )}
           </div>

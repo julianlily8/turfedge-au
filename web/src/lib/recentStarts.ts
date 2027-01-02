@@ -203,12 +203,13 @@ export function buildRecentStartsCaption(
   opts: {
     hasStructuredHistory: boolean;
     lastTwentyStarts?: string | null;
+    showAll?: boolean;
   }
 ): string | null {
   if (grouped.status === 'debutant_no_trials') return null;
 
   if (opts.hasStructuredHistory) {
-    if (grouped.totalShown > 0 && grouped.totalShown < MAX_RECENT_STARTS) {
+    if (grouped.totalShown > 0 && (opts.showAll || grouped.totalShown < MAX_RECENT_STARTS)) {
       const allShown = grouped.preps.flatMap((p) => p.starts);
       const racesShown = allShown.filter((s) => s.type === 'race');
       const nonRaces = allShown.filter((s) => s.type !== 'race');
@@ -327,6 +328,8 @@ export function groupStartsByPrep(
     isDebutant?: boolean | null;
     careerStarts?: number | null;
     lastTwentyStarts?: string | null;
+    /** Optional cap on starts returned (`null` = show all stored starts; omitted defaults to MAX_RECENT_STARTS) */
+    maxStarts?: number | null;
   } = {}
 ): GroupedRecentStarts {
   const validRaceDate = ISO_DATE_RE.test((raceDate || '').trim()) ? raceDate.trim() : '';
@@ -346,8 +349,14 @@ export function groupStartsByPrep(
 
   const filtered = deduplicateRecentTrials(filteredRaw);
 
-  const wasCapped = filtered.length > MAX_RECENT_STARTS;
-  const capped = filtered.slice(0, MAX_RECENT_STARTS);
+  const effectiveCap =
+    opts.maxStarts === null
+      ? null
+      : typeof opts.maxStarts === 'number' && opts.maxStarts > 0
+      ? opts.maxStarts
+      : MAX_RECENT_STARTS;
+  const wasCapped = effectiveCap !== null && filtered.length > effectiveCap;
+  const capped = effectiveCap !== null ? filtered.slice(0, effectiveCap) : filtered;
 
   const raceEntriesDesc = capped.filter((s) => s.type === 'race');
   const nonRaceEntriesDesc = capped.filter((s) => s.type !== 'race');

@@ -87,7 +87,7 @@ type SettledPageSize = (typeof SETTLED_PAGE_SIZES)[number];
 
 function buildMobilePriceMeta(row: SettledTicketRow): string {
   const parts: string[] = [];
-  if (row.livePrice) parts.push(`Live $${row.livePrice.toFixed(2)}`);
+  if (row.livePrice) parts.push(`Market $${row.livePrice.toFixed(2)}`);
   if (row.spPrice) parts.push(`SP $${row.spPrice.toFixed(2)}`);
   const toteDiv =
     row.onePoolWinDiv && (!row.spPrice || Math.abs(row.onePoolWinDiv - row.spPrice) >= 0.01)

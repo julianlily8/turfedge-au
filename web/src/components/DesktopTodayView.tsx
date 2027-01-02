@@ -1008,7 +1008,18 @@ export function DesktopTodayView({
 
                           <div className="min-w-0 text-[11.5px] text-[var(--ink)]">
                             <span className="font-semibold">{m.trackCondition}</span>
-                            <span className="text-[var(--ink-muted)]"> · {m.railPosition}</span>
+                            <span className="text-[var(--ink-muted)]">
+                              {' '}·{' '}
+                              {m.railPosition.split(/(Pent:\s*[\d.]+)/i).map((part, idx) =>
+                                /^Pent:\s*[\d.]+$/i.test(part) ? (
+                                  <span key={idx} className="whitespace-nowrap">
+                                    {part}
+                                  </span>
+                                ) : (
+                                  part
+                                )
+                              )}
+                            </span>
                           </div>
 
                           <div className="min-w-0 text-[11px] text-[var(--ink-muted)]">
@@ -1124,7 +1135,16 @@ export function DesktopTodayView({
                       </div>
 
                       <div className="mt-1 text-xs text-[var(--ink)]">
-                        <span className="font-semibold">{m.trackCondition}</span> · {m.railPosition}
+                        <span className="font-semibold">{m.trackCondition}</span> ·{' '}
+                        {m.railPosition.split(/(Pent:\s*[\d.]+)/i).map((part, idx) =>
+                          /^Pent:\s*[\d.]+$/i.test(part) ? (
+                            <span key={idx} className="whitespace-nowrap">
+                              {part}
+                            </span>
+                          ) : (
+                            part
+                          )
+                        )}
                         <span className="text-[var(--ink-muted)]">
                           {' '}· {m.weatherLine}
                           {m.windEffect ? ` · ${m.windEffect}` : ''}

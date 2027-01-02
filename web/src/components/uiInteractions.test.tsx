@@ -429,7 +429,9 @@ describe('RecentStartsList separate Age/Sex/Class pills', () => {
     expect(html).toContain('>F&amp;M<');
     expect(html).toContain('>BM62<');
     expect(html).not.toContain('>F&amp;M BM62<');
-    expect(html).not.toContain('>3YO F&amp;M BM62<');
+    // Desktop 1-line row keeps separate Age/Sex/Class pills (zero merged class pill); Mobile line 2 uses sleek plain text
+    expect(html).toContain('data-testid="recent-start-desktop-line"');
+    expect(html).toContain('data-testid="recent-start-meta-line"');
     // Only 1 age pill & 1 sex pill rendered (open CL1 start omits both)
     expect(html.match(/data-testid="recent-start-age-pill"/g)).toHaveLength(1);
     expect(html.match(/data-testid="recent-start-sex-pill"/g)).toHaveLength(1);

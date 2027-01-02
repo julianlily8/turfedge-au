@@ -13,7 +13,6 @@ import {
   normalizeApostropheCasing,
   normalizePersonName,
 } from '../lib/plainLabels';
-import { formatShortVenue } from '../lib/auVenues';
 import {
   buildRaLongFormUrl,
   buildRaceRestrictionPills,
@@ -132,24 +131,10 @@ export function buildExpandedDetailRows(st: RecentStart): {
   };
 }
 
-function formatCompactTrackCondition(raw?: string | null): string | null {
+function formatFullTrackCondition(raw?: string | null): string | null {
   const full = formatTrackCondition(raw || '');
   if (!full || full === 'Track TBC') return null;
-  const m = full.match(/^(Good|Soft|Heavy|Firm)\s*(\d+)?/i);
-  if (m) {
-    const letter = m[1][0].toUpperCase();
-    return `${letter}${m[2] || ''}`;
-  }
-  if (/^synth/i.test(full)) return 'Syn';
   return full;
-}
-
-function formatReadableShortVenue(rawTrack?: string | null): { display: string; full: string } {
-  const full = expandVenueCode(rawTrack);
-  if (!full) return { display: '', full: '' };
-  if (full.length <= 13) return { display: full, full };
-  const short = formatShortVenue(full);
-  return { display: short || full, full };
 }
 
 function finishPillClass(pos?: number, isTrial?: boolean): string {
@@ -161,14 +146,13 @@ function finishPillClass(pos?: number, isTrial?: boolean): string {
 }
 
 /**
- * Shared Recent Starts renderer used in RunnerAuditDrawer (up to 10 starts)
- * and FullFormCard on Desktop & Mobile Racecards (Sportsbet-style expandable rows).
- * Zero horizontal overflow at 360px/390px/768px/1024px/1440px.
+ * Shared Recent Starts renderer used in RunnerAuditDrawer and FullFormCard on Desktop & Mobile Racecards.
+ * Displays ALL stored starts by default (no truncation toggle) with Desktop 1-line & Mobile sleek 2-line layouts.
  */
 export function RecentStartsList({
   runner,
   raceDateIso,
-  maxStarts = 10,
+  maxStarts,
   compact = false,
   showHeader = false,
   singleLineDesktop = false,
@@ -176,21 +160,20 @@ export function RecentStartsList({
   hideClassInfoIcon = false,
 }: RecentStartsListProps) {
   const [expandedKey, setExpandedKey] = useState<string | null>(null);
-  const [showAllStored, setShowAllStored] = useState<boolean>(false);
 
   const hasStructuredHistory = Array.isArray(runner.recent_history) && runner.recent_history.length > 0;
   const fullPool = hasStructuredHistory
     ? runner.recent_history!
     : mapLegacyTrialsToRecentStarts(runner.trial_runs);
 
-  const effectiveLimit = showAllStored ? Math.max(maxStarts, 10) : maxStarts;
-  const rawStarts = fullPool.slice(0, effectiveLimit);
-  const hasMoreStored = fullPool.length > effectiveLimit;
+  const capLimit = typeof maxStarts === 'number' && maxStarts > 0 ? maxStarts : null;
+  const rawStarts = capLimit !== null ? fullPool.slice(0, capLimit) : fullPool;
 
   const grouped = groupStartsByPrep(rawStarts, raceDateIso, {
     isDebutant: runner.is_debutant,
     careerStarts: runner.career_starts,
     lastTwentyStarts: runner.last_twenty_starts,
+    maxStarts: capLimit,
   });
 
   const isLegacyFallback = !hasStructuredHistory;
@@ -198,6 +181,7 @@ export function RecentStartsList({
   const caption = buildRecentStartsCaption(grouped, {
     hasStructuredHistory,
     lastTwentyStarts: runner.last_twenty_starts,
+    showAll: capLimit === null,
   });
   const longFormUrl = buildRaLongFormUrl(runner.ra_horsecode);
 
@@ -292,176 +276,254 @@ export function RecentStartsList({
                       const marginText = formatStartMarginDisplay(st.margin_l, st.finish_pos, {
                         isDeadHeat: st.is_dead_heat,
                       });
-                      const trackCondCompact = formatCompactTrackCondition(st.track_condition);
+                      const trackCondFull = formatFullTrackCondition(st.track_condition);
                       const restrictionPills = !isTrial ? buildRaceRestrictionPills(st) : null;
+                      const plainClassText = restrictionPills
+                        ? [restrictionPills.agePill, restrictionPills.sexPill, restrictionPills.classPill]
+                            .filter(Boolean)
+                            .join(' ')
+                        : '';
                       const spShort =
                         st.starting_price !== undefined && st.starting_price > 1
                           ? `$${st.starting_price.toFixed(2)}`
                           : null;
-                      const { display: venueDisplay, full: venueFull } = formatReadableShortVenue(st.track);
+                      const venueFull = expandVenueCode(st.track);
 
                       const details = buildExpandedDetailRows(st);
                       const hasDetailCells = details.row1.length > 0 || details.row2.length > 0;
                       const isExpanded = expandableDetails && hasDetailCells && expandedKey === rowKey;
 
-                      const line2Bits: string[] = [];
-                      if (st.barrier !== undefined && st.barrier > 0) line2Bits.push(`Br ${st.barrier}`);
-                      if (st.weight_kg !== undefined && st.weight_kg > 0) line2Bits.push(`${st.weight_kg.toFixed(1)}kg`);
-                      if (st.jockey) line2Bits.push(normalizePersonName(st.jockey));
-                      if (spShort) line2Bits.push(`SP ${spShort}`);
+                      const desktopMetaBits: string[] = [];
+                      if (st.barrier !== undefined && st.barrier > 0) desktopMetaBits.push(`Br ${st.barrier}`);
+                      if (st.weight_kg !== undefined && st.weight_kg > 0) desktopMetaBits.push(`${st.weight_kg.toFixed(1)}kg`);
+                      if (st.jockey) desktopMetaBits.push(normalizePersonName(st.jockey));
+                      if (spShort) desktopMetaBits.push(`SP ${spShort}`);
+
+                      // Mobile Line 2: plain muted text combining Class + Br + kg + Jockey + SP (zero nested pills)
+                      const mobileLine2Bits: string[] = [];
+                      if (plainClassText) mobileLine2Bits.push(plainClassText);
+                      mobileLine2Bits.push(...desktopMetaBits);
+
+                      const rightEndBadges = (
+                        <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-right">
+                          {isRowDeadHeat && (
+                            <span
+                              data-testid="recent-start-dh-pill"
+                              title="Dead Heat"
+                              className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-bold leading-none text-amber-800 dark:text-amber-300"
+                            >
+                              DH
+                            </span>
+                          )}
+                          {protestOutcome === 'promoted' && (
+                            <span
+                              data-testid="recent-start-protest-pill"
+                              title="Promoted on protest"
+                              className="rounded bg-[var(--pos-bg)] px-1 py-0.5 text-[9px] font-bold leading-none text-[var(--pos)]"
+                            >
+                              PROTEST ↑
+                            </span>
+                          )}
+                          {protestOutcome === 'relegated' && (
+                            <span
+                              data-testid="recent-start-protest-pill"
+                              title="Relegated on protest"
+                              className="rounded bg-[var(--neg-bg)] px-1 py-0.5 text-[9px] font-bold leading-none text-[var(--neg)]"
+                            >
+                              PROTEST ↓
+                            </span>
+                          )}
+                          {!mobilePosText && posText && (
+                            <span
+                              className={`font-bold ${
+                                st.finish_pos === 1 ? 'text-[var(--pos)]' : 'text-[var(--ink)]'
+                              }`}
+                            >
+                              {posText}
+                            </span>
+                          )}
+                          {marginText && (
+                            <span
+                              className={`text-[11px] ${
+                                st.finish_pos === 1
+                                  ? 'font-semibold text-[var(--pos)]'
+                                  : 'text-[var(--ink-muted)]'
+                              }`}
+                            >
+                              {marginText}
+                            </span>
+                          )}
+                          {expandableDetails && hasDetailCells && (
+                            <span className="text-[var(--ink-muted)]">
+                              {isExpanded ? (
+                                <ChevronUp className="h-3.5 w-3.5" />
+                              ) : (
+                                <ChevronDown className="h-3.5 w-3.5" />
+                              )}
+                            </span>
+                          )}
+                        </div>
+                      );
 
                       const rowContent = (
-                        <div className="min-w-0 space-y-0.5">
-                          {/* Line 1: Finish/Trial badge · Date · Short Venue · Distance · Cond (G4) · Class pills | Margin */}
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-                              {mobilePosText && (
-                                <span
-                                  data-testid="recent-start-finish-pill"
-                                  className={`inline-flex shrink-0 items-center justify-center rounded border px-1.5 py-0.5 text-[10px] font-bold leading-none ${finishPillClass(
-                                    st.finish_pos,
-                                    isTrial
-                                  )}`}
-                                >
-                                  {mobilePosText}
+                        <div className="min-w-0">
+                          {/* Desktop >= md Single-Line Horizontal Row (FullFormCard) */}
+                          {singleLineDesktop && (
+                            <div
+                              data-testid="recent-start-desktop-line"
+                              className="hidden min-w-0 items-center justify-between gap-2 md:flex"
+                            >
+                              <div className="flex min-w-0 flex-1 items-center gap-x-1.5 overflow-hidden">
+                                {mobilePosText && (
+                                  <span
+                                    data-testid="recent-start-finish-pill"
+                                    className={`inline-flex shrink-0 items-center justify-center rounded border px-1.5 py-0.5 text-[10px] font-bold leading-none ${finishPillClass(
+                                      st.finish_pos,
+                                      isTrial
+                                    )}`}
+                                  >
+                                    {mobilePosText}
+                                  </span>
+                                )}
+                                {jumpsBadge && (
+                                  <span
+                                    data-testid="recent-start-jumps-badge"
+                                    className="shrink-0 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-amber-800 dark:text-amber-300"
+                                  >
+                                    {typeLabel}
+                                  </span>
+                                )}
+                                <span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--ink-muted)]">
+                                  {st.date}
                                 </span>
-                              )}
-                              {jumpsBadge && (
-                                <span
-                                  data-testid="recent-start-jumps-badge"
-                                  className="shrink-0 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-amber-800 dark:text-amber-300"
-                                >
-                                  {typeLabel}
+                                <span className="shrink-0 whitespace-nowrap font-semibold text-[11.5px] text-[var(--ink)]">
+                                  {venueFull}
                                 </span>
-                              )}
-                              <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.date}</span>
-                              <span
-                                title={venueFull !== venueDisplay ? venueFull : undefined}
-                                className="shrink-0 font-semibold text-[11.5px] text-[var(--ink)]"
+                                {st.distance_m !== undefined && (
+                                  <span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--ink-muted)]">
+                                    {st.distance_m}m
+                                  </span>
+                                )}
+                                {trackCondFull && (
+                                  <span
+                                    data-testid="recent-start-going-badge"
+                                    className="shrink-0 whitespace-nowrap rounded bg-[var(--surface-band)] px-1.5 py-0.5 text-[10px] font-semibold leading-none text-[var(--ink-muted)]"
+                                  >
+                                    {trackCondFull}
+                                  </span>
+                                )}
+                                {restrictionPills && (
+                                  <span className="inline-flex shrink-0 items-center gap-1">
+                                    {restrictionPills.agePill && (
+                                      <span
+                                        data-testid="recent-start-age-pill"
+                                        className="inline-block whitespace-nowrap rounded bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)]"
+                                      >
+                                        {restrictionPills.agePill}
+                                      </span>
+                                    )}
+                                    {restrictionPills.sexPill && (
+                                      <span
+                                        data-testid="recent-start-sex-pill"
+                                        className="inline-block whitespace-nowrap rounded bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)]"
+                                      >
+                                        {restrictionPills.sexPill}
+                                      </span>
+                                    )}
+                                    {restrictionPills.classPill && (
+                                      <span
+                                        data-testid="recent-start-class-pill"
+                                        title={restrictionPills.tooltip}
+                                        className={`inline-block max-w-[130px] truncate whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] leading-none ${
+                                          restrictionPills.isRawFallback
+                                            ? 'bg-[var(--surface-band)] font-medium text-[var(--ink)]'
+                                            : 'bg-[#0D3B4C]/10 font-semibold text-[var(--ink)] dark:bg-sky-400/15 dark:text-sky-100'
+                                        }`}
+                                      >
+                                        {restrictionPills.classPill}
+                                      </span>
+                                    )}
+                                    {!hideClassInfoIcon && !(expandableDetails && hasDetailCells) && restrictionPills.tooltip && (
+                                      <InfoPopover
+                                        label="Class condition explained"
+                                        content={restrictionPills.tooltip}
+                                      />
+                                    )}
+                                  </span>
+                                )}
+                                {desktopMetaBits.length > 0 && (
+                                  <span
+                                    data-testid="recent-start-desktop-meta"
+                                    className="min-w-0 truncate text-[10.5px] text-[var(--ink-muted)]"
+                                    title={desktopMetaBits.join(' · ')}
+                                  >
+                                    · {desktopMetaBits.join(' · ')}
+                                  </span>
+                                )}
+                              </div>
+                              {rightEndBadges}
+                            </div>
+                          )}
+
+                          {/* Mobile < md (and narrow Drawer) Sleek 2-Line Layout — zero blocky class pills */}
+                          <div className={singleLineDesktop ? 'space-y-0.5 md:hidden' : 'space-y-0.5'}>
+                            {/* Line 1: Finish · Date · Venue · Dist · Good 4 | Margin */}
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                                {mobilePosText && (
+                                  <span
+                                    data-testid={singleLineDesktop ? 'recent-start-mobile-finish-pill' : 'recent-start-finish-pill'}
+                                    className={`inline-flex shrink-0 items-center justify-center rounded border px-1.5 py-0.5 text-[10px] font-bold leading-none ${finishPillClass(
+                                      st.finish_pos,
+                                      isTrial
+                                    )}`}
+                                  >
+                                    {mobilePosText}
+                                  </span>
+                                )}
+                                {jumpsBadge && (
+                                  <span
+                                    data-testid={singleLineDesktop ? undefined : 'recent-start-jumps-badge'}
+                                    className="shrink-0 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9.5px] font-bold leading-none text-amber-800 dark:text-amber-300"
+                                  >
+                                    {typeLabel}
+                                  </span>
+                                )}
+                                <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.date}</span>
+                                <span className="shrink-0 font-semibold text-[11.5px] text-[var(--ink)]">
+                                  {venueFull}
+                                </span>
+                                {st.distance_m !== undefined && (
+                                  <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.distance_m}m</span>
+                                )}
+                                {trackCondFull && (
+                                  <span className="shrink-0 text-[10.5px] font-medium text-[var(--ink-muted)]">
+                                    {trackCondFull}
+                                  </span>
+                                )}
+                              </div>
+                              {rightEndBadges}
+                            </div>
+
+                            {/* Line 2: Muted plain text (Class · Br X · XXkg · Jockey · SP $X) */}
+                            {mobileLine2Bits.length > 0 && (
+                              <div
+                                data-testid="recent-start-meta-line"
+                                className="flex min-w-0 items-center gap-1 text-[10.5px] leading-snug text-[var(--ink-muted)]"
+                                title={mobileLine2Bits.join(' · ')}
                               >
-                                {venueDisplay}
-                              </span>
-                              {st.distance_m !== undefined && (
-                                <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.distance_m}m</span>
-                              )}
-                              {trackCondCompact && (
-                                <span
-                                  title={st.track_condition ? formatTrackCondition(st.track_condition) : undefined}
-                                  className="shrink-0 rounded bg-[var(--surface-band)] px-1 py-0.5 text-[10px] font-semibold leading-none text-[var(--ink-muted)]"
-                                >
-                                  {trackCondCompact}
-                                </span>
-                              )}
-                              {restrictionPills && (
-                                <span className="inline-flex shrink-0 flex-wrap items-center gap-1">
-                                  {restrictionPills.agePill && (
-                                    <span
-                                      data-testid="recent-start-age-pill"
-                                      className="inline-block rounded bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)]"
-                                    >
-                                      {restrictionPills.agePill}
-                                    </span>
-                                  )}
-                                  {restrictionPills.sexPill && (
-                                    <span
-                                      data-testid="recent-start-sex-pill"
-                                      className="inline-block rounded bg-[var(--surface-band)] px-1 py-0.5 text-[9.5px] font-semibold leading-none text-[var(--ink-muted)]"
-                                    >
-                                      {restrictionPills.sexPill}
-                                    </span>
-                                  )}
-                                  {restrictionPills.classPill && (
-                                    <span
-                                      data-testid="recent-start-class-pill"
-                                      title={restrictionPills.tooltip}
-                                      className={`inline-block max-w-[140px] truncate rounded px-1.5 py-0.5 text-[10px] leading-none sm:max-w-none ${
-                                        restrictionPills.isRawFallback
-                                          ? 'bg-[var(--surface-band)] font-medium text-[var(--ink)]'
-                                          : 'bg-[#0D3B4C]/10 font-semibold text-[var(--ink)] dark:bg-sky-400/15 dark:text-sky-100'
-                                      }`}
-                                    >
-                                      {restrictionPills.classPill}
-                                    </span>
-                                  )}
-                                  {!hideClassInfoIcon && !(expandableDetails && hasDetailCells) && restrictionPills.tooltip && (
+                                <span className="min-w-0 truncate">{mobileLine2Bits.join(' · ')}</span>
+                                {!hideClassInfoIcon &&
+                                  !(expandableDetails && hasDetailCells) &&
+                                  restrictionPills?.tooltip && (
                                     <InfoPopover
                                       label="Class condition explained"
                                       content={restrictionPills.tooltip}
                                     />
                                   )}
-                                </span>
-                              )}
-                            </div>
-
-                            <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-right">
-                              {isRowDeadHeat && (
-                                <span
-                                  data-testid="recent-start-dh-pill"
-                                  title="Dead Heat"
-                                  className="rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-bold leading-none text-amber-800 dark:text-amber-300"
-                                >
-                                  DH
-                                </span>
-                              )}
-                              {protestOutcome === 'promoted' && (
-                                <span
-                                  data-testid="recent-start-protest-pill"
-                                  title="Promoted on protest"
-                                  className="rounded bg-[var(--pos-bg)] px-1 py-0.5 text-[9px] font-bold leading-none text-[var(--pos)]"
-                                >
-                                  PROTEST ↑
-                                </span>
-                              )}
-                              {protestOutcome === 'relegated' && (
-                                <span
-                                  data-testid="recent-start-protest-pill"
-                                  title="Relegated on protest"
-                                  className="rounded bg-[var(--neg-bg)] px-1 py-0.5 text-[9px] font-bold leading-none text-[var(--neg)]"
-                                >
-                                  PROTEST ↓
-                                </span>
-                              )}
-                              {!mobilePosText && posText && (
-                                <span
-                                  className={`font-bold ${
-                                    st.finish_pos === 1 ? 'text-[var(--pos)]' : 'text-[var(--ink)]'
-                                  }`}
-                                >
-                                  {posText}
-                                </span>
-                              )}
-                              {marginText && (
-                                <span
-                                  className={`text-[11px] ${
-                                    st.finish_pos === 1
-                                      ? 'font-semibold text-[var(--pos)]'
-                                      : 'text-[var(--ink-muted)]'
-                                  }`}
-                                >
-                                  {marginText}
-                                </span>
-                              )}
-                              {expandableDetails && hasDetailCells && (
-                                <span className="text-[var(--ink-muted)]">
-                                  {isExpanded ? (
-                                    <ChevronUp className="h-3.5 w-3.5" />
-                                  ) : (
-                                    <ChevronDown className="h-3.5 w-3.5" />
-                                  )}
-                                </span>
-                              )}
-                            </div>
+                              </div>
+                            )}
                           </div>
-
-                          {/* Line 2: Compact unified metadata (Br · kg · Jockey · SP) */}
-                          {line2Bits.length > 0 && (
-                            <div
-                              data-testid="recent-start-meta-line"
-                              className="truncate text-[10.5px] leading-snug text-[var(--ink-muted)]"
-                            >
-                              {line2Bits.join(' · ')}
-                            </div>
-                          )}
                         </div>
                       );
 
@@ -596,41 +658,25 @@ export function RecentStartsList({
             </div>
           ))}
 
-          {/* Footer: caption + inline expand + View Long Form link */}
-          {(caption || (expandableDetails && (hasMoreStored || longFormUrl))) && (
+          {/* Footer: caption + View Long Form link (all stored starts shown by default) */}
+          {(caption || (expandableDetails && longFormUrl)) && (
             <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-[11px] text-[var(--ink-muted)] tabular-nums">
               {caption ? (
                 <span className={isLegacyFallback ? 'italic' : ''}>{caption}</span>
               ) : (
                 <span />
               )}
-              {expandableDetails && (hasMoreStored || longFormUrl) && (
-                <div className="flex flex-wrap items-center gap-3">
-                  {hasMoreStored && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setShowAllStored(true);
-                      }}
-                      className="font-semibold text-[var(--rated-text)] hover:underline"
-                    >
-                      Show all {fullPool.length} stored starts
-                    </button>
-                  )}
-                  {longFormUrl && (
-                    <a
-                      href={longFormUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={(e) => e.stopPropagation()}
-                      className="inline-flex items-center gap-1 font-semibold text-[var(--rated-text)] hover:underline"
-                    >
-                      View Long Form
-                      <ExternalLink className="h-3 w-3" />
-                    </a>
-                  )}
-                </div>
+              {expandableDetails && longFormUrl && (
+                <a
+                  href={longFormUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="inline-flex items-center gap-1 font-semibold text-[var(--rated-text)] hover:underline"
+                >
+                  View Long Form
+                  <ExternalLink className="h-3 w-3" />
+                </a>
               )}
             </div>
           )}

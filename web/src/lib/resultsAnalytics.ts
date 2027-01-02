@@ -1383,6 +1383,20 @@ export function buildSettledTicketRows(
     const prominentExoticChips = buildProminentChips(s);
 
     if (!w || w.skipped) {
+      const skippedNum = typeof w?.runner_number === 'number' ? Number(w.runner_number) : NaN;
+      const skippedDirectSilk =
+        (s.win_silk_url || '').trim() ||
+        (w?.silk_url || '').trim() ||
+        undefined;
+      const skippedMetaKey =
+        s.date && s.meeting_slug && s.race_number && Number.isFinite(skippedNum)
+          ? `${s.date.slice(0, 10)}::${s.meeting_slug.trim().toLowerCase()}::${Number(s.race_number)}::${skippedNum}`
+          : '';
+      const skippedSilkUrl =
+        skippedDirectSilk ||
+        (s.race_id && Number.isFinite(skippedNum) ? silkByRaceRunner.get(`${s.race_id}::${skippedNum}`) : undefined) ||
+        (skippedMetaKey ? silkByMetaRunner.get(skippedMetaKey) : undefined);
+
       rows.push({
         settlement: s,
         settlementId: s.settlement_id,
@@ -1396,6 +1410,7 @@ export function buildSettledTicketRows(
         oddsBand: null,
         runnerNumber: w?.runner_number ?? null,
         runnerName: w?.runner_name || 'Skipped Race',
+        silkUrl: skippedSilkUrl,
         outcome: 'SKIPPED',
         finishLabel: 'Skipped',
         isDeadHeat: false,
@@ -1426,15 +1441,18 @@ export function buildSettledTicketRows(
       : getEffectiveWinOutcome(s, w, overrides);
 
     const wNum = Number(w.runner_number);
-    const directSilk = ((w as { silk_url?: string }).silk_url || '').trim() || undefined;
+    const directSilk =
+      (s.win_silk_url || '').trim() ||
+      (w.silk_url || '').trim() ||
+      undefined;
     const metaSilkKey =
       s.date && s.meeting_slug && s.race_number
         ? `${s.date.slice(0, 10)}::${s.meeting_slug.trim().toLowerCase()}::${Number(s.race_number)}::${wNum}`
         : '';
     const silkUrl =
+      directSilk ||
       (s.race_id && Number.isFinite(wNum) ? silkByRaceRunner.get(`${s.race_id}::${wNum}`) : undefined) ||
-      (metaSilkKey && Number.isFinite(wNum) ? silkByMetaRunner.get(metaSilkKey) : undefined) ||
-      directSilk;
+      (metaSilkKey && Number.isFinite(wNum) ? silkByMetaRunner.get(metaSilkKey) : undefined);
     const isDeadHeat = Boolean(w.is_dead_heat || (typeof w.dead_heat_count === 'number' && w.dead_heat_count >= 2));
     const deadHeatCount =
       typeof w.dead_heat_count === 'number' && w.dead_heat_count >= 2 ? w.dead_heat_count : isDeadHeat ? 2 : null;

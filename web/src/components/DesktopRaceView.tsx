@@ -455,8 +455,10 @@ export function DesktopRaceView({
               const isUnderMinFloor =
                 (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
                 Boolean(isTopPick && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
+              const isPriceCapped = Boolean(runner.rated_price >= 150.99 || marketMove.isPriceCapped);
               const hasPositiveNoVigEdge = Boolean(
-                noVigEdge &&
+                !isPriceCapped &&
+                  noVigEdge &&
                   noVigEdge.pNoVig >= MODEL_LEAN_MIN_NO_VIG_PROB &&
                   noVigEdge.edgePct > 0 &&
                   !isUnderMinFloor
@@ -742,7 +744,14 @@ export function DesktopRaceView({
                         >
                           ${runner.rated_price.toFixed(2)}
                         </button>
-                        {hasPositiveNoVigEdge && noVigEdge && (
+                        {isPriceCapped ? (
+                          <span
+                            data-testid="row-price-capped-label"
+                            className="mt-1 text-[10px] font-medium text-[var(--ink-muted)] tabular-nums"
+                          >
+                            Capped $151
+                          </span>
+                        ) : hasPositiveNoVigEdge && noVigEdge ? (
                           <div className="mt-1 flex flex-col items-center leading-tight tabular-nums">
                             <span
                               title={`+${noVigEdge.edgePct.toFixed(1)}% above fair market price ($${noVigEdge.fairOdds.toFixed(2)})`}
@@ -752,7 +761,7 @@ export function DesktopRaceView({
                               +{noVigEdge.edgePct.toFixed(1)}% vs fair
                             </span>
                           </div>
-                        )}
+                        ) : null}
                       </div>
 
                       <button
@@ -874,6 +883,10 @@ export function DesktopRaceView({
                           ) : runner.deductionStatus === 'none' ? (
                             <span className="block w-full text-right text-xs font-medium whitespace-nowrap text-[var(--ink-muted)]/85">
                               No deductions
+                            </span>
+                          ) : runner.deductionStatus === 'pre_market' ? (
+                            <span className="block w-full text-right text-xs font-medium whitespace-nowrap text-[var(--ink-muted)]/85">
+                              Pre-market / none
                             </span>
                           ) : (
                             <span className="block w-full text-right text-xs font-medium whitespace-nowrap text-[var(--ink-muted)]/75">
@@ -1127,7 +1140,11 @@ export function DesktopRaceView({
                           ${runner.rated_price.toFixed(2)}
                         </strong>
                       </span>
-                      {noVigEdge && noVigEdge.pNoVig >= MODEL_LEAN_MIN_NO_VIG_PROB && noVigEdge.edgePct > 0 && !(runner.live_win > 0 && runner.live_win < 1.5) && (
+                      {runner.rated_price < 150.99 &&
+                        noVigEdge &&
+                        noVigEdge.pNoVig >= MODEL_LEAN_MIN_NO_VIG_PROB &&
+                        noVigEdge.edgePct > 0 &&
+                        !(runner.live_win > 0 && runner.live_win < 1.5) && (
                         <span
                           title={`+${noVigEdge.edgePct.toFixed(1)}% above fair market price ($${noVigEdge.fairOdds.toFixed(2)})`}
                           className="font-semibold text-[var(--rated-text)]"

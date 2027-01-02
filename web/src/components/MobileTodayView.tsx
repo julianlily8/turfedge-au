@@ -882,7 +882,16 @@ export function MobileTodayView({
                         </span>
                       </div>
                       <div className="mt-1 text-xs text-[var(--ink)]">
-                        <span className="font-semibold">{m.trackCondition}</span> · {m.railPosition}
+                        <span className="font-semibold">{m.trackCondition}</span> ·{' '}
+                        {m.railPosition.split(/(Pent:\s*[\d.]+)/i).map((part, idx) =>
+                          /^Pent:\s*[\d.]+$/i.test(part) ? (
+                            <span key={idx} className="whitespace-nowrap">
+                              {part}
+                            </span>
+                          ) : (
+                            part
+                          )
+                        )}
                       </div>
                       <div className="mt-0.5 text-[11px] text-[var(--ink-muted)]">
                         {m.weatherLine}

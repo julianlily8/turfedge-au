@@ -256,7 +256,7 @@ export function MobileRaceView({
                   <div className="truncate text-xs font-bold text-[var(--ink)]">
                     #{outsideTopPickRunner.runner_number} {normalizeApostropheCasing(outsideTopPickRunner.name)}
                   </div>
-                  {vpEdge && (
+                  {vpEdge && outsideTopPickRunner.rated_price < 150.99 && (
                     <div className="text-[10px] text-[var(--ink-muted)] tabular-nums">
                       R:${outsideTopPickRunner.rated_price.toFixed(2)} · +{vpEdge.edgePct.toFixed(1)}% vs fair
                     </div>
@@ -517,13 +517,15 @@ export function MobileRaceView({
           const spVal = isResulted && typeof spRaw === 'number' && spRaw > 1 ? spRaw : null;
           const compositeInt = getDisplayCompositeScore(runner);
           const marketMove = classifyRunnerMarketMove(runner, activeRace.scored_runners, activeRace.scratched_runners);
-          const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 4 });
-          const inlineFlucStrip = formatRunnerFlucStrip(runner, { maxPoints: 4 });
+          const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 99 });
+          const inlineFlucStrip = formatRunnerFlucStrip(runner, { maxPoints: 99 });
           const isUnderMinFloor =
             (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
             Boolean(isTopPick && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
+          const isPriceCapped = Boolean(runner.rated_price >= 150.99 || marketMove.isPriceCapped);
           const hasPositiveNoVigEdge = Boolean(
-            noVigEdge &&
+            !isPriceCapped &&
+              noVigEdge &&
               noVigEdge.pNoVig >= MODEL_LEAN_MIN_NO_VIG_PROB &&
               noVigEdge.edgePct > 0 &&
               !isUnderMinFloor
@@ -692,7 +694,14 @@ export function MobileRaceView({
                     >
                       ${runner.rated_price.toFixed(2)}
                     </button>
-                    {hasPositiveNoVigEdge && noVigEdge && (
+                    {isPriceCapped ? (
+                      <span
+                        data-testid="row-price-capped-label"
+                        className="mt-1 text-[9px] font-medium leading-none text-[var(--ink-muted)] tabular-nums"
+                      >
+                        Capped $151
+                      </span>
+                    ) : hasPositiveNoVigEdge && noVigEdge ? (
                       <div className="mt-1 flex flex-col items-center leading-tight tabular-nums">
                         <span
                           title={`+${noVigEdge.edgePct.toFixed(1)}% above fair market price ($${noVigEdge.fairOdds.toFixed(2)})`}
@@ -702,7 +711,7 @@ export function MobileRaceView({
                           +{noVigEdge.edgePct.toFixed(1)}% vs fair
                         </span>
                       </div>
-                    )}
+                    ) : null}
                   </div>
                 </div>
               </div>
@@ -889,6 +898,10 @@ export function MobileRaceView({
                       ) : runner.deductionStatus === 'none' ? (
                         <span className="whitespace-nowrap text-[11px] font-medium text-[var(--ink-muted)]/85">
                           No deductions
+                        </span>
+                      ) : runner.deductionStatus === 'pre_market' ? (
+                        <span className="whitespace-nowrap text-[11px] font-medium text-[var(--ink-muted)]/85">
+                          Pre-market / none
                         </span>
                       ) : (
                         <span className="whitespace-nowrap text-[11px] font-medium text-[var(--ink-muted)]/75">

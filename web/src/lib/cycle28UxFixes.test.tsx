@@ -293,7 +293,8 @@ describe('Cycle 28 plain-English UX, RISA expansion, gear wrap, mobile chart & s
     );
     expect(rsHtml).toContain('Jumpout 2/5');
     expect(rsHtml).not.toContain('>J 2/5<');
-    expect(rsHtml).toContain('>G4<');
+    expect(rsHtml).toContain('>Good 4<');
+    expect(rsHtml).not.toContain('>G4<');
     expect(rsHtml).toContain('Murray Bridge');
     expect(rsHtml).toContain('Br 3 · 58.0kg · Jake Toeroek');
   });

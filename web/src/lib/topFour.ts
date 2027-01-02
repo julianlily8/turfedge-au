@@ -566,6 +566,9 @@ function buildPaceDrawSentence(
     return ensureSentenceEnding(`Maps ${paceWords}${drawPhrase ? ` ${drawPhrase}` : ''}${condBit}`);
   }
   if (drawPhrase) {
+    if (isInside && bar) {
+      return ensureSentenceEnding(`Draws inside (barrier ${bar})${condBit}`);
+    }
     return ensureSentenceEnding(`Draws ${drawPhrase.replace(/^from\s+/, '')}${condBit}`);
   }
   return null;
@@ -1051,6 +1054,17 @@ export function buildRunnerSelectionBlurb(
     runner.name
   );
   return sanitizeRunnerBlurbConsistency(fallback, runner, audit);
+}
+
+/**
+ * Single source of truth for per-runner commentary across BOTH `FullFormCard` (`RUNNER COMMENTS`)
+ * and `RunnerAuditDrawer` so both views always display the exact same verified prose.
+ */
+export function resolveRunnerComment(
+  runner: ScoredRunner,
+  opts: { trackCondition?: string } = {}
+): string {
+  return buildRunnerSelectionBlurb(runner, { trackCondition: opts.trackCondition });
 }
 
 /**

@@ -471,7 +471,7 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
         onExpandFullForm: () => {},
       })
     );
-    const matches = html.split(noteText).length - 1;
+    const matches = html.toLowerCase().split(noteText.toLowerCase()).length - 1;
     expect(matches).toBe(1);
     expect(html).toContain('data-testid="drawer-expand-full-form-btn"');
     expect(html).toContain('Expand Full Form');
@@ -695,7 +695,7 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
     );
     expect(mobileHtml).toContain('Why Rated odds differ from Market');
 
-    // 2. RecentStartsList renders class pill on mobile (not hidden sm:inline-block) & exposes touch InfoPopover
+    // 2. RecentStartsList renders sleek plain-text class line on mobile/drawer & exposes touch InfoPopover
     const rsNonExpandHtml = renderToStaticMarkup(
       createElement(RecentStartsList, {
         runner: runnerWithBand,
@@ -703,7 +703,7 @@ describe('FullFormCard & SpeedMapAccordion SSR checks', () => {
         expandableDetails: false,
       })
     );
-    expect(rsNonExpandHtml).toContain('data-testid="recent-start-class-pill"');
+    expect(rsNonExpandHtml).toContain('0-55 · B. Loy');
     expect(rsNonExpandHtml).not.toContain('hidden sm:inline-block');
     expect(rsNonExpandHtml).toContain('Class condition explained');
 

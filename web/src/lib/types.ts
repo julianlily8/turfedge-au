@@ -403,6 +403,7 @@ export interface SettledWinBet {
   category: string;
   runner_number: number;
   runner_name: string;
+  silk_url?: string | null;
   stake: number;
   won: boolean;
   void?: boolean;
@@ -588,6 +589,7 @@ export interface SettlementDoc {
   protest_upheld?: boolean;
   protest_summary?: string | null;
   top4_order?: number[];
+  win_silk_url?: string | null;
   win_all?: SettledWinBet | null;
   win_overlay?: SettledWinBet | null;
   place_all?: SettledPlaceBet | null;
