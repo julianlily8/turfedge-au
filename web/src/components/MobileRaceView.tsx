@@ -67,6 +67,7 @@ interface MobileRaceViewProps {
   onToggleRunnerForm: (runnerNumber: number) => void;
   onToggleExpandAll: () => void;
   onOpenRatingsHelp?: () => void;
+  initialResultedTab?: ResultedMobileTab;
 }
 
 type ResultedMobileTab = 'results' | 'card' | 'top4';
@@ -109,12 +110,13 @@ export function MobileRaceView({
   onToggleRunnerForm,
   onToggleExpandAll,
   onOpenRatingsHelp,
+  initialResultedTab = 'results',
 }: MobileRaceViewProps) {
   const [showTop4, setShowTop4] = useState<boolean>(true);
   const [fastForm, setFastForm] = useState<boolean>(false);
   const [overviewOpen, setOverviewOpen] = useState<boolean>(false);
   const [sortMode, setSortMode] = useState<RunnerSortMode>('number');
-  const [resultedTab, setResultedTab] = useState<ResultedMobileTab>('results');
+  const [resultedTab, setResultedTab] = useState<ResultedMobileTab>(initialResultedTab);
   const [showFullField, setShowFullField] = useState<boolean>(false);
 
   const isResulted = Boolean(
@@ -649,70 +651,88 @@ export function MobileRaceView({
                   </div>
                 </div>
 
-                {/* Right: 2 Crisp Boxed Price Buttons (Market + Rated) */}
-                <div className="flex shrink-0 items-start gap-1.5 tabular-nums">
-                  <div className="flex w-[54px] flex-col items-center">
-                    <span className="mb-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                      Mkt
-                    </span>
-                    <div className="font-display flex h-[38px] w-full items-center justify-center rounded bg-[var(--market-pill)] text-[14px] font-bold text-[var(--ink)]">
-                      {runner.live_win > 0 ? `$${runner.live_win.toFixed(2)}` : '—'}
+                {/* Right: 2 Crisp Boxed Price Buttons (Market + Rated) + Shared Aligned Subline */}
+                <div className="flex shrink-0 flex-col items-end tabular-nums">
+                  <div className="flex items-start gap-1.5">
+                    <div className="flex w-[54px] flex-col items-center">
+                      <span className="mb-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                        Mkt
+                      </span>
+                      <div className="font-display flex h-[38px] w-full items-center justify-center rounded bg-[var(--market-pill)] text-[14px] font-bold text-[var(--ink)]">
+                        {runner.live_win > 0 ? `$${runner.live_win.toFixed(2)}` : '—'}
+                      </div>
+                      {isFav && favBadgeLabel && (
+                        <span
+                          data-testid="fav-badge"
+                          className="mt-1 rounded bg-[#E05A2B]/15 px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-[var(--brand-coral-text)]"
+                        >
+                          {favBadgeLabel}
+                        </span>
+                      )}
                     </div>
-                    {isFav && favBadgeLabel && (
-                      <span
-                        data-testid="fav-badge"
-                        className="mt-1 rounded bg-[#E05A2B]/15 px-1.5 py-0.5 text-[9px] font-bold uppercase leading-none text-[var(--brand-coral-text)]"
+
+                    <div className="flex w-[56px] flex-col items-center">
+                      <span className="mb-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                        Rated
+                      </span>
+                      <button
+                        type="button"
+                        data-testid={`runner-rated-btn-${runner.runner_number}`}
+                        aria-label={`Open 25-factor Rating Breakdown for ${normalizeApostropheCasing(runner.name)} (Rated $${runner.rated_price.toFixed(2)})`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onSelectRunner(runner);
+                        }}
+                        onKeyDown={(e) => e.stopPropagation()}
+                        title={
+                          noVigEdge
+                            ? `Open Rating Breakdown · Rated $${runner.rated_price.toFixed(2)} vs fair market $${noVigEdge.fairOdds.toFixed(2)}`
+                            : 'Open 25-factor Rating Breakdown'
+                        }
+                        className="font-display flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-[14px] font-bold text-[var(--rated-text)] active:bg-[var(--brand-petrol-btn)] active:text-white"
                       >
-                        {favBadgeLabel}
-                      </span>
-                    )}
-                    {spVal !== null && (
-                      <span className="mt-0.5 text-[9.5px] font-medium text-[var(--ink-muted)]">
-                        SP ${spVal.toFixed(2)}
-                      </span>
-                    )}
+                        ${runner.rated_price.toFixed(2)}
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="flex w-[56px] flex-col items-center">
-                    <span className="mb-0.5 text-[9px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                      Rated
-                    </span>
-                    <button
-                      type="button"
-                      data-testid={`runner-rated-btn-${runner.runner_number}`}
-                      aria-label={`Open 25-factor Rating Breakdown for ${normalizeApostropheCasing(runner.name)} (Rated $${runner.rated_price.toFixed(2)})`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        onSelectRunner(runner);
-                      }}
-                      onKeyDown={(e) => e.stopPropagation()}
-                      title={
-                        noVigEdge
-                          ? `Open Rating Breakdown · Rated $${runner.rated_price.toFixed(2)} vs fair market $${noVigEdge.fairOdds.toFixed(2)}`
-                          : 'Open 25-factor Rating Breakdown'
-                      }
-                      className="font-display flex min-h-[40px] w-full cursor-pointer items-center justify-center rounded border-[1.5px] border-[var(--rated-border)] bg-[var(--rated-bg)] text-[14px] font-bold text-[var(--rated-text)] active:bg-[var(--brand-petrol-btn)] active:text-white"
+                  {(spVal !== null || isPriceCapped || (hasPositiveNoVigEdge && noVigEdge)) && (
+                    <div
+                      data-testid="mobile-price-subline"
+                      className="mt-1 flex min-w-full items-center justify-between gap-2 text-[9.5px] leading-none"
                     >
-                      ${runner.rated_price.toFixed(2)}
-                    </button>
-                    {isPriceCapped ? (
-                      <span
-                        data-testid="row-price-capped-label"
-                        className="mt-1 whitespace-nowrap text-[9.5px] font-medium leading-none text-[var(--ink-muted)] tabular-nums"
-                      >
-                        Capped $151
-                      </span>
-                    ) : hasPositiveNoVigEdge && noVigEdge ? (
-                      <span
-                        data-testid="mobile-vs-fair-label"
-                        title={`+${noVigEdge.edgePct.toFixed(1)}% above fair market price ($${noVigEdge.fairOdds.toFixed(2)})`}
-                        aria-label={`Plus ${noVigEdge.edgePct.toFixed(1)} percent versus fair odds`}
-                        className="mt-1 self-end whitespace-nowrap text-[9.5px] font-semibold leading-none text-[var(--rated-text)] tabular-nums"
-                      >
-                        +{noVigEdge.edgePct.toFixed(1)}% vs fair
-                      </span>
-                    ) : null}
-                  </div>
+                      {spVal !== null ? (
+                        <span
+                          data-testid="mobile-sp-label"
+                          className="shrink-0 whitespace-nowrap font-medium text-[var(--ink-muted)]"
+                        >
+                          SP $
+                          {Math.abs(spVal - Math.round(spVal)) < 0.005 && spVal >= 10
+                            ? spVal.toFixed(0)
+                            : spVal.toFixed(2)}
+                        </span>
+                      ) : (
+                        <span />
+                      )}
+                      {isPriceCapped ? (
+                        <span
+                          data-testid="row-price-capped-label"
+                          className="shrink-0 whitespace-nowrap font-medium text-[var(--ink-muted)]"
+                        >
+                          Capped $151
+                        </span>
+                      ) : hasPositiveNoVigEdge && noVigEdge ? (
+                        <span
+                          data-testid="mobile-vs-fair-label"
+                          title={`+${noVigEdge.edgePct.toFixed(1)}% above fair market price ($${noVigEdge.fairOdds.toFixed(2)})`}
+                          aria-label={`Plus ${noVigEdge.edgePct.toFixed(1)} percent versus fair odds`}
+                          className="shrink-0 whitespace-nowrap font-semibold text-[var(--rated-text)]"
+                        >
+                          +{noVigEdge.edgePct.toFixed(1)}% vs fair
+                        </span>
+                      ) : null}
+                    </div>
+                  )}
                 </div>
               </div>
 

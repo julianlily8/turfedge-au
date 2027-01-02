@@ -137,6 +137,24 @@ function formatFullTrackCondition(raw?: string | null): string | null {
   return full;
 }
 
+function formatCompactMobileSp(price?: number): string | null {
+  if (price === undefined || !Number.isFinite(price) || price <= 1) return null;
+  if (Math.abs(price - Math.round(price)) < 0.005) {
+    return `$${Math.round(price)}`;
+  }
+  return `$${price.toFixed(2)}`;
+}
+
+function abbreviateMobileJockey(rawName?: string): string {
+  const norm = rawName ? normalizePersonName(rawName) : '';
+  if (!norm) return '';
+  const parts = norm.split(/\s+/).filter(Boolean);
+  if (parts.length < 2) return norm;
+  const first = parts[0];
+  if (/^[A-Za-z]\.?$/.test(first)) return norm;
+  return `${first[0].toUpperCase()}. ${parts.slice(1).join(' ')}`;
+}
+
 function finishPillClass(pos?: number, isTrial?: boolean): string {
   if (isTrial) return 'border-[var(--hairline)] bg-[var(--surface-band)] text-[var(--ink-muted)]';
   if (pos === 1) return 'border-[var(--pos-border)] bg-[var(--pos-bg)] text-[var(--pos)]';
@@ -303,6 +321,15 @@ export function RecentStartsList({
                       const mobileLine2Bits: string[] = [];
                       if (plainClassText) mobileLine2Bits.push(plainClassText);
                       mobileLine2Bits.push(...desktopMetaBits);
+
+                      // Structured < md FullFormCard Line 2 pieces so Going/Class/Br/kg & SP stay shrink-0 while ONLY jockey truncates
+                      const mobilePrefixBits: string[] = [];
+                      if (plainClassText) mobilePrefixBits.push(plainClassText);
+                      if (st.barrier !== undefined && st.barrier > 0) mobilePrefixBits.push(`Br ${st.barrier}`);
+                      if (st.weight_kg !== undefined && st.weight_kg > 0) mobilePrefixBits.push(`${st.weight_kg.toFixed(1)}kg`);
+                      const mobileJockeyShort = abbreviateMobileJockey(st.jockey);
+                      const mobileSpShort = formatCompactMobileSp(st.starting_price);
+                      const hasMobilePrefix = Boolean(trackCondFull || mobilePrefixBits.length > 0);
 
                       const rightEndBadges = (
                         <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap text-right">
@@ -511,34 +538,76 @@ export function RecentStartsList({
                             </div>
 
                             {/* Line 2: Going · Class · Br X · XXkg · Jockey · SP $X */}
-                            {(trackCondFull || mobileLine2Bits.length > 0) && (
-                              <div
-                                data-testid="recent-start-meta-line"
-                                className="flex min-w-0 items-center gap-1 text-[10.5px] leading-snug text-[var(--ink-muted)]"
-                                title={[trackCondFull, ...mobileLine2Bits].filter(Boolean).join(' · ')}
-                              >
-                                <span className="min-w-0 truncate">
-                                  {trackCondFull && (
-                                    <span
-                                      data-testid="recent-start-mobile-going"
-                                      className="font-medium text-[var(--ink)]/85"
-                                    >
-                                      {trackCondFull}
+                            {(trackCondFull || mobileLine2Bits.length > 0) &&
+                              (singleLineDesktop ? (
+                                <div
+                                  data-testid="recent-start-meta-line"
+                                  className="flex min-w-0 items-center gap-1 overflow-hidden whitespace-nowrap text-[10.5px] leading-snug text-[var(--ink-muted)]"
+                                  title={[trackCondFull, ...mobileLine2Bits].filter(Boolean).join(' · ')}
+                                >
+                                  {hasMobilePrefix && (
+                                    <span data-testid="recent-start-mobile-prefix" className="shrink-0">
+                                      {trackCondFull && (
+                                        <span
+                                          data-testid="recent-start-mobile-going"
+                                          className="font-medium text-[var(--ink)]/85"
+                                        >
+                                          {trackCondFull}
+                                        </span>
+                                      )}
+                                      {trackCondFull && mobilePrefixBits.length > 0 && ' · '}
+                                      {mobilePrefixBits.join(' · ')}
                                     </span>
                                   )}
-                                  {trackCondFull && mobileLine2Bits.length > 0 && ' · '}
-                                  {mobileLine2Bits.join(' · ')}
-                                </span>
-                                {!hideClassInfoIcon &&
-                                  !(expandableDetails && hasDetailCells) &&
-                                  restrictionPills?.tooltip && (
-                                    <InfoPopover
-                                      label="Class condition explained"
-                                      content={restrictionPills.tooltip}
-                                    />
+                                  {mobileJockeyShort && (
+                                    <span data-testid="recent-start-mobile-jockey" className="min-w-0 truncate">
+                                      {hasMobilePrefix && '· '}
+                                      {mobileJockeyShort}
+                                    </span>
                                   )}
-                              </div>
-                            )}
+                                  {mobileSpShort && (
+                                    <span data-testid="recent-start-mobile-sp" className="shrink-0">
+                                      {(hasMobilePrefix || mobileJockeyShort) && '· '}
+                                      SP {mobileSpShort}
+                                    </span>
+                                  )}
+                                  {!hideClassInfoIcon &&
+                                    !(expandableDetails && hasDetailCells) &&
+                                    restrictionPills?.tooltip && (
+                                      <InfoPopover
+                                        label="Class condition explained"
+                                        content={restrictionPills.tooltip}
+                                      />
+                                    )}
+                                </div>
+                              ) : (
+                                <div
+                                  data-testid="recent-start-meta-line"
+                                  className="flex min-w-0 items-center gap-1 text-[10.5px] leading-snug text-[var(--ink-muted)]"
+                                  title={[trackCondFull, ...mobileLine2Bits].filter(Boolean).join(' · ')}
+                                >
+                                  <span className="min-w-0 truncate">
+                                    {trackCondFull && (
+                                      <span
+                                        data-testid="recent-start-mobile-going"
+                                        className="font-medium text-[var(--ink)]/85"
+                                      >
+                                        {trackCondFull}
+                                      </span>
+                                    )}
+                                    {trackCondFull && mobileLine2Bits.length > 0 && ' · '}
+                                    {mobileLine2Bits.join(' · ')}
+                                  </span>
+                                  {!hideClassInfoIcon &&
+                                    !(expandableDetails && hasDetailCells) &&
+                                    restrictionPills?.tooltip && (
+                                      <InfoPopover
+                                        label="Class condition explained"
+                                        content={restrictionPills.tooltip}
+                                      />
+                                    )}
+                                </div>
+                              ))}
                           </div>
                         </div>
                       );
