@@ -20,11 +20,14 @@ WEB_JSON_PATH = REPO_ROOT / "web" / "src" / "lib" / "trackCodes.json"
 
 
 def test_python_and_web_track_codes_json_exact_parity() -> None:
-    py_data = json.loads(PY_JSON_PATH.read_text(encoding="utf-8"))
-    web_data = json.loads(WEB_JSON_PATH.read_text(encoding="utf-8"))
+    py_bytes = PY_JSON_PATH.read_bytes()
+    web_bytes = WEB_JSON_PATH.read_bytes()
+    assert py_bytes == web_bytes
+    py_data = json.loads(py_bytes.decode("utf-8"))
+    web_data = json.loads(web_bytes.decode("utf-8"))
     assert py_data == web_data
-    assert len(AU_TRACK_CODES) >= 200
-    assert sum(len(v) for v in INTL_TRACK_CODES.values()) >= 140
+    assert len(AU_TRACK_CODES) >= 295
+    assert sum(len(v) for v in INTL_TRACK_CODES.values()) >= 155
 
 
 def test_canonical_au_and_collision_safe_intl_resolution() -> None:
@@ -39,6 +42,27 @@ def test_canonical_au_and_collision_safe_intl_resolution() -> None:
     assert resolve_track_name("TWBI") == "Toowoomba Inner"
     assert resolve_track_name("SBYN") == "Strathalbyn"
     assert resolve_track_name("BORD") == "Bordertown"
+    # Cycle 29.5 verified AU + HK/NZ codes
+    assert resolve_track_name("ACT") == "Canberra Acton"
+    assert resolve_track_name("CSNO") == "Casino"
+    assert resolve_track_name("GEES") == "Geelong Synthetic"
+    assert resolve_track_name("CDNA") == "Ceduna"
+    assert resolve_track_name("BVLE") == "Bowraville"
+    assert resolve_track_name("WRRN") == "Warren"
+    assert resolve_track_name("HAY") == "Hay"
+    assert resolve_track_name("MOUL") == "Moulamein"
+    assert resolve_track_name("EIDS") == "Eidsvold"
+    assert resolve_track_name("BOMB") == "Bombala"
+    assert resolve_track_name("SHTN") == "Sha Tin"
+    assert resolve_track_name("SHTN (HK)") == "Sha Tin"
+    assert resolve_track_name("HVLY") == "Happy Valley"
+    assert resolve_track_name("HVLY (HK)") == "Happy Valley"
+    assert resolve_track_name("TAUH") == "Tauherenikau"
+    assert resolve_track_name("WGUI") == "Whanganui"
+    # Ambiguous codes stay unguessed
+    for amb in ("LDOR", "WMAI", "BALL", "LTDB", "TALM", "CARR", "RIPN", "BLUF"):
+        assert resolve_track_name(amb) == amb
+        assert not is_known_track_code(amb)
 
     # Collision safety: AU ALWAYS wins without overseas country context
     assert resolve_track_name("ASCT") == "Ascot"
@@ -73,6 +97,8 @@ def test_canonical_au_and_collision_safe_intl_resolution() -> None:
 def test_prose_expansion_preserves_normal_english_words() -> None:
     prose = "GOOD LONG FAIR RUN DOWN HOME TOWN WELL IN ST AND SA SALE AFTER BATH."
     assert expand_track_codes_in_prose(prose) == prose
+    prose_c295 = "ACT fast in ACT to HAY a BOMB or BALL before the act, hay, bomb, and ball run."
+    assert expand_track_codes_in_prose(prose_c295) == prose_c295
     assert expand_track_codes_in_prose("Sharp HEAL win after placing at CLAC and OAKB.") == (
         "Sharp Healesville win after placing at Colac and Oakbank."
     )
@@ -130,9 +156,9 @@ def test_ra_parser_and_audit_report_log_unmapped_track_codes(caplog) -> None:
                 "recent_history": [
                     {"type": "race", "date": "2026-12-12", "track": "HEAL"},
                     {"type": "race", "date": "2026-12-01", "track": "CLAC"},
-                    {"type": "race", "date": "2026-11-20", "track": "ZZZZ"},
-                    {"type": "race", "date": "2026-11-05", "track": "ZZZZ"},
-                    {"type": "race", "date": "2026-10-15", "track": "XYZZ"},
+                    {"type": "race", "date": "2026-11-20", "track": "ZZZZ", "distance": 1200, "race_class": "BM58", "country": "AU"},
+                    {"type": "race", "date": "2026-11-05", "track": "ZZZZ", "distance": 1000, "race_class": "CL1"},
+                    {"type": "race", "date": "2026-10-15", "track": "XYZZ", "dist": 1400, "class_raw": "MDN", "country": "NZ"},
                 ],
             }
         ],
@@ -143,3 +169,17 @@ def test_ra_parser_and_audit_report_log_unmapped_track_codes(caplog) -> None:
     assert unmapped["distinct_unmapped_count"] == 2
     assert unmapped["total_unmapped_rows"] == 3
     assert unmapped["codes"] == {"ZZZZ": 2, "XYZZ": 1}
+    assert unmapped["samples"]["ZZZZ"] == {
+        "horse": "Country Sprinter",
+        "date": "2026-11-20",
+        "dist": 1200,
+        "race_class": "BM58",
+        "country": "AU",
+    }
+    assert unmapped["samples"]["XYZZ"] == {
+        "horse": "Country Sprinter",
+        "date": "2026-10-15",
+        "dist": 1400,
+        "race_class": "MDN",
+        "country": "NZ",
+    }

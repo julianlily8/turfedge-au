@@ -1739,6 +1739,7 @@ def run_e2e_audit_from_docs(
     v20_date: str = "2027-01-01",
     start_date: Optional[str] = None,
     end_date: Optional[str] = None,
+    show_unmapped_samples: bool = True,
 ) -> Dict[str, Any]:
     """Run all 6 Domain-9 diagnostic blocks purely in memory (0 Firestore writes)."""
     race_by_id = {str(r.get("race_id") or r.get("_doc_id") or ""): r for r in races}
@@ -2173,6 +2174,7 @@ def run_e2e_audit_from_docs(
     with_form_stats = 0
     with_recent_hist = 0
     unmapped_track_counter: Counter = Counter()
+    unmapped_track_samples: Dict[str, Dict[str, Any]] = {}
     total_recent_starts_scanned = 0
     for r in races:
         for sr in _get_active_runners(r):
@@ -2194,6 +2196,16 @@ def run_e2e_audit_from_docs(
                         total_recent_starts_scanned += 1
                         if not is_known_track_code(trk):
                             unmapped_track_counter[trk] += 1
+                            if trk not in unmapped_track_samples:
+                                unmapped_track_samples[trk] = {
+                                    "horse": str(sr.get("name") or sr.get("horse_name") or ""),
+                                    "date": str(st.get("date") or ""),
+                                    "dist": st.get("distance") if st.get("distance") is not None else st.get("dist"),
+                                    "race_class": str(
+                                        st.get("race_class") or st.get("class_raw") or st.get("class_label") or ""
+                                    ),
+                                    "country": str(st.get("country") or r.get("country") or ""),
+                                }
 
     # --- Block 6: Leakage, A/B purity, Power @ n=400, Historical Era Routing ---
     baseline_mutated_risk = sum(
@@ -2276,6 +2288,7 @@ def run_e2e_audit_from_docs(
                 "distinct_unmapped_count": len(unmapped_track_counter),
                 "total_unmapped_rows": sum(unmapped_track_counter.values()),
                 "codes": dict(unmapped_track_counter.most_common(50)),
+                **({"samples": {k: unmapped_track_samples[k] for k, _ in unmapped_track_counter.most_common(50) if k in unmapped_track_samples}} if show_unmapped_samples else {}),
             },
         },
         "6_leakage_power_and_eras": {
@@ -2315,6 +2328,12 @@ def main() -> None:
     parser.add_argument("--start-date", default="2026-12-22", help="Range start YYYY-MM-DD")
     parser.add_argument("--end-date", default="2027-01-01", help="Range end YYYY-MM-DD")
     parser.add_argument("--v20-date", default="2027-01-01", help="Primary v2.0 deep-dive date YYYY-MM-DD")
+    parser.add_argument(
+        "--show-unmapped-samples",
+        action="store_true",
+        default=True,
+        help="Include 1 sample {horse, date, dist, race_class, country} per unmapped track code (default: enabled)",
+    )
     args = parser.parse_args()
 
     t0 = time.monotonic()
@@ -2330,6 +2349,7 @@ def main() -> None:
         v20_date=args.v20_date,
         start_date=args.start_date,
         end_date=args.end_date,
+        show_unmapped_samples=args.show_unmapped_samples,
     )
     report["meta"]["elapsed_seconds"] = round(time.monotonic() - t0, 2)
     report["meta"]["range"] = f"{args.start_date}..{args.end_date}"

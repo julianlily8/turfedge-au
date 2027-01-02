@@ -432,7 +432,7 @@ export function expandTrackCode(code?: string | null, country?: string | null): 
 }
 
 const PROSE_STANDALONE_STOPWORDS = new Set<string>([
-  'ALEX', 'ARM', 'ASC', 'BATH', 'CAMP', 'CHAR', 'COR', 'CORK', 'DEN', 'DING',
+  'ACT', 'ALEX', 'ARM', 'ASC', 'BALL', 'BATH', 'BOMB', 'CAMP', 'CHAR', 'COR', 'CORK', 'DEN', 'DING',
   'DON', 'DOWN', 'ESK', 'FAIR', 'FONT', 'GOOD', 'GREY', 'HAY', 'HOB', 'HOME',
   'JEB', 'KENT', 'KILL', 'KING', 'LIME', 'LIST', 'LONG', 'LOCK', 'MOE', 'NAN',
   'PAU', 'PENS', 'ROMA', 'SALE', 'SCOT', 'STAN', 'TARA', 'TAR', 'TAT',
@@ -441,7 +441,7 @@ const PROSE_STANDALONE_STOPWORDS = new Set<string>([
 ]);
 
 const TRACK_CODE_PROSE_KEYS = Object.keys(AU_TRACK_CODE_NAMES)
-  .filter((k) => k.length >= 3)
+  .filter((k) => k.length >= 3 && !PROSE_STANDALONE_STOPWORDS.has(k))
   .sort((a, b) => b.length - a.length)
   .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 

@@ -110,6 +110,14 @@ _YT_POST_RACE_PHRASES = (
     "classic replay",
 )
 _YT_POST_RACE_WORD_RE = re.compile(r"\b(?:result|results|replay|replays|review|stewards|winner|won)\b", re.IGNORECASE)
+_YT_PREVIEW_WINNER_GUARD_RE = re.compile(
+    r"\b(?:find(?:ing)?|pick(?:ing)?|back(?:ing)?|tip(?:ping)?|spot(?:ting)?|hunt(?:ing)?)\s+(?:(?:a|the|your|some)\s+)?winner\b",
+    re.IGNORECASE,
+)
+_YT_PREVIEW_REVIEW_GUARD_RE = re.compile(
+    r"\bform\s+review\b.*\bpreview\b|\bpreview\b.*\bform\s+review\b",
+    re.IGNORECASE,
+)
 _YT_POST_RACE_WINS_RE = re.compile(r"\bwins\b", re.IGNORECASE)
 _YT_PREVIEW_WINS_GUARD_RE = re.compile(
     r"\b(?:who|which|best|top|can|will|to|for|picking|backing|tipping|likely|big|early|value|multi|quaddie|forecast|predict)\s+(?:\w+\s+){0,2}wins\b",
@@ -137,7 +145,8 @@ _STATE_REGION_PATTERNS: Dict[str, re.Pattern] = {
     "WA": re.compile(r"\b(?:perth|wa\s+racing)\b", re.IGNORECASE),
 }
 _NATIONAL_SHOW_RE = re.compile(
-    r"\b(?:racing across australia|australia wide racing preview|weekend preview)\b",
+    r"\b(?:racing across australia|australia wide racing preview|weekend preview|"
+    r"get on|the verdict|the analyser|full set|saturday'?s racing|saturday preview|best bets)\b",
     re.IGNORECASE,
 )
 # Specific Australian venues & marquee race names mapped to canonical venue token(s)
@@ -232,7 +241,7 @@ def parse_venue_youtube_google_rss(
 
         if not title or is_post_race_youtube_title(title):
             continue
-        if _YT_NON_THOROUGHBRED_RE.search(f"{title} {desc}"):
+        if _YT_NON_THOROUGHBRED_RE.search(title):
             continue
         if not _YT_RACING_CONTEXT_RE.search(f"{title} {desc}"):
             continue
@@ -273,7 +282,12 @@ def is_post_race_youtube_title(title: str) -> bool:
         return True
     if any(p in t for p in _YT_POST_RACE_PHRASES):
         return True
-    if _YT_POST_RACE_WORD_RE.search(t):
+    for m in _YT_POST_RACE_WORD_RE.finditer(t):
+        tok = m.group(0).lower()
+        if tok == "winner" and _YT_PREVIEW_WINNER_GUARD_RE.search(t):
+            continue
+        if tok == "review" and _YT_PREVIEW_REVIEW_GUARD_RE.search(t):
+            continue
         return True
     if _YT_REPLAY_DATE_RACE_RE.search(t):
         return True
@@ -306,10 +320,18 @@ def is_video_date_compatible(video: Dict[str, Any], target_date_str: Optional[st
     # Also allow Australia/Sydney local publish date (DST-aware AEST/AEDT) for recording-date titles like 'Sandown Preview (17/12/26)'
     pub_syd_date = pub_dt.astimezone(_SYDNEY_TZ).date() if pub_dt else None
 
-    # 0) Past-year throwback guard (e.g., '2022 Northerly Stakes' must not match a 2026 card; allows future years like '2027')
+    # 0) Past-year throwback guard (e.g., '2022 Northerly Stakes' must not match a 2026 card; allows future years like '2027'
+    #    and New Year rollover videos published <= 3 days before Jan 1-7 referencing the outgoing year).
+    is_ny_rollover_window = (
+        target_dt.month == 1
+        and target_dt.day <= 7
+        and any(pd is not None and 0 <= (target_dt - pd).days <= 3 for pd in (pub_date, pub_syd_date))
+    )
     for ym in re.finditer(r"\b(20\d{2})\b", title):
         yr = int(ym.group(1))
         if 2000 <= yr < target_dt.year:
+            if yr == target_dt.year - 1 and is_ny_rollover_window:
+                continue
             return False
 
     # 1) Explicit numeric dates in title: DD/MM/YY, DD/MM/YYYY, or DD/MM
@@ -338,9 +360,10 @@ def is_video_date_compatible(video: Dict[str, Any], target_date_str: Optional[st
 
     if explicit_dates:
         allowed_md = {(target_dt.month, target_dt.day)}
-        # Allow recording date ONLY if it is <= 2 days before target_dt (e.g., Thu 17/12 recording for Sat 19/12)
+        # Allow recording date ONLY if it is <= 2 days before target_dt (<= 3 days across Jan 1-7 New Year rollover)
+        max_rec_lag = 3 if (target_dt.month == 1 and target_dt.day <= 7) else 2
         for pd in (pub_date, pub_syd_date):
-            if pd and 0 <= (target_dt - pd).days <= 2:
+            if pd and 0 <= (target_dt - pd).days <= max_rec_lag:
                 allowed_md.add((pd.month, pd.day))
         if not any(md in allowed_md for md in explicit_dates):
             return False
@@ -648,7 +671,8 @@ def match_videos_to_meeting(
             continue
 
         title_venues, title_states = _extract_title_venues_and_states(title)
-        is_national_show = bool(_NATIONAL_SHOW_RE.search(title))
+        has_single_venue_or_state_lock = (len(title_venues) == 1) or (len(title_venues) == 0 and len(title_states) == 1)
+        is_national_show = bool(_NATIONAL_SHOW_RE.search(title)) and not has_single_venue_or_state_lock
         title_venue_hit = any(p.search(title) for p in patterns) or any(
             tv in meeting_blob or (tv == "kembla grange" and "illawarra" in meeting_blob)
             for tv in title_venues
@@ -1004,7 +1028,7 @@ class YouTubeFeedDiscovery:
                 anchor_utc=anchor_utc,
                 lookback_hours=lookback,
                 strict_upper_bound=upper_bound_utc is not None,
-                max_pages_per_channel=4 if historical else 1,
+                max_pages_per_channel=4 if historical else 2,
             )
             if api_vids is not None:
                 return api_vids

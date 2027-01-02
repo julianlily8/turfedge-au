@@ -60,7 +60,7 @@ _KNOWN_VENUE_NAMES_LOWER: Set[str] = {
 
 # Common English/non-track uppercase words that must NEVER be blindly expanded standalone in prose
 _PROSE_STANDALONE_STOPWORDS: Set[str] = {
-    "ALEX", "ARM", "ASC", "BATH", "CAMP", "CHAR", "COR", "CORK", "DEN", "DING",
+    "ACT", "ALEX", "ARM", "ASC", "BALL", "BATH", "BOMB", "CAMP", "CHAR", "COR", "CORK", "DEN", "DING",
     "DON", "DOWN", "ESK", "FAIR", "FONT", "GOOD", "GREY", "HAY", "HOB", "HOME",
     "JEB", "KENT", "KILL", "KING", "LIME", "LIST", "LONG", "LOCK", "MOE", "NAN",
     "PAU", "PENS", "ROMA", "SALE", "SCOT", "STAN", "TARA", "TAR", "TAT",

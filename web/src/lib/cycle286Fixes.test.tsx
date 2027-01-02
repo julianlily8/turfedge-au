@@ -118,9 +118,29 @@ describe('Cycle 28.6 fixes', () => {
     expect(isKnownTrackCode('HEAL')).toBe(true);
     expect(isKnownTrackCode('ZZZZ')).toBe(false);
 
-    // Prose guard never corrupts ordinary English words
+    // Cycle 29.5 verified AU + HK/NZ track codes
+    expect(resolveTrackName('ACT')).toBe('Canberra Acton');
+    expect(resolveTrackName('CSNO')).toBe('Casino');
+    expect(resolveTrackName('GEES')).toBe('Geelong Synthetic');
+    expect(resolveTrackName('CDNA')).toBe('Ceduna');
+    expect(resolveTrackName('BVLE')).toBe('Bowraville');
+    expect(resolveTrackName('WRRN')).toBe('Warren');
+    expect(resolveTrackName('HAY')).toBe('Hay');
+    expect(resolveTrackName('MOUL')).toBe('Moulamein');
+    expect(resolveTrackName('EIDS')).toBe('Eidsvold');
+    expect(resolveTrackName('BOMB')).toBe('Bombala');
+    expect(resolveTrackName('SHTN')).toBe('Sha Tin');
+    expect(resolveTrackName('SHTN (HK)')).toBe('Sha Tin');
+    expect(resolveTrackName('HVLY')).toBe('Happy Valley');
+    expect(resolveTrackName('HVLY (HK)')).toBe('Happy Valley');
+    expect(resolveTrackName('TAUH')).toBe('Tauherenikau');
+    expect(resolveTrackName('WGUI')).toBe('Whanganui');
+
+    // Prose guard never corrupts ordinary English words (including ACT/HAY/BOMB/BALL after prepositions or before racing words)
     const english = 'GOOD LONG FAIR RUN DOWN HOME TOWN WELL IN ST AND SA SALE.';
     expect(expandTrackCodesInProse(english)).toBe(english);
+    const englishC295 = 'Based in ACT, win from HAY, BOMB run, BALL win, plus act hay bomb ball.';
+    expect(expandTrackCodesInProse(englishC295)).toBe(englishC295);
     expect(expandTrackCodesInProse('Fought on at HEAL after placing at CLAC.')).toBe(
       'Fought on at Healesville after placing at Colac.'
     );
