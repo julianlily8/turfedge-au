@@ -28,6 +28,7 @@ from pipeline.src.engine.pricing import (
     _softmax_probabilities,
 )
 from pipeline.src.firestore_client import FirestoreStore
+from pipeline.src.utils.venues import is_known_track_code
 
 FIRESTORE_MAX_DOC_BYTES = 1_048_576
 LAMBDA_GRID: Tuple[float, ...] = (0.50, 0.65, 0.75, 0.85, 1.00)
@@ -1550,6 +1551,8 @@ def run_e2e_audit_from_docs(
     with_colour = 0
     with_form_stats = 0
     with_recent_hist = 0
+    unmapped_track_counter: Counter = Counter()
+    total_recent_starts_scanned = 0
     for r in races:
         for sr in _get_active_runners(r):
             total_active_runners += 1
@@ -1557,8 +1560,19 @@ def run_e2e_audit_from_docs(
                 with_colour += 1
             if sr.get("form_stats"):
                 with_form_stats += 1
-            if sr.get("recent_history"):
+            rh_list = sr.get("recent_history")
+            if rh_list:
                 with_recent_hist += 1
+                if isinstance(rh_list, list):
+                    for st in rh_list:
+                        if not isinstance(st, dict):
+                            continue
+                        trk = str(st.get("track") or "").strip()
+                        if not trk:
+                            continue
+                        total_recent_starts_scanned += 1
+                        if not is_known_track_code(trk):
+                            unmapped_track_counter[trk] += 1
 
     # --- Block 6: Leakage, A/B purity, Power @ n=400, Historical Era Routing ---
     baseline_mutated_risk = sum(
@@ -1635,6 +1649,12 @@ def run_e2e_audit_from_docs(
                 "colour_pct": round(100.0 * with_colour / total_active_runners, 1) if total_active_runners else 0.0,
                 "form_stats_pct": round(100.0 * with_form_stats / total_active_runners, 1) if total_active_runners else 0.0,
                 "recent_history_pct": round(100.0 * with_recent_hist / total_active_runners, 1) if total_active_runners else 0.0,
+            },
+            "unmapped_track_codes": {
+                "recent_starts_scanned": total_recent_starts_scanned,
+                "distinct_unmapped_count": len(unmapped_track_counter),
+                "total_unmapped_rows": sum(unmapped_track_counter.values()),
+                "codes": dict(unmapped_track_counter.most_common(50)),
             },
         },
         "6_leakage_power_and_eras": {

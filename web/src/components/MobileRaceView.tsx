@@ -12,6 +12,7 @@ import {
   formatSkipLabel,
   formatTrackCondition,
   getRunnerFlucSteps,
+  isRatedPriceCapped,
   normalizeApostropheCasing,
   normalizePersonName,
 } from '../lib/plainLabels';
@@ -256,7 +257,7 @@ export function MobileRaceView({
                   <div className="truncate text-xs font-bold text-[var(--ink)]">
                     #{outsideTopPickRunner.runner_number} {normalizeApostropheCasing(outsideTopPickRunner.name)}
                   </div>
-                  {vpEdge && outsideTopPickRunner.rated_price < 150.99 && (
+                  {vpEdge && !isRatedPriceCapped(outsideTopPickRunner) && (
                     <div className="text-[10px] text-[var(--ink-muted)] tabular-nums">
                       R:${outsideTopPickRunner.rated_price.toFixed(2)} · +{vpEdge.edgePct.toFixed(1)}% vs fair
                     </div>
@@ -522,7 +523,7 @@ export function MobileRaceView({
           const isUnderMinFloor =
             (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
             Boolean(isTopPick && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
-          const isPriceCapped = Boolean(runner.rated_price >= 150.99 || marketMove.isPriceCapped);
+          const isPriceCapped = isRatedPriceCapped(runner);
           const hasPositiveNoVigEdge = Boolean(
             !isPriceCapped &&
               noVigEdge &&
@@ -697,20 +698,19 @@ export function MobileRaceView({
                     {isPriceCapped ? (
                       <span
                         data-testid="row-price-capped-label"
-                        className="mt-1 text-[9px] font-medium leading-none text-[var(--ink-muted)] tabular-nums"
+                        className="mt-1 whitespace-nowrap text-[9.5px] font-medium leading-none text-[var(--ink-muted)] tabular-nums"
                       >
                         Capped $151
                       </span>
                     ) : hasPositiveNoVigEdge && noVigEdge ? (
-                      <div className="mt-1 flex flex-col items-center leading-tight tabular-nums">
-                        <span
-                          title={`+${noVigEdge.edgePct.toFixed(1)}% above fair market price ($${noVigEdge.fairOdds.toFixed(2)})`}
-                          aria-label={`Plus ${noVigEdge.edgePct.toFixed(1)} percent versus fair odds`}
-                          className="rounded border border-[var(--tag-stewards-border)] bg-[var(--tag-stewards-bg)] px-1 py-0.5 text-[9px] font-semibold leading-none text-[var(--rated-text)]"
-                        >
-                          +{noVigEdge.edgePct.toFixed(1)}% vs fair
-                        </span>
-                      </div>
+                      <span
+                        data-testid="mobile-vs-fair-label"
+                        title={`+${noVigEdge.edgePct.toFixed(1)}% above fair market price ($${noVigEdge.fairOdds.toFixed(2)})`}
+                        aria-label={`Plus ${noVigEdge.edgePct.toFixed(1)} percent versus fair odds`}
+                        className="mt-1 self-end whitespace-nowrap text-[9.5px] font-semibold leading-none text-[var(--rated-text)] tabular-nums"
+                      >
+                        +{noVigEdge.edgePct.toFixed(1)}% vs fair
+                      </span>
                     ) : null}
                   </div>
                 </div>

@@ -1,8 +1,9 @@
 /**
- * Centralized Australian racing venue short-code & compact display-name maps.
- * Keeps X-axis chart track codes (`CAN`, `MNG`, `MB`) and compact venue labels (`Cant`, `Morn`)
- * defined in a single source of truth across `resultsAnalytics.ts` and `profitability.ts`.
+ * Centralized Australian + International racing venue short-code & canonical track-code resolver.
+ * Powered directly by `trackCodes.json` (synced 1:1 with `pipeline/config/track_codes.json`).
  */
+
+import trackCodesData from './trackCodes.json';
 
 export const AU_SHORT_TRACK_CODES: Record<string, string> = {
   canterbury: 'CAN',
@@ -125,174 +126,101 @@ export function formatShortVenue(meetingName: string): string {
   return firstWord.length <= 5 ? firstWord : firstWord.slice(0, 4);
 }
 
-/** Shared RISA / Racing Australia uppercase track code -> full readable venue name map. */
-export const AU_RISA_TRACK_CODES: Record<string, string> = {
-  // VIC
-  FLEM: 'Flemington',
-  CAUL: 'Caulfield',
-  CAUH: 'Caulfield Heath',
-  MORN: 'Mornington',
-  SANH: 'Sandown Hillside',
-  SANL: 'Sandown Lakeside',
-  SAND: 'Sandown',
-  MV: 'Moonee Valley',
-  'M V': 'Moonee Valley',
-  PAKM: 'Pakenham',
-  PAKS: 'Pakenham Synthetic',
-  CRAN: 'Cranbourne',
-  GEEL: 'Geelong',
-  BEND: 'Bendigo',
-  BDGO: 'Bendigo',
-  BRAT: 'Ballarat',
-  BRTS: 'Ballarat Synthetic',
-  SALE: 'Sale',
-  WERR: 'Werribee',
-  WNBL: 'Warrnambool',
-  SEYM: 'Seymour',
-  KILM: 'Kilmore',
-  KYNE: 'Kyneton',
-  WANG: 'Wangaratta',
-  WOD: 'Wodonga',
-  ECHA: 'Echuca',
-  SWAN: 'Swan Hill',
-  HSHM: 'Horsham',
-  NHIL: 'Nhill',
-  STAW: 'Stawell',
-  ARAT: 'Ararat',
-  TRAR: 'Traralgon',
-  MOE: 'Moe',
-  BAIR: 'Bairnsdale',
-  BLLA: 'Benalla',
-  COR: 'Corowa',
-  YVL: 'Yarra Valley',
-  COLC: 'Colac',
-  TER: 'Terang',
-  CAMP: 'Camperdown',
-  DON: 'Donald',
-  MORT: 'Mortlake',
-  MILD: 'Mildura',
-  STNY: 'Stony Creek',
-  MORNJ: 'Mornington',
-  // NSW & ACT
-  RAND: 'Randwick',
-  RHIL: 'Rosehill',
-  CANT: 'Canterbury',
-  KENS: 'Kensington',
-  'W FM': 'Warwick Farm',
-  WFM: 'Warwick Farm',
-  NCLE: 'Newcastle',
-  'K GR': 'Kembla Grange',
-  KGR: 'Kembla Grange',
-  HAWK: 'Hawkesbury',
-  GOSF: 'Gosford',
-  WYNG: 'Wyong',
-  CANB: 'Canberra',
-  SCON: 'Scone',
-  SCNE: 'Scone',
-  TAMW: 'Tamworth',
-  WAGG: 'Wagga',
-  ALBY: 'Albury',
-  GOU: 'Goulburn',
-  GOUL: 'Goulburn',
-  NOWR: 'Nowra',
-  BATH: 'Bathurst',
-  ORAN: 'Orange',
-  DUBB: 'Dubbo',
-  MDGE: 'Mudgee',
-  GRAF: 'Grafton',
-  COFF: 'Coffs Harbour',
-  PMQ: 'Port Macquarie',
-  TARE: 'Taree',
-  MWBK: 'Muswellbrook',
-  QBYN: 'Queanbeyan',
-  MREE: 'Moree',
-  LISM: 'Lismore',
-  BLNA: 'Ballina',
-  CBLE: 'Coonamble',
-  CESS: 'Cessnock',
-  KEMP: 'Kempsey',
-  INVL: 'Inverell',
-  WCHA: 'Walcha',
-  ARM: 'Armidale',
-  GUNN: 'Gunnedah',
-  QUIR: 'Quirindi',
-  WELL: 'Wellington',
-  PRKS: 'Parkes',
-  FORB: 'Forbes',
-  COWR: 'Cowra',
-  GUND: 'Gundagai',
-  MRYA: 'Moruya',
-  SAPH: 'Sapphire Coast',
-  // SA
-  MORP: 'Morphettville',
-  MRPK: 'Morphettville Parks',
-  MUBR: 'Murray Bridge',
-  GAWL: 'Gawler',
-  BKVA: 'Balaklava',
-  OAKB: 'Oakbank',
-  SBYN: 'Strathalbyn',
-  BORD: 'Bordertown',
-  MTG: 'Mount Gambier',
-  PTL: 'Port Lincoln',
-  NARA: 'Naracoorte',
-  PNLA: 'Penola',
-  HDON: 'Halidon',
-  CLRE: 'Clare',
-  PTAU: 'Port Augusta',
-  STKY: 'Streaky Bay',
-  // QLD
-  EFM: 'Eagle Farm',
-  'E FM': 'Eagle Farm',
-  DOOM: 'Doomben',
-  SCST: 'Sunshine Coast',
-  SCSP: 'Sunshine Coast Poly',
-  GCST: 'Gold Coast',
-  GCSP: 'Gold Coast Poly',
-  IPSW: 'Ipswich',
-  TWBA: 'Toowoomba',
-  TWBI: 'Toowoomba Inner',
-  DEAG: 'Deagon',
-  BDST: 'Beaudesert',
-  GATT: 'Gatton',
-  DALB: 'Dalby',
-  KCOY: 'Kilcoy',
-  CHIN: 'Chinchilla',
-  WARW: 'Warwick',
-  ROCK: 'Rockhampton',
-  TOWN: 'Townsville',
-  MKAY: 'Mackay',
-  CRNS: 'Cairns',
-  ROMA: 'Roma',
-  GOON: 'Goondiwindi',
-  GYMP: 'Gympie',
-  YEPP: 'Yeppoon',
-  BUND: 'Bundaberg',
-  EMER: 'Emerald',
-  GAYN: 'Gayndah',
-  ESK: 'Esk',
-  NAN: 'Nanango',
-  // WA
-  ASCT: 'Ascot',
-  BLMT: 'Belmont',
-  PINJ: 'Pinjarra',
-  PINS: 'Pinjarra',
-  BUNB: 'Bunbury',
-  NTHM: 'Northam',
-  ABNY: 'Albany',
-  GTON: 'Geraldton',
-  GERA: 'Geraldton',
-  KALG: 'Kalgoorlie',
-  LARK: 'Lark Hill',
-  NGIN: 'Narrogin',
-  ESPR: 'Esperance',
-  MTBA: 'Mount Barker',
-  YORK: 'York',
-  // TAS & NT
-  HOB: 'Hobart',
-  HOBT: 'Hobart',
-  LAUN: 'Launceston',
-  DEVS: 'Devonport',
-  LFRD: 'Longford',
-  DRWN: 'Darwin',
-  ALSP: 'Alice Springs',
-};
+/** Canonical Racing Australia / RISA uppercase track code -> full readable venue name map. */
+export const AU_RISA_TRACK_CODES: Record<string, string> = trackCodesData.au;
+
+/** Canonical international track codes grouped by country (NZ, HK, GB, IRE, FR, JPN, SGP, UAE, USA, GER, ITY, SAF). */
+export const INTL_TRACK_CODES: Record<string, Record<string, string>> = trackCodesData.intl;
+
+export const INTL_COUNTRY_ALIASES: Record<string, string> = trackCodesData.intl_country_aliases;
+
+const intlCandidateMap = new Map<string, Set<string>>();
+for (const countryMap of Object.values(INTL_TRACK_CODES)) {
+  for (const [code, name] of Object.entries(countryMap)) {
+    const key = code.toUpperCase().trim();
+    if (key.length < 3 || AU_RISA_TRACK_CODES[key]) continue;
+    let set = intlCandidateMap.get(key);
+    if (!set) {
+      set = new Set<string>();
+      intlCandidateMap.set(key, set);
+    }
+    set.add(name);
+  }
+}
+
+/** Unambiguous international track codes (len >= 3, never colliding with AU or multiple overseas tracks). */
+export const UNAMBIGUOUS_INTL_CODES: Record<string, string> = {};
+for (const [code, names] of intlCandidateMap.entries()) {
+  if (names.size === 1) {
+    UNAMBIGUOUS_INTL_CODES[code] = Array.from(names)[0];
+  }
+}
+
+const KNOWN_VENUE_NAMES_LOWER = new Set<string>([
+  ...Object.values(AU_RISA_TRACK_CODES).map((v) => v.toLowerCase()),
+  ...Object.values(INTL_TRACK_CODES).flatMap((m) => Object.values(m).map((v) => v.toLowerCase())),
+]);
+
+const COUNTRY_SUFFIX_RE = /^(.*?)\s*\(\s*([A-Za-z]{2,3})\s*\)\s*$/;
+
+function normalizeCountryCode(country?: string | null): string | null {
+  const cc = (country || '').trim().toUpperCase();
+  if (!cc) return null;
+  if (cc === 'AU' || cc === 'AUS') return 'AU';
+  return INTL_COUNTRY_ALIASES[cc] || cc;
+}
+
+function splitCodeAndCountry(
+  rawCode: string,
+  country?: string | null
+): { base: string; normCountry: string | null } {
+  const cleaned = rawCode.replace(/\s+/g, ' ').trim();
+  const explicitCc = normalizeCountryCode(country);
+  const m = cleaned.match(COUNTRY_SUFFIX_RE);
+  if (m) {
+    return {
+      base: m[1].trim(),
+      normCountry: explicitCc || normalizeCountryCode(m[2]),
+    };
+  }
+  return { base: cleaned, normCountry: explicitCc };
+}
+
+/**
+ * Collision-safe canonical track resolver matching `pipeline/src/utils/venues.py::resolve_track_name`.
+ * - Explicit non-AU `country` (argument or suffix like `"KEMP (GB)"` / `"ST (HK)"`) looks up `INTL_TRACK_CODES[country]` first.
+ * - Otherwise AU codes take strict precedence so overseas codes never overwrite AU tracks.
+ * - Unrecognised codes pass through verbatim.
+ */
+export function resolveTrackName(code?: string | null, country?: string | null): string {
+  const raw = (code || '').trim();
+  if (!raw) return '';
+  const { base, normCountry } = splitCodeAndCountry(raw, country);
+  const key = base.toUpperCase();
+
+  if (normCountry && normCountry !== 'AU') {
+    const intlMap = INTL_TRACK_CODES[normCountry];
+    if (intlMap && intlMap[key]) return intlMap[key];
+    return base || raw;
+  }
+
+  if (AU_RISA_TRACK_CODES[key]) return AU_RISA_TRACK_CODES[key];
+  if (UNAMBIGUOUS_INTL_CODES[key]) return UNAMBIGUOUS_INTL_CODES[key];
+  return raw;
+}
+
+export function isKnownTrackCode(code?: string | null, country?: string | null): boolean {
+  const raw = (code || '').trim();
+  if (!raw) return true;
+  const { base, normCountry } = splitCodeAndCountry(raw, country);
+  const key = base.toUpperCase();
+  if (KNOWN_VENUE_NAMES_LOWER.has(base.toLowerCase()) || KNOWN_VENUE_NAMES_LOWER.has(raw.toLowerCase())) {
+    return true;
+  }
+  if (normCountry && normCountry !== 'AU') {
+    return Boolean(INTL_TRACK_CODES[normCountry]?.[key]);
+  }
+  if (AU_RISA_TRACK_CODES[key] || UNAMBIGUOUS_INTL_CODES[key]) return true;
+  if (base.includes(' ') && /[a-z]/.test(base)) return true;
+  return false;
+}

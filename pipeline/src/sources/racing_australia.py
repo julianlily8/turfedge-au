@@ -12,6 +12,7 @@ from urllib.parse import quote, unquote
 from pipeline.src.http_client import PoliteHttpClient
 from pipeline.src.sources.betfair_bsp import normalize_horse_name
 from pipeline.src.sources.ladbrokes import normalize_person_name
+from pipeline.src.utils.venues import is_known_track_code
 
 logger = logging.getLogger(__name__)
 
@@ -888,6 +889,7 @@ def parse_ra_form_html(html_text: str, race_date_str: str) -> Dict[str, Any]:
     missing_class_label_count = 0
     missing_class_label_samples: List[Dict[str, Any]] = []
     seen_missing_class_sigs = set()
+    unmapped_track_codes_set = set()
 
     for rnum, sec_html in sections:
         # Split section by each horse-form-table opening tag (cannot match </table> directly because inner tables nest)
@@ -936,6 +938,9 @@ def parse_ra_form_html(html_text: str, race_date_str: str) -> Dict[str, Any]:
                         continue
                     is_trial, legacy_rec, rh_rec = parsed_row
                     recent_history.append(rh_rec)
+                    trk_code = str(rh_rec.get("track") or "").strip()
+                    if trk_code and not is_known_track_code(trk_code):
+                        unmapped_track_codes_set.add(trk_code)
                     if is_trial:
                         trial_runs.append(legacy_rec)
                     else:
@@ -1003,6 +1008,15 @@ def parse_ra_form_html(html_text: str, race_date_str: str) -> Dict[str, Any]:
             missing_class_label_samples[:5],
         )
 
+    unmapped_track_codes = sorted(unmapped_track_codes_set)
+    if unmapped_track_codes:
+        logger.warning(
+            "RA Form.aspx (%s): unmapped_track_codes=%d codes=%s",
+            race_date_str,
+            len(unmapped_track_codes),
+            unmapped_track_codes[:25],
+        )
+
     return {
         "by_race_and_name": by_race_and_name,
         "by_name": by_name,
@@ -1010,6 +1024,7 @@ def parse_ra_form_html(html_text: str, race_date_str: str) -> Dict[str, Any]:
         "runner_count": runner_count,
         "missing_class_label_count": missing_class_label_count,
         "missing_class_label_samples": missing_class_label_samples,
+        "unmapped_track_codes": unmapped_track_codes,
     }
 
 

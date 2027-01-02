@@ -13,6 +13,7 @@ from pipeline.src.sources.betfair_bsp import normalize_horse_name
 from pipeline.src.sources.podcast_feed import download_podcast_audio, fetch_podcast_transcript_text
 from pipeline.src.sources.youtube import canonical_youtube_url, extract_video_id
 from pipeline.src.sources.youtube_feed import is_eligible_preview_duration
+from pipeline.src.utils.venues import AU_TRACK_CODES, expand_track_codes_in_prose
 
 logger = logging.getLogger(__name__)
 
@@ -99,179 +100,13 @@ def normalize_runner_gender_pronouns(text: str, sex: Optional[str]) -> str:
     return s
 
 
-# RISA / Racing Australia uppercase track codes expanded in prose so raw codes never leak (e.g. "NHIL victory" -> "Nhill victory")
-_RISA_TRACK_CODE_MAP: Dict[str, str] = {
-    # VIC
-    "NHIL": "Nhill",
-    "FLEM": "Flemington",
-    "CAUL": "Caulfield",
-    "CAUH": "Caulfield Heath",
-    "MORN": "Mornington",
-    "SANH": "Sandown Hillside",
-    "SANL": "Sandown Lakeside",
-    "SAND": "Sandown",
-    "PAKM": "Pakenham",
-    "PAKS": "Pakenham Synthetic",
-    "CRAN": "Cranbourne",
-    "GEEL": "Geelong",
-    "BEND": "Bendigo",
-    "BDGO": "Bendigo",
-    "BRAT": "Ballarat",
-    "BRTS": "Ballarat Synthetic",
-    "SALE": "Sale",
-    "WERR": "Werribee",
-    "WNBL": "Warrnambool",
-    "SEYM": "Seymour",
-    "KILM": "Kilmore",
-    "KYNE": "Kyneton",
-    "WANG": "Wangaratta",
-    "WOD": "Wodonga",
-    "ECHA": "Echuca",
-    "SWAN": "Swan Hill",
-    "HSHM": "Horsham",
-    "STAW": "Stawell",
-    "ARAT": "Ararat",
-    "TRAR": "Traralgon",
-    "BAIR": "Bairnsdale",
-    "BLLA": "Benalla",
-    "YVL": "Yarra Valley",
-    "COLC": "Colac",
-    "TER": "Terang",
-    "CAMP": "Camperdown",
-    "MORT": "Mortlake",
-    "MILD": "Mildura",
-    # NSW & ACT
-    "RAND": "Randwick",
-    "RHIL": "Rosehill",
-    "CANT": "Canterbury",
-    "KENS": "Kensington",
-    "W FM": "Warwick Farm",
-    "WFM": "Warwick Farm",
-    "NCLE": "Newcastle",
-    "K GR": "Kembla Grange",
-    "KGR": "Kembla Grange",
-    "HAWK": "Hawkesbury",
-    "GOSF": "Gosford",
-    "WYNG": "Wyong",
-    "CANB": "Canberra",
-    "SCON": "Scone",
-    "SCNE": "Scone",
-    "TAMW": "Tamworth",
-    "WAGG": "Wagga",
-    "ALBY": "Albury",
-    "GOUL": "Goulburn",
-    "NOWR": "Nowra",
-    "BATH": "Bathurst",
-    "ORAN": "Orange",
-    "DUBB": "Dubbo",
-    "MDGE": "Mudgee",
-    "GRAF": "Grafton",
-    "COFF": "Coffs Harbour",
-    "PMQ": "Port Macquarie",
-    "TARE": "Taree",
-    "MWBK": "Muswellbrook",
-    "QBYN": "Queanbeyan",
-    "MREE": "Moree",
-    "LISM": "Lismore",
-    "BLNA": "Ballina",
-    "CBLE": "Coonamble",
-    "CESS": "Cessnock",
-    "KEMP": "Kempsey",
-    "INVL": "Inverell",
-    "WCHA": "Walcha",
-    "ARM": "Armidale",
-    "GUNN": "Gunnedah",
-    "QUIR": "Quirindi",
-    "WELL": "Wellington",
-    "PRKS": "Parkes",
-    "FORB": "Forbes",
-    "COWR": "Cowra",
-    "GUND": "Gundagai",
-    "MRYA": "Moruya",
-    "SAPH": "Sapphire Coast",
-    # SA
-    "MUBR": "Murray Bridge",
-    "MRPK": "Morphettville Parks",
-    "MORP": "Morphettville",
-    "GAWL": "Gawler",
-    "BKVA": "Balaklava",
-    "OAKB": "Oakbank",
-    "SBYN": "Strathalbyn",
-    "BORD": "Bordertown",
-    "NARA": "Naracoorte",
-    "PNLA": "Penola",
-    "MTG": "Mount Gambier",
-    "PTL": "Port Lincoln",
-    "HDON": "Halidon",
-    "CLRE": "Clare",
-    "PTAU": "Port Augusta",
-    "STKY": "Streaky Bay",
-    # QLD
-    "E FM": "Eagle Farm",
-    "EFM": "Eagle Farm",
-    "DOOM": "Doomben",
-    "SCST": "Sunshine Coast",
-    "SCSP": "Sunshine Coast Poly",
-    "GCST": "Gold Coast",
-    "GCSP": "Gold Coast Poly",
-    "IPSW": "Ipswich",
-    "TWBA": "Toowoomba",
-    "TWBI": "Toowoomba Inner",
-    "DEAG": "Deagon",
-    "BDST": "Beaudesert",
-    "GATT": "Gatton",
-    "DALB": "Dalby",
-    "KCOY": "Kilcoy",
-    "CHIN": "Chinchilla",
-    "WARW": "Warwick",
-    "ROCK": "Rockhampton",
-    "TOWN": "Townsville",
-    "MKAY": "Mackay",
-    "CRNS": "Cairns",
-    "ROMA": "Roma",
-    "GOON": "Goondiwindi",
-    "GYMP": "Gympie",
-    "YEPP": "Yeppoon",
-    "BUND": "Bundaberg",
-    "EMER": "Emerald",
-    "GAYN": "Gayndah",
-    "MACK": "Mackay",
-    # WA
-    "ASCT": "Ascot",
-    "BLMT": "Belmont",
-    "PINJ": "Pinjarra",
-    "PINS": "Pinjarra",
-    "BUNB": "Bunbury",
-    "NTHM": "Northam",
-    "ABNY": "Albany",
-    "GTON": "Geraldton",
-    "GERA": "Geraldton",
-    "KALG": "Kalgoorlie",
-    "LARK": "Lark Hill",
-    "NGIN": "Narrogin",
-    "ESPR": "Esperance",
-    "MTBA": "Mount Barker",
-    "YORK": "York",
-    # TAS & NT
-    "HOBT": "Hobart",
-    "LAUN": "Launceston",
-    "DEVS": "Devonport",
-    "LFRD": "Longford",
-    "DRWN": "Darwin",
-    "ALSP": "Alice Springs",
-}
-
-_RISA_CODE_ALT = "|".join(
-    re.escape(k) for k in sorted(_RISA_TRACK_CODE_MAP.keys(), key=len, reverse=True)
-)
-_RISA_CODE_STANDALONE_RE = re.compile(rf"(?<![A-Za-z0-9])({_RISA_CODE_ALT})(?![A-Za-z0-9])")
+# Canonical AU + International track-code expansion (single source of truth in pipeline/config/track_codes.json)
+_RISA_TRACK_CODE_MAP: Dict[str, str] = AU_TRACK_CODES
 
 
 def expand_risa_track_codes_in_prose(text: str) -> str:
-    """Replace standalone uppercase RISA track codes in prose (e.g. 'NHIL victory' -> 'Nhill victory')."""
-    if not text:
-        return ""
-    return _RISA_CODE_STANDALONE_RE.sub(lambda m: _RISA_TRACK_CODE_MAP.get(m.group(1), m.group(1)), text)
+    """Replace standalone uppercase RISA/international track codes in prose via canonical venues resolver."""
+    return expand_track_codes_in_prose(text)
 
 
 def sanitize_race_preview(raw: Any, max_chars: int = 650) -> Optional[str]:

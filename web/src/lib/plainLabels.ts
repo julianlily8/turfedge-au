@@ -1,7 +1,7 @@
 import type { AuditFactor, ScoredRunner, WinSelection } from './types';
 import type { ModelVersionView } from './profitability';
 import type { RunnerNoVigEdge } from './modelMetrics';
-import { AU_RISA_TRACK_CODES } from './auVenues';
+import { AU_RISA_TRACK_CODES, UNAMBIGUOUS_INTL_CODES, resolveTrackName } from './auVenues';
 
 /** Plain-English display names for bet categories across Formline */
 export const PLAIN_CATEGORY_LABELS: Record<string, string> = {
@@ -421,70 +421,24 @@ function formatThousands(n: number): string {
   return n.toLocaleString('en-AU');
 }
 
+/** Canonical AU + unambiguous international track-code lookup (zero duplicated dicts). */
 export const AU_TRACK_CODE_NAMES: Record<string, string> = {
-  // QLD
-  DEAG: 'Deagon', DOOM: 'Doomben', 'E FM': 'Eagle Farm', EFM: 'Eagle Farm',
-  GCST: 'Gold Coast', GCPT: 'Gold Coast Poly', SCSI: 'Sunshine Coast', SCST: 'Sunshine Coast',
-  SCPT: 'Sunshine Coast Poly', IPSW: 'Ipswich', TWBA: 'Toowoomba', TWBI: 'Toowoomba',
-  WARW: 'Warwick', BDST: 'Beaudesert', DALB: 'Dalby', GATT: 'Gatton', KCOY: 'Kilcoy',
-  ROCK: 'Rockhampton', MKAY: 'Mackay', TOWN: 'Townsville', CRNS: 'Cairns', ROMA: 'Roma',
-  GOON: 'Goondiwindi', GYMP: 'Gympie', BBRG: 'Bundaberg', EMER: 'Emerald', BARC: 'Barcaldine',
-  CHAR: 'Charleville', CHIN: 'Chinchilla', CLER: 'Clermont', CUNN: 'Cunnamulla', ESK: 'Esk',
-  JAND: 'Jandowae', KUMB: 'Kumbia', LRCH: 'Longreach', MORV: 'Morven', NNGO: 'Nanango',
-  STAN: 'Stanthorpe', TARA: 'Tara', TEXS: 'Texas', THAN: 'Thangool', WOND: 'Wondai',
-  YEPP: 'Yeppoon', AUGA: 'Augathella', DING: 'Dingo', JUND: 'Jundah',
-  // NSW / ACT
-  RHIL: 'Rosehill', RAND: 'Randwick', KENS: 'Kensington', CANT: 'Canterbury',
-  'W FM': 'Warwick Farm', WFM: 'Warwick Farm', HAWK: 'Hawkesbury', GOSF: 'Gosford',
-  WYNG: 'Wyong', WYONG: 'Wyong', 'K GR': 'Kembla Grange', KGR: 'Kembla Grange', ILGR: 'Kembla Grange', NCLE: 'Newcastle',
-  BEAU: 'Beaumont Newcastle', CANB: 'Canberra', QBYN: 'Queanbeyan', GOUL: 'Goulburn',
-  WAGG: 'Wagga', WAGR: 'Wagga Riverside', ALB: 'Albury', BATH: 'Bathurst', ORAN: 'Orange',
-  DUBB: 'Dubbo', TAMW: 'Tamworth', SCNE: 'Scone', MWBK: 'Muswellbrook', COFF: 'Coffs Harbour',
-  GRAF: 'Grafton', 'P MQ': 'Port Macquarie', PMQ: 'Port Macquarie', TAR: 'Taree',
-  NOWR: 'Nowra', SAPH: 'Sapphire Coast', MRYA: 'Moruya', LISM: 'Lismore', BLNA: 'Ballina',
-  MWBH: 'Murwillumbah', ARMD: 'Armidale', INVL: 'Inverell', MREE: 'Moree', GUNN: 'Gunnedah',
-  GUND: 'Gundagai', COR: 'Corowa', DEN: 'Deniliquin', LEET: 'Leeton', MDGE: 'Mudgee',
-  NMNE: 'Narromine', CBLE: 'Coonamble', CBBN: 'Coonabarabran', BGRA: 'Bingara', TUNC: 'Tuncurry',
-  KEMP: 'Kempsey', BERR: 'Berrigan', NARR: 'Narrandera', QUIR: 'Quirindi', TOC: 'Tocumwal', WCPE: 'Wauchope',
-  // VIC
-  FLEM: 'Flemington', CAUL: 'Caulfield', CAUH: 'Caulfield Heath', SANH: 'Sandown',
-  SANL: 'Sandown', 'M V': 'Moonee Valley', MORN: 'Mornington', PAKM: 'Pakenham', PAKS: 'Pakenham Synthetic',
-  CRAN: 'Cranbourne', CTRN: 'Cranbourne', BRAT: 'Ballarat', BRTS: 'Ballarat Synthetic',
-  MOE: 'Moe', WNBL: 'Warrnambool', BDGO: 'Bendigo', GEEL: 'Geelong', SALE: 'Sale',
-  SEYM: 'Seymour', KILM: 'Kilmore', WANG: 'Wangaratta', WOD: 'Wodonga', KYNE: 'Kyneton',
-  ECHA: 'Echuca', ARAT: 'Ararat', STAW: 'Stawell', HSHM: 'Horsham', HTON: 'Hamilton',
-  MILD: 'Mildura', 'SW H': 'Swan Hill', SWH: 'Swan Hill', WERR: 'Werribee',
-  'Y VL': 'Yarra Valley', YVL: 'Yarra Valley', TRAR: 'Traralgon', BDLE: 'Bairnsdale',
-  'S CK': 'Stony Creek', SCK: 'Stony Creek', MORT: 'Mortlake', MURT: 'Murtoa', BALN: 'Balnarring',
-  AVOC: 'Avoca', CAMP: 'Camperdown', CAST: 'Casterton', CLAC: 'Colac', DON: 'Donald',
-  DUNK: 'Dunkeld', EHPE: 'Edenhope', TAT: 'Tatura', TER: 'Terang', WKBL: 'Warracknabeal',
-  WYCH: 'Wycheproof', MTNG: 'Manangatang', BBT: 'Burrumbeet', RIPN: 'Ripon',
-  BLLA: 'Benalla', KRNG: 'Kerang',
-  // SA
-  MORP: 'Morphettville', MRPK: 'Morphettville', GAWL: 'Gawler', MUBR: 'Murray Bridge',
-  BKVA: 'Balaklava', OAKB: 'Oakbank', SBYN: 'Strathalbyn', 'PT L': 'Port Lincoln',
-  'PT A': 'Port Augusta', 'MT G': 'Mount Gambier', BORD: 'Bordertown', CLRE: 'Clare',
-  NARA: 'Naracoorte', PNLA: 'Penola', HDON: 'Halidon', ROXB: 'Roxby Downs',
-  // WA
-  ASCT: 'Ascot', BLMT: 'Belmont', PINJ: 'Pinjarra', PINS: 'Pinjarra', BUNB: 'Bunbury',
-  NTHM: 'Northam', ABNY: 'Albany', GTON: 'Geraldton', KALG: 'Kalgoorlie', LARK: 'Lark Hill',
-  CARN: 'Carnarvon', COLI: 'Collie', JUNC: 'Junction', LEIN: 'Leinster', LEON: 'Leonora',
-  'MT B': 'Mount Barker', NGIN: 'Narrogin', RBRN: 'Roebourne', YORK: 'York', MOOR: 'Moora',
-  BRME: 'Broome', MNEW: 'Mingenew', NMAN: 'Newman', DONG: 'Dongara', DRBY: 'Derby',
-  // TAS & NT
-  HOB: 'Hobart', HOBT: 'Hobart', LAUN: 'Launceston', DEVS: 'Devonport', LFRD: 'Longford',
-  DRWN: 'Darwin', ALSP: 'Alice Springs',
-  // NZ & INTL
-  ELLS: 'Ellerslie', MATA: 'Matamata', TAUR: 'Tauranga', RHAM: 'Riccarton',
-  'TE R': 'Te Rapa', WDVL: 'Woodville', GDWD: 'Goodwood',
+  ...UNAMBIGUOUS_INTL_CODES,
   ...AU_RISA_TRACK_CODES,
 };
 
-export function expandTrackCode(code?: string | null): string {
-  const raw = (code || '').trim();
-  if (!raw) return '';
-  return AU_TRACK_CODE_NAMES[raw.toUpperCase()] || raw;
+export function expandTrackCode(code?: string | null, country?: string | null): string {
+  return resolveTrackName(code, country);
 }
+
+const PROSE_STANDALONE_STOPWORDS = new Set<string>([
+  'ALEX', 'ARM', 'ASC', 'BATH', 'CAMP', 'CHAR', 'COR', 'CORK', 'DEN', 'DING',
+  'DON', 'DOWN', 'ESK', 'FAIR', 'FONT', 'GOOD', 'GREY', 'HAY', 'HOB', 'HOME',
+  'JEB', 'KENT', 'KILL', 'KING', 'LIME', 'LIST', 'LONG', 'LOCK', 'MOE', 'NAN',
+  'PAU', 'PENS', 'ROMA', 'SALE', 'SCOT', 'STAN', 'TARA', 'TAR', 'TAT',
+  'TER', 'TOC', 'TOWN', 'TURF', 'WELL', 'WIND', 'WOD', 'WOOD', 'WOOL', 'YEA',
+  'YORK', 'MACK', 'MILS', 'MORT', 'AVON', 'COMP', 'SA', 'ST', 'HV', 'OI', 'MV',
+]);
 
 const TRACK_CODE_PROSE_KEYS = Object.keys(AU_TRACK_CODE_NAMES)
   .filter((k) => k.length >= 3)
@@ -501,9 +455,9 @@ const TRACK_CODE_AFTER_AT_RE = new RegExp(
   'g'
 );
 
-// 4-letter uppercase RISA codes (e.g. NHIL, MUBR, MRPK, MORP) are unambiguous track codes anywhere standalone in prose
-const RISA_4CHAR_KEYS = Object.keys(AU_RISA_TRACK_CODES)
-  .filter((k) => k.length >= 4 && /^[A-Z\s]+$/.test(k))
+// Unambiguous 4+ letter uppercase RISA/international codes (strictly excluding English words)
+const RISA_4CHAR_KEYS = Object.keys(AU_TRACK_CODE_NAMES)
+  .filter((k) => k.length >= 4 && /^[A-Z\s]+$/.test(k) && !PROSE_STANDALONE_STOPWORDS.has(k))
   .sort((a, b) => b.length - a.length)
   .map((k) => k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
 
@@ -525,7 +479,22 @@ export function expandTrackCodesInProse(text?: string | null): string {
       TRACK_CODE_AFTER_AT_RE,
       (_, prep: string, code: string) => `${prep} ${AU_TRACK_CODE_NAMES[code] || code}`
     )
-    .replace(RISA_4CHAR_STANDALONE_RE, (match) => AU_RISA_TRACK_CODES[match] || match);
+    .replace(RISA_4CHAR_STANDALONE_RE, (match) => AU_TRACK_CODE_NAMES[match] || match);
+}
+
+/**
+ * Strictly checks whether a runner's **rated price** hit the $151 pricing cap.
+ * NEVER triggers on opening_win, live_win, fair_price, or max(price_flucs).
+ */
+export function isRatedPriceCapped(
+  runner: Pick<ScoredRunner, 'rated_price'> & { rated_capped?: boolean | null }
+): boolean {
+  if (runner.rated_capped === true) return true;
+  return (
+    typeof runner.rated_price === 'number' &&
+    Number.isFinite(runner.rated_price) &&
+    runner.rated_price >= 150.99
+  );
 }
 
 /**

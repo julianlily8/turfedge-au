@@ -465,11 +465,14 @@ export function RecentStartsList({
                             </div>
                           )}
 
-                          {/* Mobile < md (and narrow Drawer) Sleek 2-Line Layout — zero blocky class pills */}
+                          {/* Mobile < md (and narrow Drawer) Strict 2-Line Layout — zero 3-line Going wrap or blocky class pills */}
                           <div className={singleLineDesktop ? 'space-y-0.5 md:hidden' : 'space-y-0.5'}>
-                            {/* Line 1: Finish · Date · Venue · Dist · Good 4 | Margin */}
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                            {/* Line 1: Finish · Date · Venue · Dist | Margin (flex-nowrap so Going never drops to a middle line) */}
+                            <div
+                              data-testid="recent-start-mobile-line1"
+                              className="flex min-w-0 items-center justify-between gap-2"
+                            >
+                              <div className="flex min-w-0 flex-nowrap items-center gap-x-1.5 overflow-hidden">
                                 {mobilePosText && (
                                   <span
                                     data-testid={singleLineDesktop ? 'recent-start-mobile-finish-pill' : 'recent-start-finish-pill'}
@@ -489,30 +492,43 @@ export function RecentStartsList({
                                     {typeLabel}
                                   </span>
                                 )}
-                                <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.date}</span>
-                                <span className="shrink-0 font-semibold text-[11.5px] text-[var(--ink)]">
+                                <span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--ink-muted)]">
+                                  {st.date}
+                                </span>
+                                <span
+                                  title={venueFull}
+                                  className="min-w-0 truncate font-semibold text-[11.5px] text-[var(--ink)]"
+                                >
                                   {venueFull}
                                 </span>
                                 {st.distance_m !== undefined && (
-                                  <span className="shrink-0 text-[11px] text-[var(--ink-muted)]">{st.distance_m}m</span>
-                                )}
-                                {trackCondFull && (
-                                  <span className="shrink-0 text-[10.5px] font-medium text-[var(--ink-muted)]">
-                                    {trackCondFull}
+                                  <span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--ink-muted)]">
+                                    {st.distance_m}m
                                   </span>
                                 )}
                               </div>
                               {rightEndBadges}
                             </div>
 
-                            {/* Line 2: Muted plain text (Class · Br X · XXkg · Jockey · SP $X) */}
-                            {mobileLine2Bits.length > 0 && (
+                            {/* Line 2: Going · Class · Br X · XXkg · Jockey · SP $X */}
+                            {(trackCondFull || mobileLine2Bits.length > 0) && (
                               <div
                                 data-testid="recent-start-meta-line"
                                 className="flex min-w-0 items-center gap-1 text-[10.5px] leading-snug text-[var(--ink-muted)]"
-                                title={mobileLine2Bits.join(' · ')}
+                                title={[trackCondFull, ...mobileLine2Bits].filter(Boolean).join(' · ')}
                               >
-                                <span className="min-w-0 truncate">{mobileLine2Bits.join(' · ')}</span>
+                                <span className="min-w-0 truncate">
+                                  {trackCondFull && (
+                                    <span
+                                      data-testid="recent-start-mobile-going"
+                                      className="font-medium text-[var(--ink)]/85"
+                                    >
+                                      {trackCondFull}
+                                    </span>
+                                  )}
+                                  {trackCondFull && mobileLine2Bits.length > 0 && ' · '}
+                                  {mobileLine2Bits.join(' · ')}
+                                </span>
                                 {!hideClassInfoIcon &&
                                   !(expandableDetails && hasDetailCells) &&
                                   restrictionPills?.tooltip && (

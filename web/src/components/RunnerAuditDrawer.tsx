@@ -12,6 +12,7 @@ import {
   getFormGroupForFactor,
   getPlainFactorLabel,
   getRunnerFlucSteps,
+  isRatedPriceCapped,
   normalizeApostropheCasing,
   normalizePersonName,
   type FormGroupName,
@@ -91,7 +92,7 @@ export function RunnerAuditDrawer({ runner, race, onClose, onExpandFullForm }: R
   const marketMove = classifyRunnerMarketMove(runner, race?.scored_runners, race?.scratched_runners);
   const flucChain = formatRunnerFlucStrip(runner);
   const flucSeries = getRunnerFlucSteps(runner, { maxPoints: 99 });
-  const isPriceCapped = Boolean(runner.rated_price >= 150.99 || marketMove.isPriceCapped);
+  const isPriceCapped = isRatedPriceCapped(runner);
   const isLockedOrResulted = Boolean(
     race?.settled ||
       race?.pre_jump_analyzed ||

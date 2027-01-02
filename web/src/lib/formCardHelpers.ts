@@ -1,5 +1,5 @@
 import type { RecentStart, RunnerFormStats, ScoredRunner, StatBucket } from './types';
-import { AU_RISA_TRACK_CODES } from './auVenues';
+import { resolveTrackName } from './auVenues';
 
 export interface CleanSpeedmap {
   label: string;
@@ -283,20 +283,22 @@ export function formatRecentStartClassDisplay(st: RecentStart): RecentStartClass
 
 export type RacePaceLabel = 'Fast' | 'Moderate' | 'Slow' | '—';
 
-const AU_VENUE_NAME_MAP: Record<string, string> = {
-  ...AU_RISA_TRACK_CODES,
+const FULL_DISPLAY_METRO_OVERRIDES: Record<string, string> = {
   RAND: 'Royal Randwick',
   RHIL: 'Rosehill Gardens',
   CANT: 'Canterbury Park',
   BLMT: 'Belmont Park',
   PINJ: 'Pinjarra Park',
-  SAND: 'Sandown',
 };
 
-export function expandVenueCode(code?: string | null): string {
+export function expandVenueCode(code?: string | null, country?: string | null): string {
   const cleaned = (code || '').trim();
   if (!cleaned) return '';
-  return AU_VENUE_NAME_MAP[cleaned.toUpperCase()] || cleaned;
+  if (!country && !/\([A-Za-z]{2,3}\)\s*$/.test(cleaned)) {
+    const metro = FULL_DISPLAY_METRO_OVERRIDES[cleaned.toUpperCase()];
+    if (metro) return metro;
+  }
+  return resolveTrackName(cleaned, country);
 }
 
 export function formatOrdinalPosition(pos?: number | null): string {

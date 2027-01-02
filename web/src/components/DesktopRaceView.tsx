@@ -11,6 +11,7 @@ import {
   getRunnerDisplayFlucSteps,
   getRunnerFlucSteps,
   getRunnerSingleTag,
+  isRatedPriceCapped,
   normalizeApostropheCasing,
   normalizePersonName,
 } from '../lib/plainLabels';
@@ -455,7 +456,7 @@ export function DesktopRaceView({
               const isUnderMinFloor =
                 (typeof runner.live_win === 'number' && runner.live_win > 0 && runner.live_win < 1.5) ||
                 Boolean(isTopPick && winSel?.skipped && /1\.50|odds-on|min/i.test(`${winSel.skip_badge || ''} ${winSel.skip_reason || ''}`));
-              const isPriceCapped = Boolean(runner.rated_price >= 150.99 || marketMove.isPriceCapped);
+              const isPriceCapped = isRatedPriceCapped(runner);
               const hasPositiveNoVigEdge = Boolean(
                 !isPriceCapped &&
                   noVigEdge &&
@@ -1140,7 +1141,7 @@ export function DesktopRaceView({
                           ${runner.rated_price.toFixed(2)}
                         </strong>
                       </span>
-                      {runner.rated_price < 150.99 &&
+                      {!isRatedPriceCapped(runner) &&
                         noVigEdge &&
                         noVigEdge.pNoVig >= MODEL_LEAN_MIN_NO_VIG_PROB &&
                         noVigEdge.edgePct > 0 &&
