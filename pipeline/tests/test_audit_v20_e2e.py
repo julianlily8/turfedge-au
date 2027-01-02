@@ -14,10 +14,12 @@ from pipeline.scripts.audit_v20_e2e import (
     compute_multiday_devig_ev_matrix,
     compute_multiday_lambda_sweep,
     compute_power_stats,
+    compute_residual_alpha_and_clv_diagnostics,
     devig_additive,
     devig_power,
     devig_proportional,
     devig_shin,
+    fit_logistic_offset_irls,
     is_runner_mentioned_in_preview,
     paired_bootstrap_ci,
     run_e2e_audit_from_docs,
@@ -431,3 +433,154 @@ def test_factor_distributions_all_25_and_debutant_vs_raced() -> None:
     assert deb["raced_n"] == 8
     assert deb["debutant_mean"] == 51.0
     assert deb["delta_debutant_minus_raced"] == round(deb["debutant_mean"] - deb["raced_mean"], 3)
+
+
+def test_fit_logistic_offset_irls_detects_orthogonal_alpha_and_handles_constant() -> None:
+    # Realistic non-separable dataset (n=24) where z adds clear orthogonal signal beyond equal market offset
+    ys = [
+        1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0,
+        1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 0.0, 0.0,
+    ]
+    offsets = [-0.6931] * 24  # logit(1/3)
+    zs_informative = [
+        1.4, -0.7, -0.7, 1.4, -0.7, -0.7, 1.4, -0.7, -0.7, 1.4, -0.7, -0.7,
+        1.4, -0.7, -0.7, 1.4, -0.7, -0.7, 1.4, -0.7, -0.7, 1.4, -0.7, -0.7,
+    ]
+    res = fit_logistic_offset_irls(ys, offsets, zs_informative)
+    assert res["beta"] is not None and res["beta"] > 0.5
+    assert res["delta_ll"] is not None and res["delta_ll"] < -0.1
+    assert res["z_stat"] is not None and res["z_stat"] > 2.0
+
+    # Constant factor produces exact 0 beta & 0 delta_ll
+    res_const = fit_logistic_offset_irls(ys, offsets, [0.0] * 24)
+    assert res_const["beta"] == 0.0
+    assert res_const["delta_ll"] == 0.0
+
+
+def test_residual_alpha_ic_drift_buckets_and_zscore_sim() -> None:
+    def _make_race(
+        rid: str,
+        rdate: str,
+        winner_rn: int,
+        open_1: float,
+        live_1: float,
+        sp_1: float,
+        open_2: float,
+        live_2: float,
+        sp_2: float,
+        fluc_score_1: float,
+        fluc_score_2: float,
+    ) -> Dict[str, Any]:
+        return {
+            "race_id": rid,
+            "date": rdate,
+            "meeting_slug": "test",
+            "race_number": 1,
+            "results": [{"position": 1, "runner_number": winner_rn}],
+            "final_sp_by_runner": {"1": sp_1, "2": sp_2, "3": 10.0, "4": 26.0},
+            "scored_runners": [
+                {
+                    "runner_number": 1,
+                    "name": "Runner One",
+                    "opening_win": open_1,
+                    "live_win": live_1,
+                    "composite_score": 68.0,
+                    "is_debutant": False,
+                    "career_starts": 5,
+                    "locked_audit_23pt": [
+                        {"key": "jockey_form", "weight": 5.0, "score": 8.0, "has_data": True},
+                        {"key": "market_fluc", "weight": 9.0, "score": fluc_score_1, "has_data": True},
+                    ],
+                },
+                {
+                    "runner_number": 2,
+                    "name": "Runner Two",
+                    "opening_win": open_2,
+                    "live_win": live_2,
+                    "composite_score": 62.0,
+                    "is_debutant": False,
+                    "career_starts": 4,
+                    "locked_audit_23pt": [
+                        {"key": "jockey_form", "weight": 5.0, "score": 7.5, "has_data": True},
+                        {"key": "market_fluc", "weight": 9.0, "score": fluc_score_2, "has_data": True},
+                    ],
+                },
+                {
+                    "runner_number": 3,
+                    "name": "Debutant Three",
+                    "opening_win": 9.0,
+                    "live_win": 9.5,
+                    "composite_score": 50.0,
+                    "is_debutant": True,
+                    "career_starts": 0,
+                    "locked_audit_23pt": [
+                        {"key": "jockey_form", "weight": 9.0, "score": 5.0, "has_data": False},
+                        {"key": "market_fluc", "weight": 5.0, "score": 5.0, "has_data": False},
+                    ],
+                },
+                {
+                    "runner_number": 4,
+                    "name": "Longshot Four",
+                    "opening_win": 61.0,
+                    "live_win": 26.0,
+                    "composite_score": 68.0,
+                    "is_debutant": False,
+                    "career_starts": 10,
+                    "locked_audit_23pt": [
+                        {"key": "jockey_form", "weight": 9.0, "score": 7.5, "has_data": True},
+                        {"key": "market_fluc", "weight": 5.0, "score": 10.0, "has_data": True},
+                    ],
+                },
+            ],
+        }
+
+    # R1: #1 firms ($5.0 -> $3.5, +42.9%) and wins at SP $3.2 (positive CLV +9.4%)
+    r1 = _make_race("r1", "2026-12-26", 1, 5.0, 3.5, 3.2, 4.0, 4.2, 4.4, 8.5, 4.8)
+    # R2: #1 drifts ($2.8 -> $4.0, -30.0%) and loses at SP $4.5 (negative CLV -11.1%)
+    r2 = _make_race("r2", "2026-12-27", 2, 2.8, 4.0, 4.5, 3.5, 3.6, 3.4, 2.5, 5.0)
+    # R3: #1 flat ($3.6 -> $3.5, +2.9%) and loses at SP $3.5 (CLV 0.0%)
+    r3 = _make_race("r3", "2027-01-01", 3, 3.6, 3.5, 3.5, 4.2, 4.1, 4.0, 5.2, 5.1)
+
+    diag = compute_residual_alpha_and_clv_diagnostics([r1, r2, r3], [], start_date="2026-12-26", end_date="2027-01-01")
+    assert diag["n_races"] == 3
+    assert diag["n_runners"] == 12
+
+    pf = diag["per_factor_residual_alpha_and_clv"]
+    for key in ("jockey_form", "market_fluc", "_composite_raw", "_composite_unweighted", "_composite_within_race_z"):
+        assert key in pf
+        assert pf[key]["within_race_ic_residual"] is not None
+        assert pf[key]["within_race_rank_ic_residual"] is not None
+        assert pf[key]["pooled_corr_clv_sp"] is not None
+        assert pf[key]["irls_delta_ll"] is not None
+
+    # Market fluc inflation audit catches 3/3 >=$50 openers hitting 10/10
+    mf_ge50 = diag["market_fluc_inflation_audit"]["by_opening_odds_band"]["ge_50"]
+    assert mf_ge50["n"] == 3
+    assert mf_ge50["score_ge_9_5_count"] == 3
+    assert mf_ge50["score_ge_9_5_pct"] == 100.0
+
+    # Drift-bucket split places R1 in firming, R2 in drifting, R3 in flat
+    db = diag["nve_gt_0_drift_bucket_split"]
+    assert db["firming_ge_pos15pct"]["bets"] == 1
+    assert db["firming_ge_pos15pct"]["wins"] == 1
+    assert db["firming_ge_pos15pct"]["pot_pct"] == 220.0
+    assert db["firming_ge_pos15pct"]["avg_clv_sp_pct"] > 0.0
+    assert db["drifting_le_neg15pct"]["bets"] == 1
+    assert db["drifting_le_neg15pct"]["wins"] == 0
+    assert db["drifting_le_neg15pct"]["avg_clv_sp_pct"] < 0.0
+    assert db["flat_neg15_to_pos15pct"]["bets"] == 1
+    assert db["flat_neg15_to_pos15pct"]["avg_clv_sp_pct"] == 0.0
+
+    # Debutant-centered & within-race z-score simulation closes debutant composite gap and computes ΔLL at λ=0.85 & 0.90
+    sim = diag["debutant_centered_composite_sim"]
+    assert sim["n_races"] == 3
+    gap = sim["debutant_gap_before_after"]
+    assert gap["raw_delta_deb_minus_raced"] < -10.0
+    assert abs(gap["pop_centered_delta_deb_minus_raced"]) < abs(gap["raw_delta_deb_minus_raced"])
+    for lam_key in ("0.85", "0.90"):
+        row = sim["by_lambda"][lam_key]
+        assert row["n_runners"] == 12
+        assert row["ll_current_uncentered"] > 0.0
+        assert row["delta_ll_pop_centered_vs_current"] is not None
+        assert row["delta_ll_within_race_z_vs_current"] is not None
+

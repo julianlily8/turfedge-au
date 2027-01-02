@@ -1038,6 +1038,627 @@ def compute_factor_distributions(
 
 
 # ---------------------------------------------------------------------------
+# 3B. Cycle 29: Residual-Alpha IC, CLV, IRLS ΔLL, Drift Buckets & Z-Score Sim
+# ---------------------------------------------------------------------------
+
+
+def _pearson_corr(xs: Sequence[float], ys: Sequence[float]) -> Optional[float]:
+    n = len(xs)
+    if n < 2 or n != len(ys):
+        return None
+    mx = sum(xs) / n
+    my = sum(ys) / n
+    num = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+    dx = math.sqrt(sum((x - mx) ** 2 for x in xs))
+    dy = math.sqrt(sum((y - my) ** 2 for y in ys))
+    if dx <= 1e-12 or dy <= 1e-12:
+        return None
+    return num / (dx * dy)
+
+
+def _average_ranks(vals: Sequence[float]) -> List[float]:
+    n = len(vals)
+    order = sorted(range(n), key=lambda i: vals[i])
+    ranks = [0.0] * n
+    i = 0
+    while i < n:
+        j = i
+        while j + 1 < n and vals[order[j + 1]] == vals[order[i]]:
+            j += 1
+        avg_r = 0.5 * (i + j) + 1.0
+        for k in range(i, j + 1):
+            ranks[order[k]] = avg_r
+        i = j + 1
+    return ranks
+
+
+def _spearman_corr(xs: Sequence[float], ys: Sequence[float]) -> Optional[float]:
+    if len(xs) < 2 or len(xs) != len(ys):
+        return None
+    return _pearson_corr(_average_ranks(xs), _average_ranks(ys))
+
+
+def _sigmoid(z: float) -> float:
+    if z >= 0.0:
+        ez = math.exp(-min(z, 500.0))
+        return 1.0 / (1.0 + ez)
+    ez = math.exp(max(z, -500.0))
+    return ez / (1.0 + ez)
+
+
+def _binary_log_loss(ys: Sequence[float], ps: Sequence[float]) -> float:
+    if not ys:
+        return 0.0
+    tot = 0.0
+    for y, p in zip(ys, ps):
+        pc = max(1e-6, min(1.0 - 1e-6, p))
+        tot += -(y * math.log(pc) + (1.0 - y) * math.log(1.0 - pc))
+    return tot / len(ys)
+
+
+def fit_logistic_offset_irls(
+    ys: Sequence[float],
+    offsets: Sequence[float],
+    zs: Sequence[float],
+    *,
+    ridge: float = 1e-6,
+    max_iter: int = 25,
+) -> Dict[str, Any]:
+    """
+    Pure-Python Newton-Raphson / IRLS conditional logistic regression comparing:
+      - Baseline: logit(P(y=1)) = alpha_0 + offset_i
+      - Model:    logit(P(y=1)) = alpha + offset_i + beta * z_i
+    Returns beta, se_beta, z_stat, ll_baseline, ll_with_factor, and delta_ll (<= 0 when helpful).
+    """
+    n = len(ys)
+    if n < 5 or n != len(offsets) or n != len(zs):
+        return {
+            "n": n,
+            "beta": None,
+            "se_beta": None,
+            "z_stat": None,
+            "ll_baseline": None,
+            "ll_with_factor": None,
+            "delta_ll": None,
+        }
+
+    # 1) Fit 1-parameter intercept-only offset baseline: logit(p) = a0 + offset
+    a0 = 0.0
+    for _ in range(max_iter):
+        g = 0.0
+        h = ridge
+        for y, off in zip(ys, offsets):
+            p = _sigmoid(a0 + off)
+            g += y - p
+            h += p * (1.0 - p)
+        step = g / h
+        a0 += step
+        if abs(step) < 1e-8:
+            break
+    ll_base = _binary_log_loss(ys, [_sigmoid(a0 + off) for off in offsets])
+
+    # Guard constant z vector
+    z_std = statistics.pstdev(zs) if n > 1 else 0.0
+    if z_std <= 1e-12:
+        return {
+            "n": n,
+            "beta": 0.0,
+            "se_beta": None,
+            "z_stat": 0.0,
+            "ll_baseline": round(ll_base, 6),
+            "ll_with_factor": round(ll_base, 6),
+            "delta_ll": 0.0,
+        }
+
+    # 2) Fit 2-parameter (alpha, beta) via 2x2 Newton-Raphson / IRLS
+    a, b = a0, 0.0
+    h00 = h01 = h11 = 0.0
+    for _ in range(max_iter):
+        g0 = 0.0
+        g1 = 0.0
+        h00 = ridge
+        h01 = 0.0
+        h11 = ridge
+        for y, off, z in zip(ys, offsets, zs):
+            p = _sigmoid(a + off + b * z)
+            w = p * (1.0 - p)
+            diff = y - p
+            g0 += diff
+            g1 += diff * z
+            h00 += w
+            h01 += w * z
+            h11 += w * z * z
+        det = h00 * h11 - h01 * h01
+        if abs(det) <= 1e-15:
+            break
+        da = (h11 * g0 - h01 * g1) / det
+        db = (-h01 * g0 + h00 * g1) / det
+        # Damping guard for extreme steps
+        max_step = max(abs(da), abs(db))
+        if max_step > 3.0:
+            scale = 3.0 / max_step
+            da *= scale
+            db *= scale
+        a += da
+        b += db
+        if max(abs(da), abs(db)) < 1e-8:
+            break
+
+    ll_full = _binary_log_loss(ys, [_sigmoid(a + off + b * z) for off, z in zip(offsets, zs)])
+    det = h00 * h11 - h01 * h01
+    se_b = math.sqrt(max(h00 / det, 0.0)) if det > 1e-15 else None
+    z_stat = (b / se_b) if (se_b is not None and se_b > 1e-12) else None
+    return {
+        "n": n,
+        "beta": round(b, 5),
+        "se_beta": round(se_b, 5) if se_b is not None else None,
+        "z_stat": round(z_stat, 3) if z_stat is not None else None,
+        "ll_baseline": round(ll_base, 6),
+        "ll_with_factor": round(ll_full, 6),
+        "delta_ll": round(ll_full - ll_base, 6),
+    }
+
+
+def _extract_runner_fluc_pct(sr: Dict[str, Any]) -> Optional[float]:
+    open_w = float(sr.get("opening_win") or 0.0)
+    live_w = float(sr.get("live_win") or 0.0)
+    if open_w > 1.0 and live_w > 1.0:
+        return round(((open_w / live_w) - 1.0) * 100.0, 2)
+    mf = sr.get("market_fluc")
+    if isinstance(mf, dict) and mf.get("fluc_pct") is not None:
+        return round(float(mf["fluc_pct"]), 2)
+    return None
+
+
+def _is_runner_debutant(sr: Dict[str, Any]) -> bool:
+    cs = sr.get("career_starts")
+    if bool(sr.get("is_debutant")) or (cs is not None and int(cs) == 0):
+        return True
+    if cs is None:
+        hist = sr.get("recent_history") or []
+        l20 = str(sr.get("last_twenty_starts") or "")
+        if not hist and not re.search(r"[0-9]", l20):
+            return True
+    return False
+
+
+def compute_residual_alpha_and_clv_diagnostics(
+    races: List[Dict[str, Any]],
+    settlements: List[Dict[str, Any]],
+    *,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+) -> Dict[str, Any]:
+    """
+    Cycle 29 strictly read-only Residual-Alpha, CLV, IRLS ΔLL, Drift-Bucket, and
+    Debutant-Centered / Within-Race Z-Scored Composite diagnostic across locked settled races.
+    """
+    race_by_id = {str(r.get("race_id") or r.get("_doc_id") or ""): r for r in races}
+    settle_by_id = {
+        str(s.get("race_id") or s.get("settlement_id") or ""): s
+        for s in settlements
+        if s.get("kind") == "race"
+    }
+
+    # Build clean list of settled races in range
+    race_records: List[Dict[str, Any]] = []
+    all_factor_keys: set[str] = set()
+    pop_factor_vals: Dict[str, List[float]] = {}
+    pop_populated_vals: Dict[str, List[float]] = {}
+
+    for rid, r in sorted(race_by_id.items()):
+        rdate = str(r.get("date") or "")[:10]
+        if not _race_in_range(rdate, start_date, end_date):
+            continue
+        s = settle_by_id.get(rid)
+        active = _get_active_runners(r)
+        winners = _get_winner_numbers(r, s)
+        if not active or not winners:
+            continue
+        odds = [float(sr.get("live_win") or 0.0) for sr in active]
+        if sum(1 for o in odds if o > 1.0) < 2:
+            continue
+        p_nv = devig_proportional(odds)
+        fsp = r.get("final_sp_by_runner") or {}
+
+        runner_rows: List[Dict[str, Any]] = []
+        raw_comps: List[float] = []
+        for sr, o, pnv in zip(active, odds, p_nv):
+            rn = int(sr.get("runner_number") or 0)
+            y = 1.0 if rn in winners else 0.0
+            sp_raw = fsp.get(str(rn)) if str(rn) in fsp else fsp.get(rn)
+            sp_val = float(sp_raw) if sp_raw is not None and float(sp_raw) > 1.0 else None
+            clv_sp = ((o / sp_val) - 1.0) if (sp_val is not None and o > 1.0) else None
+            comp = sr.get("locked_composite_score")
+            if comp is None:
+                comp = sr.get("composite_score")
+            comp_f = float(comp) if comp is not None else 50.0
+            raw_comps.append(comp_f)
+
+            aud = sr.get("locked_audit_23pt") or sr.get("audit_23pt") or []
+            f_scores: Dict[str, float] = {}
+            f_weights: Dict[str, float] = {}
+            f_pop: Dict[str, bool] = {}
+            for a in aud:
+                if not isinstance(a, dict):
+                    continue
+                k = str(a.get("key") or "").strip()
+                if not k or a.get("score") is None:
+                    continue
+                sc = float(a["score"])
+                wt = float(a.get("weight") or 0.0)
+                has_d = bool(a.get("has_data", True))
+                f_scores[k] = sc
+                f_weights[k] = wt
+                f_pop[k] = has_d
+                all_factor_keys.add(k)
+                pop_factor_vals.setdefault(k, []).append(sc)
+                if has_d:
+                    pop_populated_vals.setdefault(k, []).append(sc)
+
+            unweighted = statistics.mean(f_scores.values()) if f_scores else comp_f / 10.0
+            runner_rows.append(
+                {
+                    "sr": sr,
+                    "rn": rn,
+                    "live_win": o,
+                    "opening_win": float(sr.get("opening_win") or 0.0),
+                    "final_sp": sp_val,
+                    "clv_sp": clv_sp,
+                    "fluc_pct": _extract_runner_fluc_pct(sr),
+                    "p_nv": pnv,
+                    "y": y,
+                    "resid": y - pnv,
+                    "comp_raw": comp_f,
+                    "comp_unweighted": unweighted,
+                    "is_debutant": _is_runner_debutant(sr),
+                    "f_scores": f_scores,
+                    "f_weights": f_weights,
+                    "f_pop": f_pop,
+                }
+            )
+
+        # Within-race z-score of raw composite
+        c_mean = statistics.mean(raw_comps)
+        c_std = statistics.pstdev(raw_comps) if len(raw_comps) > 1 else 0.0
+        for row in runner_rows:
+            row["comp_z"] = ((row["comp_raw"] - c_mean) / c_std) if c_std > 1e-9 else 0.0
+
+        race_records.append(
+            {
+                "race_id": rid,
+                "date": rdate,
+                "winners": set(winners),
+                "runners": runner_rows,
+            }
+        )
+
+    # Population means per factor over POPULATED runners (fallback to all values) so missing/debutant = 0.0 neutral
+    pop_means = {
+        k: statistics.mean(pop_populated_vals[k]) if pop_populated_vals.get(k) else statistics.mean(v)
+        for k, v in pop_factor_vals.items()
+        if v
+    }
+
+    # --- 1) Per-factor + Composite Residual-Alpha IC, CLV corr, & IRLS ΔLL ---
+    metric_keys = sorted(all_factor_keys) + ["_composite_raw", "_composite_unweighted", "_composite_within_race_z"]
+    per_factor_out: Dict[str, Any] = {}
+
+    def _get_val(row: Dict[str, Any], key: str) -> Optional[float]:
+        if key == "_composite_raw":
+            return row["comp_raw"]
+        if key == "_composite_unweighted":
+            return row["comp_unweighted"]
+        if key == "_composite_within_race_z":
+            return row["comp_z"]
+        return row["f_scores"].get(key)
+
+    for mk in metric_keys:
+        race_ic_y: List[float] = []
+        race_ic_resid: List[float] = []
+        race_rank_ic_y: List[float] = []
+        race_rank_ic_resid: List[float] = []
+        race_clv_corr: List[float] = []
+        pooled_x_clv: List[float] = []
+        pooled_clv: List[float] = []
+
+        irls_ys: List[float] = []
+        irls_offs: List[float] = []
+        irls_raw_xs: List[float] = []
+
+        for rr in race_records:
+            xs: List[float] = []
+            ys: List[float] = []
+            resids: List[float] = []
+            clv_xs: List[float] = []
+            clv_ys: List[float] = []
+            for row in rr["runners"]:
+                val = _get_val(row, mk)
+                if val is None:
+                    continue
+                xs.append(val)
+                ys.append(row["y"])
+                resids.append(row["resid"])
+                pc = max(1e-4, min(1.0 - 1e-4, row["p_nv"]))
+                irls_ys.append(row["y"])
+                irls_offs.append(math.log(pc / (1.0 - pc)))
+                irls_raw_xs.append(val)
+                if row["clv_sp"] is not None:
+                    clv_xs.append(val)
+                    clv_ys.append(row["clv_sp"])
+                    pooled_x_clv.append(val)
+                    pooled_clv.append(row["clv_sp"])
+
+            if len(xs) >= 3:
+                cy = _pearson_corr(xs, ys)
+                cr = _pearson_corr(xs, resids)
+                ry = _spearman_corr(xs, ys)
+                rr_ic = _spearman_corr(xs, resids)
+                if cy is not None:
+                    race_ic_y.append(cy)
+                if cr is not None:
+                    race_ic_resid.append(cr)
+                if ry is not None:
+                    race_rank_ic_y.append(ry)
+                if rr_ic is not None:
+                    race_rank_ic_resid.append(rr_ic)
+            if len(clv_xs) >= 3:
+                cc = _pearson_corr(clv_xs, clv_ys)
+                if cc is not None:
+                    race_clv_corr.append(cc)
+
+        # Standardize x globally for interpretable IRLS beta (per +1 SD)
+        if irls_raw_xs:
+            mx = statistics.mean(irls_raw_xs)
+            sx = statistics.pstdev(irls_raw_xs) if len(irls_raw_xs) > 1 else 0.0
+            irls_zs = [((x - mx) / sx) if sx > 1e-12 else 0.0 for x in irls_raw_xs]
+        else:
+            irls_zs = []
+        irls_res = fit_logistic_offset_irls(irls_ys, irls_offs, irls_zs)
+
+        def _mean_and_t(vals: List[float]) -> Tuple[Optional[float], Optional[float]]:
+            if not vals:
+                return None, None
+            m = statistics.mean(vals)
+            if len(vals) < 2:
+                return round(m, 4), None
+            sd = statistics.stdev(vals)
+            t = (m / (sd / math.sqrt(len(vals)))) if sd > 1e-12 else None
+            return round(m, 4), (round(t, 3) if t is not None else None)
+
+        m_ic_y, _ = _mean_and_t(race_ic_y)
+        m_ic_r, t_ic_r = _mean_and_t(race_ic_resid)
+        m_ric_y, _ = _mean_and_t(race_rank_ic_y)
+        m_ric_r, t_ric_r = _mean_and_t(race_rank_ic_resid)
+        m_clv_wr, _ = _mean_and_t(race_clv_corr)
+        p_clv = _pearson_corr(pooled_x_clv, pooled_clv)
+        r_clv = _spearman_corr(pooled_x_clv, pooled_clv)
+
+        per_factor_out[mk] = {
+            "n_runners": len(irls_ys),
+            "races_with_variance": len(race_ic_resid),
+            "within_race_ic_y": m_ic_y,
+            "within_race_ic_residual": m_ic_r,
+            "within_race_ic_residual_t": t_ic_r,
+            "within_race_rank_ic_y": m_ric_y,
+            "within_race_rank_ic_residual": m_ric_r,
+            "within_race_rank_ic_residual_t": t_ric_r,
+            "within_race_corr_clv_sp": m_clv_wr,
+            "pooled_corr_clv_sp": round(p_clv, 4) if p_clv is not None else None,
+            "pooled_rank_ic_clv_sp": round(r_clv, 4) if r_clv is not None else None,
+            "irls_beta": irls_res["beta"],
+            "irls_se": irls_res["se_beta"],
+            "irls_z": irls_res["z_stat"],
+            "irls_delta_ll": irls_res["delta_ll"],
+        }
+
+    # --- 2) market_fluc longshot %-ratio inflation & SP mean-reversion audit ---
+    mf_bands: Dict[str, Dict[str, Any]] = {
+        "lt_5": {"n": 0, "ge_9_5": 0, "clv_vals": []},
+        "5_to_15": {"n": 0, "ge_9_5": 0, "clv_vals": []},
+        "15_to_50": {"n": 0, "ge_9_5": 0, "clv_vals": []},
+        "ge_50": {"n": 0, "ge_9_5": 0, "clv_vals": []},
+    }
+    mf_high_clv: List[float] = []
+    mf_low_clv: List[float] = []
+    for rr in race_records:
+        for row in rr["runners"]:
+            mf_sc = row["f_scores"].get("market_fluc")
+            if mf_sc is None:
+                continue
+            ow = row["opening_win"] if row["opening_win"] > 1.0 else row["live_win"]
+            bkey = "lt_5" if ow < 5.0 else ("5_to_15" if ow < 15.0 else ("15_to_50" if ow < 50.0 else "ge_50"))
+            mf_bands[bkey]["n"] += 1
+            if mf_sc >= 9.5:
+                mf_bands[bkey]["ge_9_5"] += 1
+                if row["clv_sp"] is not None:
+                    mf_bands[bkey]["clv_vals"].append(row["clv_sp"] * 100.0)
+            if row["clv_sp"] is not None:
+                if mf_sc >= 8.0:
+                    mf_high_clv.append(row["clv_sp"] * 100.0)
+                elif mf_sc <= 3.0:
+                    mf_low_clv.append(row["clv_sp"] * 100.0)
+
+    market_fluc_audit = {
+        "by_opening_odds_band": {
+            bk: {
+                "n": bv["n"],
+                "score_ge_9_5_count": bv["ge_9_5"],
+                "score_ge_9_5_pct": round((bv["ge_9_5"] / bv["n"]) * 100.0, 2) if bv["n"] else 0.0,
+                "ge_9_5_mean_clv_sp_pct": round(statistics.mean(bv["clv_vals"]), 2) if bv["clv_vals"] else None,
+            }
+            for bk, bv in mf_bands.items()
+        },
+        "score_ge_8_mean_clv_sp_pct": round(statistics.mean(mf_high_clv), 2) if mf_high_clv else None,
+        "score_ge_8_n": len(mf_high_clv),
+        "score_le_3_mean_clv_sp_pct": round(statistics.mean(mf_low_clv), 2) if mf_low_clv else None,
+        "score_le_3_n": len(mf_low_clv),
+    }
+
+    # --- 3) Anti-drift / market-fluc bucket split on nve_gt_0 selections (λ=0.85) ---
+    drift_buckets: Dict[str, Dict[str, Any]] = {
+        k: {"bets": 0, "wins": 0, "staked": 0.0, "returned": 0.0, "clv_sp_pcts": []}
+        for k in ("drifting_le_neg15pct", "flat_neg15_to_pos15pct", "firming_ge_pos15pct", "unknown_open")
+    }
+    for rr in race_records:
+        runners = rr["runners"]
+        p_mkt = [row["p_nv"] for row in runners]
+        comps = [row["comp_raw"] for row in runners]
+        p_blend = compute_convex_probs_from_mkt(comps, p_mkt, lam=0.85)
+        cands = []
+        for row, pm, pb in zip(runners, p_mkt, p_blend):
+            o = row["live_win"]
+            if MIN_WIN_ODDS <= o <= MAX_WIN_ODDS_V2_0 and pm > 1e-9:
+                nve = pb / pm - 1.0
+                if nve > 1e-9:
+                    cands.append((row, nve))
+        if not cands:
+            continue
+        chosen_row, _ = max(cands, key=lambda c: (c[1], c[0]["comp_raw"]))
+        fp = chosen_row["fluc_pct"]
+        if fp is None:
+            bkey = "unknown_open"
+        elif fp <= -15.0:
+            bkey = "drifting_le_neg15pct"
+        elif fp >= 15.0:
+            bkey = "firming_ge_pos15pct"
+        else:
+            bkey = "flat_neg15_to_pos15pct"
+        b = drift_buckets[bkey]
+        b["bets"] += 1
+        b["staked"] += 10.0
+        settle_o = chosen_row["final_sp"] or chosen_row["live_win"]
+        if chosen_row["rn"] in rr["winners"]:
+            b["wins"] += 1
+            b["returned"] += round(10.0 * settle_o / max(1, len(rr["winners"])), 2)
+        if chosen_row["clv_sp"] is not None:
+            b["clv_sp_pcts"].append(chosen_row["clv_sp"] * 100.0)
+
+    drift_buckets_out: Dict[str, Any] = {}
+    for bk, bv in drift_buckets.items():
+        net = round(bv["returned"] - bv["staked"], 2)
+        clvs = bv["clv_sp_pcts"]
+        drift_buckets_out[bk] = {
+            "bets": bv["bets"],
+            "wins": bv["wins"],
+            "strike_rate_pct": round((bv["wins"] / bv["bets"]) * 100.0, 2) if bv["bets"] else None,
+            "staked": round(bv["staked"], 2),
+            "returned": round(bv["returned"], 2),
+            "net_profit": net,
+            "pot_pct": round((net / bv["staked"]) * 100.0, 2) if bv["staked"] > 0 else None,
+            "avg_clv_sp_pct": round(statistics.mean(clvs), 2) if clvs else None,
+            "median_clv_sp_pct": round(statistics.median(clvs), 2) if clvs else None,
+            "clv_n": len(clvs),
+        }
+
+    # --- 4) Debutant-centered & within-race z-scored composite simulation at λ = 0.85 and 0.90 ---
+    deb_raw_vals: List[float] = []
+    raced_raw_vals: List[float] = []
+    deb_pop_vals: List[float] = []
+    raced_pop_vals: List[float] = []
+    deb_z_vals: List[float] = []
+    raced_z_vals: List[float] = []
+
+    sim_by_lambda: Dict[str, Dict[str, List[float]]] = {
+        "0.85": {"curr": [], "pop": [], "wr_z": [], "mkt": []},
+        "0.90": {"curr": [], "pop": [], "wr_z": [], "mkt": []},
+    }
+
+    for rr in race_records:
+        runners = rr["runners"]
+        p_mkt = [row["p_nv"] for row in runners]
+        ys = [row["y"] for row in runners]
+        curr_comps = [row["comp_raw"] for row in runners]
+
+        # Population-mean centered composite:
+        # For each factor k on a runner: if has_data is False (missing/debutant neutral), centered contribution = 0.0;
+        # else (score - pop_mean[k]). Re-weighted with the runner's exact factor weights, scaled around 50.0.
+        pop_comps: List[float] = []
+        for row in runners:
+            w_sum = 0.0
+            delta_sum = 0.0
+            for k, sc in row["f_scores"].items():
+                w = row["f_weights"].get(k, 0.0)
+                if w <= 0.0:
+                    continue
+                w_sum += w
+                if row["f_pop"].get(k, True):
+                    delta_sum += w * (sc - pop_means.get(k, 5.0))
+            pop_c = 50.0 + (10.0 * (delta_sum / w_sum)) if w_sum > 0.0 else 50.0
+            pop_comps.append(pop_c)
+
+        # Within-race z-scored version of pop-centered composite (scaled to mean 50, std 10 per race)
+        pm = statistics.mean(pop_comps)
+        ps = statistics.pstdev(pop_comps) if len(pop_comps) > 1 else 0.0
+        wr_z_comps = [(50.0 + 10.0 * (c - pm) / ps) if ps > 1e-9 else 50.0 for c in pop_comps]
+
+        for row, rc, pc_val, zc_val in zip(runners, curr_comps, pop_comps, wr_z_comps):
+            if row["is_debutant"]:
+                deb_raw_vals.append(rc)
+                deb_pop_vals.append(pc_val)
+                deb_z_vals.append(zc_val)
+            else:
+                raced_raw_vals.append(rc)
+                raced_pop_vals.append(pc_val)
+                raced_z_vals.append(zc_val)
+
+        for lam_str, lam_val in (("0.85", 0.85), ("0.90", 0.90)):
+            p_curr = compute_convex_probs_from_mkt(curr_comps, p_mkt, lam=lam_val)
+            p_pop = compute_convex_probs_from_mkt(pop_comps, p_mkt, lam=lam_val)
+            p_wrz = compute_convex_probs_from_mkt(wr_z_comps, p_mkt, lam=lam_val)
+            for y, pc0, pp0, pz0, pm0 in zip(ys, p_curr, p_pop, p_wrz, p_mkt):
+                for bucket_key, prob in (("curr", pc0), ("pop", pp0), ("wr_z", pz0), ("mkt", pm0)):
+                    clipped = max(1e-3, min(1.0 - 1e-3, prob))
+                    sim_by_lambda[lam_str][bucket_key].append(
+                        -(y * math.log(clipped) + (1.0 - y) * math.log(1.0 - clipped))
+                    )
+
+    centered_sim_out: Dict[str, Any] = {
+        "n_races": len(race_records),
+        "debutant_gap_before_after": {
+            "debutant_n": len(deb_raw_vals),
+            "raced_n": len(raced_raw_vals),
+            "raw_delta_deb_minus_raced": round(statistics.mean(deb_raw_vals) - statistics.mean(raced_raw_vals), 3)
+            if (deb_raw_vals and raced_raw_vals)
+            else None,
+            "pop_centered_delta_deb_minus_raced": round(statistics.mean(deb_pop_vals) - statistics.mean(raced_pop_vals), 3)
+            if (deb_pop_vals and raced_pop_vals)
+            else None,
+            "within_race_z_delta_deb_minus_raced": round(statistics.mean(deb_z_vals) - statistics.mean(raced_z_vals), 3)
+            if (deb_z_vals and raced_z_vals)
+            else None,
+        },
+        "by_lambda": {},
+    }
+    for lam_str, bdict in sim_by_lambda.items():
+        if not bdict["curr"]:
+            centered_sim_out["by_lambda"][lam_str] = {"n_runners": 0}
+            continue
+        ll_c = statistics.mean(bdict["curr"])
+        ll_p = statistics.mean(bdict["pop"])
+        ll_z = statistics.mean(bdict["wr_z"])
+        ll_m = statistics.mean(bdict["mkt"])
+        centered_sim_out["by_lambda"][lam_str] = {
+            "n_runners": len(bdict["curr"]),
+            "ll_current_uncentered": round(ll_c, 6),
+            "ll_pop_mean_centered": round(ll_p, 6),
+            "delta_ll_pop_centered_vs_current": round(ll_p - ll_c, 6),
+            "ll_within_race_zscored": round(ll_z, 6),
+            "delta_ll_within_race_z_vs_current": round(ll_z - ll_c, 6),
+            "ll_market_only": round(ll_m, 6),
+        }
+
+    return {
+        "n_races": len(race_records),
+        "n_runners": sum(len(rr["runners"]) for rr in race_records),
+        "per_factor_residual_alpha_and_clv": per_factor_out,
+        "market_fluc_inflation_audit": market_fluc_audit,
+        "nve_gt_0_drift_bucket_split": drift_buckets_out,
+        "debutant_centered_composite_sim": centered_sim_out,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 4. Core Pure In-Memory Audit Engine (100% Mockable, 0 Firestore Writes)
 # ---------------------------------------------------------------------------
 
@@ -1677,6 +2298,9 @@ def run_e2e_audit_from_docs(
                 races, start_date=start_date, end_date=end_date
             ),
         },
+        "8_residual_alpha_and_clv": compute_residual_alpha_and_clv_diagnostics(
+            races, settlements, start_date=start_date, end_date=end_date
+        ),
     }
 
 
