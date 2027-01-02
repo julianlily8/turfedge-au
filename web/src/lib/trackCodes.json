@@ -77,6 +77,7 @@
     "HEAL": "Healesville",
     "BALN": "Balnarring",
     "WOOL": "Woolamai",
+    "WMAI": "Woolamai",
     "YEA": "Yea",
     "ALEX": "Alexandra",
     "MANS": "Mansfield",
@@ -171,6 +172,7 @@
     "HAY": "Hay",
     "MOUL": "Moulamein",
     "BOMB": "Bombala",
+    "TALM": "Talmoi",
     "E FM": "Eagle Farm",
     "EFM": "Eagle Farm",
     "DOOM": "Doomben",
@@ -235,6 +237,7 @@
     "MILS": "Miles",
     "ST G": "St George",
     "EIDS": "Eidsvold",
+    "BLUF": "Bluff",
     "MORP": "Morphettville",
     "MRPK": "Morphettville Parks",
     "MUBR": "Murray Bridge",
@@ -293,6 +296,7 @@
     "PTHD": "Port Hedland",
     "KNUN": "Kununurra",
     "EXMO": "Exmouth",
+    "LDOR": "Landor",
     "HOB": "Hobart",
     "HOBT": "Hobart",
     "LAUN": "Launceston",
@@ -375,6 +379,7 @@
       "PONT": "Pontefract",
       "REDC": "Redcar",
       "RIPO": "Ripon",
+      "RIPN": "Ripon",
       "THIR": "Thirsk",
       "WARW": "Warwick",
       "WETH": "Wetherby",
@@ -397,7 +402,8 @@
       "KILL": "Killarney",
       "SLIG": "Sligo",
       "ROSC": "Roscommon",
-      "DOWN": "Down Royal"
+      "DOWN": "Down Royal",
+      "BALL": "Ballinrobe"
     },
     "FR": {
       "LONG": "Longchamp",
@@ -415,7 +421,8 @@
       "TOUL": "Toulouse",
       "BORD": "Bordeaux-Le Bouscat",
       "AUTE": "Auteuil",
-      "CLAI": "Clairefontaine"
+      "CLAI": "Clairefontaine",
+      "LTDB": "La Teste-de-Buch"
     },
     "JPN": {
       "TOKY": "Tokyo",

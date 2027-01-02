@@ -15,6 +15,7 @@ from pipeline.scripts.audit_v20_e2e import (
     compute_multiday_lambda_sweep,
     compute_power_stats,
     compute_residual_alpha_and_clv_diagnostics,
+    compute_v21_shadow_comparison,
     devig_additive,
     devig_power,
     devig_proportional,
@@ -23,6 +24,8 @@ from pipeline.scripts.audit_v20_e2e import (
     is_runner_mentioned_in_preview,
     paired_bootstrap_ci,
     run_e2e_audit_from_docs,
+    score_v21_damped_pace,
+    score_v21_prob_delta_fluc,
 )
 
 
@@ -583,4 +586,157 @@ def test_residual_alpha_ic_drift_buckets_and_zscore_sim() -> None:
         assert row["ll_current_uncentered"] > 0.0
         assert row["delta_ll_pop_centered_vs_current"] is not None
         assert row["delta_ll_within_race_z_vs_current"] is not None
+
+
+def test_v21_shadow_prob_delta_fluc_and_damped_pace_helpers() -> None:
+    # Longshot $61 -> $26 (+2.2pp implied) stays damped near 5.88 instead of 10.0
+    s_longshot = score_v21_prob_delta_fluc(61.0, 26.0)
+    assert 5.5 < s_longshot < 6.2
+    # Meaningful market firming $5.0 -> $3.5 (+8.6pp) scores strongly, bounded <= 8.5
+    s_firm = score_v21_prob_delta_fluc(5.0, 3.5)
+    assert 8.0 < s_firm <= 8.5
+    # Drifter $2.5 -> $4.0 (-15pp) drops cleanly, floored at 2.0
+    s_drift = score_v21_prob_delta_fluc(2.5, 4.0)
+    assert s_drift == 2.0
+    # Tattersalls profit-only 20c deduction on $6.0 -> adj open $5.0; live $5.0 -> neutral 5.0
+    assert score_v21_prob_delta_fluc(6.0, 5.0, [{"win_deduction": 0.20}]) == 5.0
+    assert score_v21_prob_delta_fluc(0.0, 3.0) == 5.0
+
+    # Damped pace: sole leader compresses 8.2 -> 6.0; contested pace (1 leader + 4 on-pace = 3.0 eff) penalizes leader
+    sole_field = [
+        {"runner_number": 1, "speedmap_label": "Leader", "barrier": 2},
+        {"runner_number": 2, "speedmap_label": "Midfield", "barrier": 5},
+        {"runner_number": 3, "speedmap_label": "Backmarker", "barrier": 8},
+    ]
+    assert score_v21_damped_pace(sole_field[0], sole_field) == 6.0
+    assert score_v21_damped_pace(sole_field[2], sole_field) == 5.0
+
+    contested_field = [
+        {"runner_number": 1, "speedmap_label": "Leader", "barrier": 1},
+        {"runner_number": 2, "speedmap_label": "On-Pace", "barrier": 2},
+        {"runner_number": 3, "speedmap_label": "On-Pace", "barrier": 3},
+        {"runner_number": 4, "speedmap_label": "Pace", "barrier": 4},
+        {"runner_number": 5, "speedmap_label": "Handy", "barrier": 5},
+        {"runner_number": 6, "speedmap_label": "Backmarker", "barrier": 9},
+    ]
+    assert score_v21_damped_pace(contested_field[0], contested_field) == 4.6
+    assert score_v21_damped_pace(contested_field[1], contested_field) == 4.9
+    assert score_v21_damped_pace(contested_field[5], contested_field) == 5.8
+
+
+def test_v21_shadow_comparison_block9_end_to_end() -> None:
+    def _race(rid: str, rdate: str, winner_rn: int, exact_div: float, tri_div: float) -> Dict[str, Any]:
+        return {
+            "race_id": rid,
+            "date": rdate,
+            "meeting_slug": "flemington",
+            "meeting_name": "Flemington",
+            "race_number": 1,
+            "final_sp_by_runner": {"1": 2.4, "2": 4.2, "3": 6.5, "4": 31.0},
+            "results": [
+                {"position": 1, "runner_number": winner_rn},
+                {"position": 2, "runner_number": 2 if winner_rn == 1 else 1},
+                {"position": 3, "runner_number": 3},
+                {"position": 4, "runner_number": 4},
+            ],
+            "dividends": {"exacta": exact_div, "trifecta": tri_div},
+            "exotics": {
+                "exacta": {"runners": [1, 2]},
+                "trifecta": {"runners": [1, 2, 3, 4]},
+            },
+            "scored_runners": [
+                {
+                    "runner_number": 1,
+                    "name": "Fav Runner",
+                    "opening_win": 3.0,
+                    "live_win": 2.5,
+                    "composite_score": 66.0,
+                    "speedmap_label": "Leader",
+                    "barrier": 2,
+                    "is_scratched": False,
+                    "audit_23pt": [
+                        {"key": "market_fluc", "score": 7.2, "weight": 0.10, "has_data": True},
+                        {"key": "speedmap_pace", "score": 8.2, "weight": 0.08, "has_data": True},
+                        {"key": "jockey_form", "score": 6.5, "weight": 0.82, "has_data": True},
+                    ],
+                },
+                {
+                    "runner_number": 2,
+                    "name": "Second Pick",
+                    "opening_win": 4.0,
+                    "live_win": 4.0,
+                    "composite_score": 62.0,
+                    "speedmap_label": "On-Pace",
+                    "barrier": 4,
+                    "is_scratched": False,
+                    "audit_23pt": [
+                        {"key": "market_fluc", "score": 5.0, "weight": 0.10, "has_data": True},
+                        {"key": "speedmap_pace", "score": 6.8, "weight": 0.08, "has_data": True},
+                        {"key": "jockey_form", "score": 6.2, "weight": 0.82, "has_data": True},
+                    ],
+                },
+                {
+                    "runner_number": 3,
+                    "name": "Closer Three",
+                    "opening_win": 5.0,
+                    "live_win": 6.5,
+                    "composite_score": 58.0,
+                    "speedmap_label": "Backmarker",
+                    "barrier": 7,
+                    "is_scratched": False,
+                    "audit_23pt": [
+                        {"key": "market_fluc", "score": 3.0, "weight": 0.10, "has_data": True},
+                        {"key": "speedmap_pace", "score": 5.4, "weight": 0.08, "has_data": True},
+                        {"key": "jockey_form", "score": 6.0, "weight": 0.82, "has_data": True},
+                    ],
+                },
+                {
+                    "runner_number": 4,
+                    "name": "Longshot Fluc",
+                    "opening_win": 61.0,
+                    "live_win": 26.0,
+                    "composite_score": 56.0,
+                    "speedmap_label": "Midfield",
+                    "barrier": 9,
+                    "is_scratched": False,
+                    "audit_23pt": [
+                        {"key": "market_fluc", "score": 10.0, "weight": 0.10, "has_data": True},
+                        {"key": "speedmap_pace", "score": 5.4, "weight": 0.08, "has_data": True},
+                        {"key": "jockey_form", "score": 5.0, "weight": 0.82, "has_data": True},
+                    ],
+                },
+            ],
+        }
+
+    races = [
+        _race("r1", "2026-12-26", 1, 9.5, 42.0),
+        _race("r2", "2026-12-27", 2, 11.2, 55.0),
+        _race("r3", "2027-01-01", 1, 8.8, 38.0),
+    ]
+    shadow = compute_v21_shadow_comparison(races, [], start_date="2026-12-26", end_date="2027-01-01", n_boot=200)
+    assert shadow["n_races"] == 3
+    assert shadow["n_runners"] == 12
+    for vk in ("v20_live_baseline", "v21_prob_delta_fluc", "v21_no_fluc", "v21_damped_pace", "v21_prob_delta_plus_damped_pace"):
+        assert vk in shadow["variants"]
+        assert shadow["variants"][vk]["all_runner_log_loss"] > 0.0
+        assert shadow["variants"][vk]["all_runner_brier"] > 0.0
+        assert "nve_gt_0" in shadow["variants"][vk]
+        assert "drift_bucket_split" in shadow["variants"][vk]
+
+    for dk in ("power_lam085", "power_lam090", "shin_lam085", "shin_lam090", "combined_power_lam090", "combined_shin_lam090"):
+        assert dk in shadow["v21_devig_lambda"]
+        assert shadow["v21_devig_lambda"][dk]["delta_ll_vs_v20"] is not None
+
+    for ek in ("exacta", "trifecta"):
+        rows = shadow["exotics_shadow"][ek]
+        assert [row["gamma"] for row in rows] == [1.0, 0.85, 0.8]
+        assert all(row["n_dividends"] == 3 for row in rows)
+        assert all(row["winning_combo_log_loss"] > 0.0 for row in rows)
+        assert rows[0]["delta_ll_vs_gamma100"] == 0.0
+
+    # Wired into run_e2e_audit_from_docs as Block 9
+    full_report = run_e2e_audit_from_docs([], races, [], v20_date="2027-01-01", start_date="2026-12-26", end_date="2027-01-01")
+    assert "9_v21_shadow_comparison" in full_report
+    assert full_report["9_v21_shadow_comparison"]["n_races"] == 3
+
 

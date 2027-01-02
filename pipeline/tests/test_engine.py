@@ -4850,7 +4850,7 @@ def test_batch_b_pipeline_upgrades_person_names_snippet_trim_rss_trial_guard_set
     assert AU_TRACK_CODE_NAMES["BLLA"] == "Benalla"
     assert AU_TRACK_CODE_NAMES["M V"] == "Moonee Valley"
     assert AU_TRACK_CODE_NAMES["MNEW"] == "Mingenew"
-    for omitted in ("BALL", "FAIR", "LDOR", "LTDB"):
+    for omitted in ("FAIR", "CARR"):
         assert omitted not in AU_TRACK_CODE_NAMES
 
     # 3. ladbrokes.py clean sentence-boundary trim (no mid-word cut or dangling "as has" / "finish fourth to")

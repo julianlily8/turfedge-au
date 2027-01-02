@@ -59,10 +59,24 @@ def test_canonical_au_and_collision_safe_intl_resolution() -> None:
     assert resolve_track_name("HVLY (HK)") == "Happy Valley"
     assert resolve_track_name("TAUH") == "Tauherenikau"
     assert resolve_track_name("WGUI") == "Whanganui"
-    # Ambiguous codes stay unguessed
-    for amb in ("LDOR", "WMAI", "BALL", "LTDB", "TALM", "CARR", "RIPN", "BLUF"):
-        assert resolve_track_name(amb) == amb
-        assert not is_known_track_code(amb)
+    # Cycle 30 final 8 verified AU + FR/GB/IRE codes
+    assert resolve_track_name("LDOR") == "Landor"
+    assert resolve_track_name("WMAI") == "Woolamai"
+    assert resolve_track_name("TALM") == "Talmoi"
+    assert resolve_track_name("BLUF") == "Bluff"
+    assert resolve_track_name("LTDB") == "La Teste-de-Buch"
+    assert resolve_track_name("LTDB (FR)") == "La Teste-de-Buch"
+    assert resolve_track_name("RIPN") == "Ripon"
+    assert resolve_track_name("RIPN (GB)") == "Ripon"
+    assert resolve_track_name("FAIR (IRE)") == "Fairyhouse"
+    assert resolve_track_name("BALL") == "Ballinrobe"
+    assert resolve_track_name("BALL (IRE)") == "Ballinrobe"
+    # Unconfirmed CARR stays unmapped
+    assert resolve_track_name("CARR") == "CARR"
+    assert not is_known_track_code("CARR")
+    # Country-aware check recognizes FAIR when country=IRE
+    assert is_known_track_code("FAIR", "IRE")
+    assert not is_known_track_code("FAIR")
 
     # Collision safety: AU ALWAYS wins without overseas country context
     assert resolve_track_name("ASCT") == "Ascot"
@@ -156,6 +170,7 @@ def test_ra_parser_and_audit_report_log_unmapped_track_codes(caplog) -> None:
                 "recent_history": [
                     {"type": "race", "date": "2026-12-12", "track": "HEAL"},
                     {"type": "race", "date": "2026-12-01", "track": "CLAC"},
+                    {"type": "race", "date": "2026-11-28", "track": "FAIR", "country": "IRE"},
                     {"type": "race", "date": "2026-11-20", "track": "ZZZZ", "distance": 1200, "race_class": "BM58", "country": "AU"},
                     {"type": "race", "date": "2026-11-05", "track": "ZZZZ", "distance": 1000, "race_class": "CL1"},
                     {"type": "race", "date": "2026-10-15", "track": "XYZZ", "dist": 1400, "class_raw": "MDN", "country": "NZ"},
@@ -165,7 +180,7 @@ def test_ra_parser_and_audit_report_log_unmapped_track_codes(caplog) -> None:
     }
     report = run_e2e_audit_from_docs([], [race_doc], [], v20_date="2027-01-02")
     unmapped = report["5_root_cause_dumps"]["unmapped_track_codes"]
-    assert unmapped["recent_starts_scanned"] == 5
+    assert unmapped["recent_starts_scanned"] == 6
     assert unmapped["distinct_unmapped_count"] == 2
     assert unmapped["total_unmapped_rows"] == 3
     assert unmapped["codes"] == {"ZZZZ": 2, "XYZZ": 1}

@@ -356,10 +356,12 @@ describe('Formline plain-English helpers & deterministic silks', () => {
     expect(expandTrackCode('MNEW')).toBe('Mingenew');
     expect(expandTrackCode('BRME')).toBe('Broome');
     expect(expandTrackCode('TE R')).toBe('Te Rapa');
-    expect(AU_TRACK_CODE_NAMES).not.toHaveProperty('BALL');
+    expect(expandTrackCode('LDOR')).toBe('Landor');
+    expect(expandTrackCode('LTDB')).toBe('La Teste-de-Buch');
+    expect(expandTrackCode('BALL')).toBe('Ballinrobe');
+    expect(expandTrackCode('FAIR', 'IRE')).toBe('Fairyhouse');
     expect(AU_TRACK_CODE_NAMES).not.toHaveProperty('FAIR');
-    expect(AU_TRACK_CODE_NAMES).not.toHaveProperty('LDOR');
-    expect(AU_TRACK_CODE_NAMES).not.toHaveProperty('LTDB');
+    expect(AU_TRACK_CODE_NAMES).not.toHaveProperty('CARR');
 
     // "at <CODE>" prose expansion + "a 800m" -> "an 800m" + Unknown rider
     expect(expandTrackCodesInProse('Recent trial at GTON 13/12/2026.')).toBe('Recent trial at Geraldton 13/12/2026.');

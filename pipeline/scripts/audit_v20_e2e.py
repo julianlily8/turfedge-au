@@ -1659,6 +1659,604 @@ def compute_residual_alpha_and_clv_diagnostics(
 
 
 # ---------------------------------------------------------------------------
+# 3b. Cycle 30 Read-Only v2.1-Shadow Side-by-Side Evaluator (0 Live Impact)
+# ---------------------------------------------------------------------------
+
+
+def _sum_tattersalls_deduction(scratched_runners: Optional[Sequence[Dict[str, Any]]]) -> float:
+    total_ded = 0.0
+    for sr in scratched_runners or []:
+        if not isinstance(sr, dict):
+            continue
+        raw = sr.get("win_deduction")
+        if raw is None:
+            raw = sr.get("win_deduction_cents")
+        if raw is None:
+            continue
+        try:
+            val = float(raw)
+        except (TypeError, ValueError):
+            continue
+        if val <= 0.0:
+            continue
+        if val > 1.0:
+            val = val / 100.0
+        total_ded += val
+    return min(0.75, max(0.0, total_ded))
+
+
+def score_v21_prob_delta_fluc(
+    opening_win: float,
+    live_win: float,
+    scratched_runners: Optional[Sequence[Dict[str, Any]]] = None,
+) -> float:
+    """
+    Bounded implied-probability delta score for market_fluc centered at 5.0.
+    Eliminates longshot %-ratio inflation ($61 -> $26 = +2.2pp -> 5.88 instead of 10.0)
+    while preserving Tattersalls profit-only deduction adjustment on opening_win.
+    """
+    if opening_win <= 1.0 or live_win <= 1.0:
+        return 5.0
+    ded = _sum_tattersalls_deduction(scratched_runners)
+    adj_open = max(1.01, 1.0 + (opening_win - 1.0) * (1.0 - ded)) if ded > 0.0 else opening_win
+    dp = (1.0 / live_win) - (1.0 / adj_open)
+    return round(max(2.0, min(8.5, 5.0 + dp * 40.0)), 3)
+
+
+def _shadow_classify_pace(runner: Dict[str, Any]) -> str:
+    raw_label = str(runner.get("speedmap_label") or runner.get("running_style") or "").strip().lower()
+    norm = re.sub(r"\s+", " ", raw_label)
+    sp_raw = runner.get("settling_position")
+    sp: Optional[float] = None
+    if sp_raw is not None:
+        try:
+            sp = float(sp_raw)
+        except (TypeError, ValueError):
+            sp = None
+
+    if norm:
+        if any(k in norm for k in ("lead", "front")):
+            return "leader"
+        if any(k in norm for k in ("backmarker", "off midfield", "off-midfield", "closer", "rear", "tail", "back")):
+            return "closer"
+        if any(k in norm for k in ("pace", "handy")):
+            return "on_pace"
+        if "mid" in norm:
+            return "midfield"
+
+    if sp is not None:
+        if sp <= 1.5:
+            return "leader"
+        if sp <= 3.0:
+            return "on_pace"
+        if sp >= 6.0:
+            return "closer"
+        return "midfield"
+
+    return "none"
+
+
+def score_v21_damped_pace(runner: Dict[str, Any], active_runners: Sequence[Dict[str, Any]]) -> float:
+    """
+    Damped speedmap_pace shadow score: counts On-Pace/Pace early speed pressure alongside
+    Leader/Front runners and compresses sole-leader 8.2 -> 6.0 while neutralizing contested pace.
+    """
+    r_cls = _shadow_classify_pace(runner)
+    if r_cls == "none":
+        return 5.0
+    classes = [_shadow_classify_pace(sr) for sr in active_runners]
+    leader_cnt = sum(1 for c in classes if c == "leader")
+    on_pace_cnt = sum(1 for c in classes if c == "on_pace")
+    eff_speed = leader_cnt + 0.5 * on_pace_cnt
+
+    try:
+        barrier = int(runner.get("barrier") or 0)
+    except (TypeError, ValueError):
+        barrier = 0
+    field_size = len(active_runners)
+
+    if r_cls == "leader" and eff_speed <= 1.5:
+        return 6.0
+    if eff_speed >= 3.0:
+        if r_cls == "leader":
+            return 4.6
+        if r_cls == "on_pace":
+            return 4.9
+        if r_cls == "closer":
+            return 5.8
+        return 5.3
+    if r_cls == "leader":
+        return 5.5
+    if r_cls == "on_pace":
+        return 5.2 if (barrier >= 10 and field_size >= 10) else 5.4
+    return 5.0
+
+
+def _recompose_shadow_composite(
+    row: Dict[str, Any],
+    *,
+    score_overrides: Optional[Dict[str, float]] = None,
+    zero_weight_keys: Optional[Sequence[str]] = None,
+) -> float:
+    f_scores: Dict[str, float] = row["f_scores"]
+    f_weights: Dict[str, float] = row["f_weights"]
+    base_comp = float(row["comp_raw"])
+    if not f_scores or not f_weights:
+        return base_comp
+    zero_set = set(zero_weight_keys or ())
+    overrides = score_overrides or {}
+
+    base_w = 0.0
+    base_ws = 0.0
+    shad_w = 0.0
+    shad_ws = 0.0
+    for k, sc in f_scores.items():
+        w = float(f_weights.get(k) or 0.0)
+        if w <= 0.0:
+            continue
+        base_w += w
+        base_ws += w * sc
+        if k in zero_set:
+            continue
+        shad_w += w
+        shad_ws += w * float(overrides.get(k, sc))
+
+    if base_w <= 0.0 or shad_w <= 0.0:
+        return base_comp
+    base_rec = 10.0 * (base_ws / base_w)
+    shad_rec = 10.0 * (shad_ws / shad_w)
+    return max(0.0, min(100.0, base_comp + (shad_rec - base_rec)))
+
+
+def _eval_v21_shadow_variant(
+    race_records: List[Dict[str, Any]],
+    *,
+    comp_key: str,
+    devig_mode: str,
+    lam: float,
+    baseline_per_race_ll: Optional[List[float]] = None,
+    n_boot: int = 1000,
+    seed: int = 20270102,
+) -> Tuple[Dict[str, Any], List[float]]:
+    all_ll: List[float] = []
+    all_br: List[float] = []
+    per_race_ll: List[float] = []
+
+    nve_bets = 0
+    nve_wins = 0
+    nve_staked = 0.0
+    nve_ret = 0.0
+    nve_clvs: List[float] = []
+
+    drift_buckets: Dict[str, Dict[str, Any]] = {
+        "firming_ge_pos15pct": {"bets": 0, "wins": 0, "staked": 0.0, "returned": 0.0, "clvs": []},
+        "flat_neg15_to_pos15pct": {"bets": 0, "wins": 0, "staked": 0.0, "returned": 0.0, "clvs": []},
+        "drifting_le_neg15pct": {"bets": 0, "wins": 0, "staked": 0.0, "returned": 0.0, "clvs": []},
+    }
+
+    for rr in race_records:
+        runners = rr["runners"]
+        comps = [float(row[comp_key]) for row in runners]
+        p_mkt = rr["p_mkt_by_devig"][devig_mode]
+        p_blend = compute_convex_probs_from_mkt(comps, p_mkt, lam=lam)
+
+        race_lls: List[float] = []
+        for row, pb in zip(runners, p_blend):
+            pc = max(1e-3, min(1.0 - 1e-3, pb))
+            y = row["y"]
+            ll_i = -(y * math.log(pc) + (1.0 - y) * math.log(1.0 - pc))
+            race_lls.append(ll_i)
+            all_ll.append(ll_i)
+            all_br.append((pb - y) ** 2)
+        per_race_ll.append(sum(race_lls) / len(race_lls))
+
+        cands: List[Tuple[Dict[str, Any], float, float]] = []
+        for row, pb, pm in zip(runners, p_blend, p_mkt):
+            o = row["live_win"]
+            if MIN_WIN_ODDS <= o <= MAX_WIN_ODDS_V2_0 and pm > 1e-9:
+                nve = (pb / pm) - 1.0
+                if nve > 1e-9:
+                    cands.append((row, nve, float(row[comp_key])))
+        if cands:
+            chosen_row, _, _ = max(cands, key=lambda c: (c[1], c[2]))
+            settle_o = chosen_row["final_sp"] if chosen_row["final_sp"] is not None else chosen_row["live_win"]
+            stake = 10.0
+            nve_bets += 1
+            nve_staked += stake
+            won = chosen_row["rn"] in rr["winners"]
+            ret = round(stake * settle_o / max(1, len(rr["winners"])), 2) if won else 0.0
+            if won:
+                nve_wins += 1
+                nve_ret += ret
+            if chosen_row["clv_sp"] is not None:
+                nve_clvs.append(chosen_row["clv_sp"] * 100.0)
+
+            fp = chosen_row["fluc_pct"]
+            if fp is not None:
+                if fp >= 15.0:
+                    bk = "firming_ge_pos15pct"
+                elif fp <= -15.0:
+                    bk = "drifting_le_neg15pct"
+                else:
+                    bk = "flat_neg15_to_pos15pct"
+                b = drift_buckets[bk]
+                b["bets"] += 1
+                b["staked"] += stake
+                if won:
+                    b["wins"] += 1
+                    b["returned"] += ret
+                if chosen_row["clv_sp"] is not None:
+                    b["clvs"].append(chosen_row["clv_sp"] * 100.0)
+
+    net = round(nve_ret - nve_staked, 2)
+    drift_out: Dict[str, Any] = {}
+    for bk, bv in drift_buckets.items():
+        b_net = round(bv["returned"] - bv["staked"], 2)
+        drift_out[bk] = {
+            "bets": bv["bets"],
+            "wins": bv["wins"],
+            "pot_pct": round((b_net / bv["staked"]) * 100.0, 2) if bv["staked"] > 0 else None,
+            "avg_clv_sp_pct": round(statistics.mean(bv["clvs"]), 2) if bv["clvs"] else None,
+        }
+
+    if baseline_per_race_ll is not None and len(baseline_per_race_ll) == len(per_race_ll):
+        deltas = [a - b for a, b in zip(per_race_ll, baseline_per_race_ll)]
+        ci = paired_bootstrap_ci(deltas, n_boot=n_boot, seed=seed)
+    else:
+        ci = {"mean": 0.0, "ci95_low": 0.0, "ci95_high": 0.0, "significant_95": False}
+
+    summary = {
+        "devig": devig_mode,
+        "lambda": lam,
+        "n_races": len(race_records),
+        "n_runners": len(all_ll),
+        "all_runner_log_loss": round(sum(all_ll) / len(all_ll), 5) if all_ll else None,
+        "all_runner_brier": round(sum(all_br) / len(all_br), 5) if all_br else None,
+        "delta_ll_vs_v20": ci["mean"],
+        "delta_ll_ci95_low": ci["ci95_low"],
+        "delta_ll_ci95_high": ci["ci95_high"],
+        "significant_vs_v20": ci["significant_95"],
+        "nve_gt_0": {
+            "bets": nve_bets,
+            "wins": nve_wins,
+            "strike_rate_pct": round((nve_wins / nve_bets) * 100.0, 2) if nve_bets else None,
+            "staked": round(nve_staked, 2),
+            "returned": round(nve_ret, 2),
+            "net_profit": net,
+            "pot_pct": round((net / nve_staked) * 100.0, 2) if nve_staked > 0 else None,
+            "avg_clv_sp_pct": round(statistics.mean(nve_clvs), 2) if nve_clvs else None,
+            "clv_n": len(nve_clvs),
+        },
+        "drift_bucket_split": drift_out,
+    }
+    return summary, per_race_ll
+
+
+def compute_v21_shadow_comparison(
+    races: List[Dict[str, Any]],
+    settlements: List[Dict[str, Any]],
+    *,
+    start_date: Optional[str] = None,
+    end_date: Optional[str] = None,
+    exotic_gammas: Sequence[float] = (1.00, 0.85, 0.80),
+    n_boot: int = 1000,
+    seed: int = 20270102,
+) -> Dict[str, Any]:
+    """
+    Cycle 30 strictly read-only v2.1-shadow side-by-side comparison vs live v2.0 (λ=0.85, proportional devig).
+    Evaluates:
+      1) v21_prob_delta_fluc & v21_no_fluc
+      2) v21_damped_pace (+ combined prob_delta_fluc + damped_pace)
+      3) v21_devig_lambda (Power & Shin devig at λ=0.85 and 0.90, baseline & combined)
+      4) exotics_shadow (Exacta & Trifecta Harville γ=1.00 vs 0.85, 0.80 log-loss, div calibration & ROI)
+    """
+    race_by_id = {str(r.get("race_id") or r.get("_doc_id") or ""): r for r in races}
+    settle_by_id = {
+        str(s.get("race_id") or s.get("settlement_id") or ""): s
+        for s in settlements
+        if s.get("kind") == "race"
+    }
+
+    race_records: List[Dict[str, Any]] = []
+    for rid, r in sorted(race_by_id.items()):
+        rdate = str(r.get("date") or "")[:10]
+        if not _race_in_range(rdate, start_date, end_date):
+            continue
+        s = settle_by_id.get(rid)
+        active = _get_active_runners(r)
+        winners = _get_winner_numbers(r, s)
+        if not active or not winners:
+            continue
+        odds = [float(sr.get("live_win") or 0.0) for sr in active]
+        if sum(1 for o in odds if o > 1.0) < 2:
+            continue
+
+        p_prop = devig_proportional(odds)
+        p_pow, _ = devig_power(odds)
+        p_shin, _ = devig_shin(odds)
+        fsp = r.get("final_sp_by_runner") or {}
+        scratched = r.get("scratched_runners") or []
+
+        runner_rows: List[Dict[str, Any]] = []
+        for sr, o in zip(active, odds):
+            rn = int(sr.get("runner_number") or 0)
+            y = 1.0 if rn in winners else 0.0
+            sp_raw = fsp.get(str(rn)) if str(rn) in fsp else fsp.get(rn)
+            sp_val = float(sp_raw) if sp_raw is not None and float(sp_raw) > 1.0 else None
+            clv_sp = ((o / sp_val) - 1.0) if (sp_val is not None and o > 1.0) else None
+            comp = sr.get("locked_composite_score")
+            if comp is None:
+                comp = sr.get("composite_score")
+            comp_raw = float(comp) if comp is not None else 50.0
+
+            aud = sr.get("locked_audit_23pt") or sr.get("audit_23pt") or []
+            f_scores: Dict[str, float] = {}
+            f_weights: Dict[str, float] = {}
+            for a in aud:
+                if not isinstance(a, dict):
+                    continue
+                k = str(a.get("key") or "").strip()
+                if not k or a.get("score") is None:
+                    continue
+                f_scores[k] = float(a["score"])
+                f_weights[k] = float(a.get("weight") or 0.0)
+
+            open_w = float(sr.get("opening_win") or 0.0)
+            fluc_v21 = score_v21_prob_delta_fluc(open_w, o, scratched)
+            pace_v21 = score_v21_damped_pace(sr, active)
+
+            row: Dict[str, Any] = {
+                "rn": rn,
+                "live_win": o,
+                "opening_win": open_w,
+                "final_sp": sp_val,
+                "clv_sp": clv_sp,
+                "fluc_pct": _extract_runner_fluc_pct(sr),
+                "y": y,
+                "comp_raw": comp_raw,
+                "f_scores": f_scores,
+                "f_weights": f_weights,
+            }
+            row["comp_prob_delta_fluc"] = _recompose_shadow_composite(row, score_overrides={"market_fluc": fluc_v21})
+            row["comp_no_fluc"] = _recompose_shadow_composite(row, zero_weight_keys=("market_fluc",))
+            row["comp_damped_pace"] = _recompose_shadow_composite(row, score_overrides={"speedmap_pace": pace_v21})
+            row["comp_combined"] = _recompose_shadow_composite(
+                row,
+                score_overrides={"market_fluc": fluc_v21, "speedmap_pace": pace_v21},
+            )
+            runner_rows.append(row)
+
+        race_records.append(
+            {
+                "race_id": rid,
+                "date": rdate,
+                "race": r,
+                "settlement": s,
+                "winners": set(winners),
+                "runners": runner_rows,
+                "p_mkt_by_devig": {
+                    "proportional": p_prop,
+                    "power": p_pow,
+                    "shin": p_shin,
+                },
+            }
+        )
+
+    if not race_records:
+        return {
+            "n_races": 0,
+            "n_runners": 0,
+            "variants": {},
+            "v21_devig_lambda": {},
+            "exotics_shadow": {"exacta": [], "trifecta": []},
+        }
+
+    base_summary, base_ll = _eval_v21_shadow_variant(
+        race_records,
+        comp_key="comp_raw",
+        devig_mode="proportional",
+        lam=0.85,
+        baseline_per_race_ll=None,
+        n_boot=n_boot,
+        seed=seed,
+    )
+    variants: Dict[str, Any] = {"v20_live_baseline": base_summary}
+    for name, ckey in (
+        ("v21_prob_delta_fluc", "comp_prob_delta_fluc"),
+        ("v21_no_fluc", "comp_no_fluc"),
+        ("v21_damped_pace", "comp_damped_pace"),
+        ("v21_prob_delta_plus_damped_pace", "comp_combined"),
+    ):
+        variants[name], _ = _eval_v21_shadow_variant(
+            race_records,
+            comp_key=ckey,
+            devig_mode="proportional",
+            lam=0.85,
+            baseline_per_race_ll=base_ll,
+            n_boot=n_boot,
+            seed=seed,
+        )
+
+    devig_lambda_out: Dict[str, Any] = {}
+    for name, ckey, dmode, lam_v in (
+        ("power_lam085", "comp_raw", "power", 0.85),
+        ("power_lam090", "comp_raw", "power", 0.90),
+        ("shin_lam085", "comp_raw", "shin", 0.85),
+        ("shin_lam090", "comp_raw", "shin", 0.90),
+        ("combined_power_lam090", "comp_combined", "power", 0.90),
+        ("combined_shin_lam090", "comp_combined", "shin", 0.90),
+    ):
+        devig_lambda_out[name], _ = _eval_v21_shadow_variant(
+            race_records,
+            comp_key=ckey,
+            devig_mode=dmode,
+            lam=lam_v,
+            baseline_per_race_ll=base_ll,
+            n_boot=n_boot,
+            seed=seed,
+        )
+
+    # --- Exotics Shadow: Exacta (top-2, takeout=0.82) & Trifecta (top-3, takeout=0.79) across γ ∈ (1.00, 0.85, 0.80) ---
+    ex_specs = {
+        "exacta": {"order_len": 2, "takeout": 0.82, "gate4_min_div": 8.0, "default_box_n": 2},
+        "trifecta": {"order_len": 3, "takeout": 0.79, "gate4_min_div": 25.0, "default_box_n": 4},
+    }
+    ex_acc: Dict[str, Dict[float, Dict[str, Any]]] = {
+        ek: {
+            float(g): {
+                "ll": [],
+                "log_err": [],
+                "bets": 0,
+                "hits": 0,
+                "staked": 0.0,
+                "returned": 0.0,
+            }
+            for g in exotic_gammas
+        }
+        for ek in ("exacta", "trifecta")
+    }
+
+    for rr in race_records:
+        r = rr["race"]
+        s = rr["settlement"] or {}
+        runners = rr["runners"]
+        if len(runners) < 2:
+            continue
+        p_v20 = compute_convex_probs_from_mkt(
+            [row["comp_raw"] for row in runners],
+            rr["p_mkt_by_devig"]["proportional"],
+            lam=0.85,
+        )
+        probs = {
+            int(row["rn"]): max(0.004, min(0.95, p))
+            for row, p in zip(runners, p_v20)
+            if int(row["rn"]) > 0 and p > 0.0
+        }
+        ranked_rns = [int(row["rn"]) for row, _ in sorted(zip(runners, p_v20), key=lambda x: x[1], reverse=True)]
+
+        top4_order = [int(x) for x in (s.get("top4_order") or []) if int(x or 0) > 0]
+        if len(top4_order) < 2:
+            res_sorted = sorted(
+                [res for res in (r.get("results") or []) if isinstance(res, dict) and int(res.get("position") or 0) > 0],
+                key=lambda x: int(x.get("position") or 99),
+            )
+            top4_order = [int(res["runner_number"]) for res in res_sorted[:4] if int(res.get("runner_number") or 0) > 0]
+        if len(top4_order) < 2:
+            continue
+
+        divs = r.get("dividends") or {}
+        exotics = r.get("exotics") or {}
+        for ek, spec in ex_specs.items():
+            olen = int(spec["order_len"])
+            takeout = float(spec["takeout"])
+            if len(top4_order) < olen or len(probs) < olen:
+                continue
+            win_combo = tuple(top4_order[:olen])
+            if not all(rn in probs for rn in win_combo):
+                continue
+
+            s_ex = s.get(ek) if isinstance(s.get(ek), dict) else None
+            actual_div = float(divs.get(ek) or (s_ex.get("dividend") if s_ex else 0.0) or 0.0)
+            if actual_div <= 1.0:
+                continue
+
+            # Determine ticket runners (stored ticket runners or top-N box fallback)
+            tkt = exotics.get(ek) if isinstance(exotics.get(ek), dict) else None
+            tkt_rns: List[int] = []
+            if tkt and isinstance(tkt.get("runners"), list):
+                tkt_rns = [int(x) for x in tkt["runners"] if int(x or 0) in probs]
+            if len(tkt_rns) < olen:
+                tkt_rns = ranked_rns[: int(spec["default_box_n"])]
+            if len(tkt_rns) < olen:
+                continue
+
+            # Build ordered permutations covered by the box (or banker-free top-N box)
+            covered_combos: List[Tuple[int, ...]] = []
+            if olen == 2:
+                for a in tkt_rns:
+                    for b in tkt_rns:
+                        if a != b:
+                            covered_combos.append((a, b))
+            else:
+                for a in tkt_rns:
+                    for b in tkt_rns:
+                        if b == a:
+                            continue
+                        for c in tkt_rns:
+                            if c != a and c != b:
+                                covered_combos.append((a, b, c))
+            if not covered_combos:
+                continue
+
+            stake = 10.0
+            flexi = stake / len(covered_combos)
+            top_combo = tuple(tkt_rns[:olen])
+            hit = win_combo in covered_combos
+
+            for g in exotic_gammas:
+                gf = float(g)
+                p_win = _ordered_combo_prob(probs, win_combo, gamma=gf)
+                if p_win <= 1e-12:
+                    continue
+                acc = ex_acc[ek][gf]
+                acc["ll"].append(-math.log(p_win))
+                est_win_div = takeout / p_win
+                acc["log_err"].append(math.log(est_win_div / actual_div))
+
+                # Gate 4 filter using discounted Harville est_div on the ticket's primary combo
+                p_top = _ordered_combo_prob(probs, top_combo, gamma=gf)
+                est_top_div = (takeout / p_top) if p_top > 1e-12 else 0.0
+                if est_top_div >= float(spec["gate4_min_div"]):
+                    acc["bets"] += 1
+                    acc["staked"] += stake
+                    if hit:
+                        acc["hits"] += 1
+                        acc["returned"] += round(flexi * actual_div, 2)
+
+    exotics_shadow_out: Dict[str, List[Dict[str, Any]]] = {}
+    for ek in ("exacta", "trifecta"):
+        base_ll_list = ex_acc[ek].get(1.0, {}).get("ll") or []
+        base_ll_mean = statistics.mean(base_ll_list) if base_ll_list else None
+        rows_ex: List[Dict[str, Any]] = []
+        for g in exotic_gammas:
+            gf = float(g)
+            acc = ex_acc[ek][gf]
+            n_div = len(acc["ll"])
+            ll_m = statistics.mean(acc["ll"]) if n_div else None
+            le_list = acc["log_err"]
+            net_ex = round(acc["returned"] - acc["staked"], 2)
+            rows_ex.append(
+                {
+                    "gamma": gf,
+                    "n_dividends": n_div,
+                    "winning_combo_log_loss": round(ll_m, 5) if ll_m is not None else None,
+                    "delta_ll_vs_gamma100": round(ll_m - base_ll_mean, 5)
+                    if (ll_m is not None and base_ll_mean is not None)
+                    else None,
+                    "mean_div_log_err": round(statistics.mean(le_list), 4) if le_list else None,
+                    "rmse_div_log_err": round(math.sqrt(sum(e * e for e in le_list) / len(le_list)), 4)
+                    if le_list
+                    else None,
+                    "shadow_bets": acc["bets"],
+                    "shadow_hits": acc["hits"],
+                    "shadow_staked": round(acc["staked"], 2),
+                    "shadow_returned": round(acc["returned"], 2),
+                    "shadow_net_profit": net_ex,
+                    "shadow_pot_pct": round((net_ex / acc["staked"]) * 100.0, 2) if acc["staked"] > 0 else None,
+                }
+            )
+        exotics_shadow_out[ek] = rows_ex
+
+    return {
+        "n_races": len(race_records),
+        "n_runners": sum(len(rr["runners"]) for rr in race_records),
+        "variants": variants,
+        "v21_devig_lambda": devig_lambda_out,
+        "exotics_shadow": exotics_shadow_out,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 4. Core Pure In-Memory Audit Engine (100% Mockable, 0 Firestore Writes)
 # ---------------------------------------------------------------------------
 
@@ -2194,7 +2792,7 @@ def run_e2e_audit_from_docs(
                         if not trk:
                             continue
                         total_recent_starts_scanned += 1
-                        if not is_known_track_code(trk):
+                        if not is_known_track_code(trk, st.get("country")):
                             unmapped_track_counter[trk] += 1
                             if trk not in unmapped_track_samples:
                                 unmapped_track_samples[trk] = {
@@ -2312,6 +2910,9 @@ def run_e2e_audit_from_docs(
             ),
         },
         "8_residual_alpha_and_clv": compute_residual_alpha_and_clv_diagnostics(
+            races, settlements, start_date=start_date, end_date=end_date
+        ),
+        "9_v21_shadow_comparison": compute_v21_shadow_comparison(
             races, settlements, start_date=start_date, end_date=end_date
         ),
     }
